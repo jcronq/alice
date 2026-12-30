@@ -5,6 +5,30 @@
 (() => {
   "use strict";
 
+  // ─── whose browser is it? ───
+  // Unsent words and clips, lines of a transcript, a talk left open: they wait in this browser for
+  // whoever comes back after signing in. If that is somebody else, they go, and so do the last one's
+  // alerts. This runs before <alice-chat>, which would put them back into the box.
+  const person = document.documentElement.dataset.person || "";
+  const subscription = async () => {
+    const reg = await navigator.serviceWorker?.getRegistration("/");
+    return (await reg?.pushManager?.getSubscription()) || null;
+  };
+  try {
+    const last = localStorage.getItem("alice-person");
+    if (person && last && last !== person) {
+      localStorage.clear();
+      indexedDB.deleteDatabase("alice-chat-unsent");
+      subscription().then((s) => s?.unsubscribe()).catch(() => {});
+    }
+    if (person) localStorage.setItem("alice-person", person);
+  } catch { /* private mode: nothing is kept */ }
+  // This browser's push subscription, for signing out here or everywhere else.
+  window.consolePushEndpoint = () => Promise.race([
+    subscription().then((s) => s?.endpoint || "").catch(() => ""),
+    new Promise((done) => setTimeout(done, 2000, "")),
+  ]);
+
   // ─── helpers ───
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -47,21 +71,27 @@
   const tabs = $$(".tab[data-tab]");   // not the "More" button, which only opens a menu
   const panels = $$(".tab-panel");
   // ``url``: the view's own address (a review page); default ``/#<name>``.
-  function activateTab(name, url) {
+  // ``hand``: see in_app.js. False: the iPhone app opens it as its next screen.
+  function activateTab(name, url, hand) {
     if (meRole && meRole !== "owner" && !LIMITED_TABS.includes(name)) name = "chat";
+    if (window.consoleApp?.opens(url || `/#${name}`, hand)) return false;
     tabs.forEach(t => t.classList.toggle("active", t.dataset.tab === name));
     panels.forEach(p => p.classList.toggle("active", p.dataset.panel === name));
     const hook = TAB_HOOKS[name];
     if (hook) hook();
     history.replaceState(null, "", url || (location.pathname === "/" ? `#${name}` : `/#${name}`));
     document.dispatchEvent(new CustomEvent("console-tab", { detail: { name } }));
+    return true;
   }
   window.consoleActivateTab = activateTab;
   tabs.forEach(t => t.addEventListener("click", () => activateTab(t.dataset.tab)));
 
   // ─── auth / me ───
   $("#logoutBtn")?.addEventListener("click", async () => {
-    await fetch("/logout", { method: "POST", credentials: "same-origin" });
+    await fetch("/logout", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: await window.consolePushEndpoint() }),
+    });
     location.href = "/login";
   });
 
@@ -1924,5 +1954,5 @@
   const initial = (location.hash || "#chat").slice(1);
   const reviewSlug = window.consoleReviewPath();
   if (reviewSlug) window.consoleOpenReview(reviewSlug, false);
-  else activateTab(["chat","tasks","activity","about","config","services","inference","models","credentials","account","model-notes","secrets"].includes(initial) ? initial : "chat");
+  else activateTab(!["review", "page"].includes(initial) && panels.some(p => p.dataset.panel === initial) ? initial : "chat");   // those two need an address of their own
 })();

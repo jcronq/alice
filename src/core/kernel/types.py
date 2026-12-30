@@ -141,6 +141,12 @@ class KernelSpec:
     # chat reply from a background worker's milestone post: workers run
     # in their own kernels with no ``env`` and don't inherit it.
     env: Optional[dict[str, str]] = None
+    # Go on in a copy of ``resume`` with an id of its own; the session itself
+    # stays as it is. ``fork_at``: the copy ends with this entry (the uuid of
+    # an assistant message for Claude Code, an entry id for pi), so that a turn
+    # which is running in the session at the moment isn't in it.
+    fork: bool = False
+    fork_at: Optional[str] = None
 
 
 @dataclass
@@ -183,6 +189,8 @@ class TurnSummary:
     is_error: bool
     num_turns: Optional[int]
     raw: Any = None
+    # The turn's last entry in the session, where the backend tells it.
+    last_entry: Optional[str] = None
 
 
 @dataclass(frozen=True)

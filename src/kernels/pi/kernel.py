@@ -108,6 +108,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import pathlib
 import time
@@ -305,6 +306,20 @@ def _pi_session_file_exists(session_dir: str, session_id: str) -> bool:
         # is writable later) so continuity recovers on the next turn.
         return False
     return False
+
+
+def _session_until(session_dir: str, session_id: str, last: str) -> str:
+    """The session file through its entry ``last``. ``pi --fork`` copies a
+    whole file, so what a running turn has written so far is left out here."""
+    path = next(pathlib.Path(session_dir).glob(f"*_{session_id}.jsonl"))
+    kept: list[str] = []
+    with path.open(encoding="utf-8") as fh:
+        for line in fh:
+            kept.append(line)
+            # Parsing only the likely lines: sessions run to tens of MB.
+            if last in line and json.loads(line).get("id") == last:
+                return "".join(kept)
+    raise ValueError("the entry to fork at is not in the session")
 
 
 def pi_session_exists(session_id: Optional[str]) -> bool:
@@ -533,6 +548,8 @@ class PiKernel:
             found = await pi_session_to_resume(
                 resume_id, cwd=spec.cwd, model=spec.model, emit=self._emit
             )
+            if spec.fork_at and found not in (None, resume_id):
+                spec = _dc_replace(spec, fork_at=None)  # a copy has ids of its own
             spec = _dc_replace(spec, resume=found or resume_id)
 
         handlers = list(handlers or [])
@@ -683,11 +700,18 @@ class PiKernel:
                 append_path = private.write(
                     "append-system-prompt.md", spec.append_system_prompt
                 )
+            cut_path: Optional[str] = None
+            if spec.fork and spec.fork_at and spec.resume:
+                rows = await asyncio.to_thread(
+                    _session_until, _resolve_session_dir(), spec.resume, spec.fork_at
+                )
+                cut_path = private.write("fork.jsonl", rows)
             argv = self._build_argv(
                 spec,
                 steer=steer,
                 append_system_prompt_path=append_path,
                 bridge=bridge,
+                fork_path=cut_path,
             )
             await self._drive(
                 argv,
@@ -792,6 +816,7 @@ class PiKernel:
         steer: bool = True,
         append_system_prompt_path: Optional[str] = None,
         bridge: Optional[ToolBridge] = None,
+        fork_path: Optional[str] = None,
     ) -> list[str]:
         """Flags, ids and paths only — NEVER prompt or user content.
 
@@ -830,7 +855,10 @@ class PiKernel:
             resume_id = (spec.resume or "").strip()
             if resume_id:
                 if _pi_session_file_exists(session_dir, resume_id):
-                    argv.extend(["--session", resume_id])
+                    if spec.fork:
+                        argv.extend(["--fork", fork_path or resume_id])
+                    else:
+                        argv.extend(["--session", resume_id])
                 else:
                     # First turn of a new session_id (or the JSONL
                     # was purged). Fresh session; translator captures

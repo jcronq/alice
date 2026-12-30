@@ -33,6 +33,8 @@ from alice_thinking._frontmatter import (
     render_frontmatter as _fm_render_frontmatter,
 )
 
+from core import note_fields
+
 from .scoring import score_candidates
 from .subroutines import (
     ModelCall,
@@ -196,28 +198,41 @@ def apply_action(
     *,
     mind_dir: pathlib.Path,
     today: _dt.date,
+    whose: note_fields.NoteFields = note_fields.NoteFields(),
 ) -> Optional[SurfacePayload]:
     """Apply one classified action. Returns a SurfacePayload when the
     action is RouteToSurface (collected by Step 6); other actions write
-    inline.
+    inline. ``whose``: the note's own fields, which count whatever the model wrote.
     """
     if isinstance(action, PromoteToVault):
         target = mind_dir / action.target_path
         _ensure_dir(target.parent)
         if target.exists():
             existing = target.read_text(encoding="utf-8")
+            page = note_fields.read(_parse_frontmatter(existing))
+            if not page.may_join(whose):
+                # Personal, and not of the same people: a note beside it.
+                n = 2
+                while (beside := target.with_stem(f"{target.stem}-v{n}")).exists():
+                    n += 1
+                beside.write_text(note_fields.stamped(action.new_content, whose), encoding="utf-8")
+                return None
+            both = note_fields.added_to(page, whose)
+            if both != page:
+                existing = note_fields.stamped(existing, both)
             if not existing.endswith("\n"):
                 existing += "\n"
             target.write_text(existing + "\n" + action.new_content, encoding="utf-8")
         else:
-            target.write_text(action.new_content, encoding="utf-8")
+            new = note_fields.stamped(action.new_content, whose) if whose else action.new_content
+            target.write_text(new, encoding="utf-8")
         return None
     if isinstance(action, AppendToDaily):
         daily_dir = mind_dir / "cortex-memory" / "dailies"
         _ensure_dir(daily_dir)
         daily = daily_dir / f"{today.isoformat()}.md"
         with daily.open("a", encoding="utf-8") as f:
-            f.write(f"- {action.line.strip()}\n")
+            f.write(f"- {action.line.strip()}{note_fields.named(whose, note_fields.owner_names(mind_dir))}\n")
         return None
     if isinstance(action, CreateConflictNote):
         conflicts_dir = mind_dir / "cortex-memory" / "conflicts"
@@ -226,7 +241,7 @@ def apply_action(
         path = conflicts_dir / f"{today.isoformat()}-{slug}.md"
         if path.exists():
             path = conflicts_dir / f"{today.isoformat()}-{slug}-{int(time.time())}.md"
-        path.write_text(action.body, encoding="utf-8")
+        path.write_text(note_fields.stamped(action.body, whose) if whose else action.body, encoding="utf-8")
         return None
     if isinstance(action, RouteToSurface):
         return coerce_surface_payload(action.surface_payload)
@@ -285,7 +300,8 @@ async def drain_inbox(
         if not apply_writes:
             continue
         try:
-            surface = apply_action(action, mind_dir=state.mind_dir, today=today)
+            whose = note_fields.read(_parse_frontmatter(note_body))
+            surface = apply_action(action, mind_dir=state.mind_dir, today=today, whose=whose)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{note_path.name}: apply failed — {exc}")
             continue
@@ -412,6 +428,8 @@ def apply_diff(target_path: pathlib.Path, diff: Diff) -> bool:
     for fix in diff.wikilink_fixes:
         body = _replace_wikilinks(body, fix.old_target, fix.new_target)
     new_text = _serialize_frontmatter(fm) + body
+    if note_fields.widens(original, new_text):
+        new_text = note_fields.stamped(new_text, note_fields.read(_parse_frontmatter(original)))
     if new_text == original:
         return False
     target_path.write_text(new_text, encoding="utf-8")

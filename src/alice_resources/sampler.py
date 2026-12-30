@@ -219,6 +219,16 @@ def parse_transcript_turns(
     return out
 
 
+def without_copied(text: str, turns: list[TokenRow]) -> list[TokenRow]:
+    """``turns`` that were run in this session. The copy of a session (a fork) begins with
+    all turns of the other one, which were counted there: they are older than its first line."""
+    try:
+        began = json.loads(text.split("\n", 1)[0]).get("timestamp")
+    except (ValueError, AttributeError):
+        return turns
+    return [t for t in turns if not began or not t.ts or t.ts >= began]
+
+
 # ─── correlation ───────────────────────────────────────────────────
 
 
@@ -396,7 +406,7 @@ def sample_tokens(
         session_path = str(path)
         start_at = _max_turn_index(conn, session_path) + 1
         try:
-            turns = parse_transcript_turns(text, start_at=start_at)
+            turns = without_copied(text, parse_transcript_turns(text, start_at=start_at))
         except Exception as exc:  # defensive — malformed line somehow
             log.warning("token sampler: parse %s failed: %s", path, exc)
             continue

@@ -20,6 +20,7 @@ purpose of emitting events / picking a queue policy.
 
 from __future__ import annotations
 
+import copy
 import logging
 import time
 from typing import Awaitable, Callable, Optional
@@ -80,6 +81,12 @@ class OutboxRouter:
         self._quiet_queue = quiet_queue
         self._speaking_cfg = speaking_cfg
         self._check = check
+
+    def with_check(self, check: Check) -> "OutboxRouter":
+        """The same way out, for another turn with a check of its own."""
+        new = copy.copy(self)
+        new._check = check
+        return new
 
     # ------------------------------------------------------------------
     # Transport lookup

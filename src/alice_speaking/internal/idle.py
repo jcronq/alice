@@ -61,6 +61,8 @@ class IdleEvent:
     sender_name: str
     transport: str
     idle_since: datetime.datetime
+    #: With ``transport``, the key of ``_last_inbound``.
+    address: str = ""
 
 
 class IdleFlushSource:
@@ -132,6 +134,7 @@ class IdleFlushSource:
                             sender_name=name,
                             transport=transport,
                             idle_since=last_ts,
+                            address=address,
                         )
                     )
 

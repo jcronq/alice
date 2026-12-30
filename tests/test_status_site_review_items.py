@@ -73,7 +73,7 @@ def site(tmp_path, monkeypatch):
 
 def req(port, method, path, body=None, headers=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    c.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers or {})
+    c.request(method, path, body=json.dumps(body) if body is not None else None, headers={"X-Status-Key": KEY, **(headers or {})})
     r = c.getresponse()
     out = r.status, dict(r.getheaders()), r.read()
     c.close()
@@ -319,12 +319,12 @@ def test_a_bug_fix_has_a_page_and_its_answer_goes_the_usual_way(site):
     cfg, port = site
     (cfg.status_dir / "bug-4.md").write_text(
         f"---\nreport_id: 4\ntitle: Door stuck\nstatus: in-progress\nsummary: It opens again.\npr_url: {PR}\n---\nSee {PR}\n")
-    page = json.loads(req(port, "GET", "/api/review?slug=bug-4")[2])
+    page = json.loads(req(port, "GET", f"/api/review?slug=bug-4&k={KEY}")[2])
     assert page["title"] == "Bug 4: Door stuck" and [t["url"] for t in page.pop("technical")] == [PR]
     assert "github.com" not in json.dumps(page)
     assert act(port, slug="bug-4", action="approve")[0] == 200
     assert "status-bug-approve" in surfaces(cfg)[0].name
-    assert json.loads(req(port, "GET", "/api/review?slug=bug-4")[2])["status"] == "approved"
+    assert json.loads(req(port, "GET", f"/api/review?slug=bug-4&k={KEY}")[2])["status"] == "approved"
     assert act(port, slug="bug-4", action="approve")[0] == 409
 
 
@@ -336,11 +336,11 @@ def test_a_review_todo_has_a_page_and_leaves_with_the_answer(site, tmp_path, mon
     monkeypatch.setenv("ALICE_REVIEW_TODOS_PATH", str(store))
     rec = emit_review_todo("outbound-draft", PR, "The letter", path=store)
     slug = f"todo-{rec['id']}"
-    page = json.loads(req(port, "GET", f"/api/review?slug={slug}")[2])
+    page = json.loads(req(port, "GET", f"/api/review?slug={slug}&k={KEY}")[2])
     assert page["link"] is None and [t["url"] for t in page["technical"]] == [PR]
     assert act(port, slug=slug, action="modify", notes="shorter")[0] == 200
     assert "shorter" in surfaces(cfg)[0].read_text()
-    assert req(port, "GET", f"/api/review?slug={slug}")[0] == 404
+    assert req(port, "GET", f"/api/review?slug={slug}&k={KEY}")[0] == 404
 
 
 # ---- the command -----------------------------------------------------------------------

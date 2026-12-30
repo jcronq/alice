@@ -95,6 +95,14 @@ def test_signed_out_gets_the_login_page_and_nothing_else(cfg, client):
     assert r.status_code == 401 and surfaces(cfg) == []
 
 
+def test_the_key_goes_along_and_stays_here(signed_in, cfg, tmp_path):
+    r = signed_in.get("/api/review/voice")
+    assert r.status_code == 200 and "site-key" not in r.text
+    (tmp_path / "key").write_text("another\n")          # the status site gives it only to who has its key
+    r = signed_in.get("/api/review/voice")
+    assert r.status_code == 502 and "Hear her" not in r.text
+
+
 def test_page_and_payload(signed_in, cfg):
     page = signed_in.get("/review/voice")
     assert page.status_code == 200 and 'id="reviewPage"' in page.text and "/review.js?v=" in page.text

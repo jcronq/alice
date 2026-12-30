@@ -28,6 +28,7 @@ People are listed by their id in ``principals.yaml``; a display name doesn't
 work, because people choose their own on Signal. ``quick``: a quick model answers
 at once while she thinks (:mod:`.call_director`); ``true`` or a model's name.
 ``minutes``: she writes them what was said and decided, after the call.
+``own_session``: she stands behind the quick one in a session of its own (:mod:`.talk_session`).
 ``private``: whose calls are private until they say otherwise (:mod:`.call_private`).
 ``audio``: ``{"for": ["<principal id>"], "books": ["/folder"], "music": [...], "sounds": [...]}``, what may
 be played to them in a conversation (``apps/alice-console/backend/playing``).
@@ -36,6 +37,8 @@ be played to them in a conversation (``apps/alice-console/backend/playing``).
 from __future__ import annotations
 
 import asyncio
+import copy
+import functools
 import json
 import logging
 import os
@@ -227,8 +230,33 @@ class Calls:
         self._cut: dict[str, float] = {}
         #: By thread: what stopped turns have done.
         self._left: dict[Optional[str], list[tuple[list[str], list[str]]]] = {}
+        #: Of conversations that have a session of their own (:mod:`.talk_session`).
+        self.others: list["Calls"] = []
+        #: Answers that are open, and whose turn is still to come, by their message.
+        self._ready: dict[str, CallAnswer] = {}
+        #: Called when a line opens or closes.
+        self.on_talk: Callable[[], None] = lambda: None
         self.minutes = CallMinutes(self)
         self.private = Private(self)
+
+    def beside(self) -> "Calls":
+        """For another turn at the same time, in which nobody is on the phone. What was said
+        in private, whom she has rung and the settings are the same."""
+        new = copy.copy(self)
+        new._expected = new._turn = new._answering = None
+        new.minutes = copy.copy(self.minutes)
+        new.minutes.writing = None
+        new.private = copy.copy(self.private)
+        new.private._calls = new
+        return new
+
+    @property
+    def owner_id(self) -> Optional[str]:
+        return self._owner_id
+
+    def person(self, transport: str, native_id: Optional[str]) -> Optional[str]:
+        """Principal id of whoever that address belongs to; ``None``: nobody she knows."""
+        return self._person(transport, native_id)
 
     # -- who may call ------------------------------------------------------
 
@@ -309,18 +337,21 @@ class Calls:
             self._on_message()
         elif op == "talk":
             self.minutes.look()
+            self.on_talk()
         elif op == "cut":
             at = str(msg.get("at") or "")
             self._cut[at] = time.monotonic()
             for old in list(self._cut)[:-100]:
                 del self._cut[old]
             # ``waiting``: only if she hasn't begun on it yet.
-            if self._answering is not None and self._answering.at == at and not msg.get("waiting"):
-                self._answering.stopped.set()
+            for a in self._running():
+                if a.at == at and not msg.get("waiting"):
+                    a.stopped.set()
         elif op == "careful":
             # Private mode has ended in the middle of a turn: no notes for the rest of it.
-            if self._answering is not None and self._answering.mode == "call":
-                self._answering.private_over = True
+            for a in self._running():
+                if a.mode == "call":
+                    a.private_over = True
         elif op == "said":
             # The quick one said this in her name.
             who = next((r for r in allowed_people(self._speaking, self._book) if r.id == person), None)
@@ -338,15 +369,23 @@ class Calls:
                 vpn = str(settings(self._speaking).get("vpn") or "your VPN into the home network")
                 self._on_no_line(who, NO_LINE_TEXT if op == "no_line" else NO_DIRECT_TEXT.format(vpn=vpn))
 
+    def _running(self) -> list[CallAnswer]:
+        """The answers of all turns that are running."""
+        return [c._answering for c in (self, *self.others) if c._answering is not None]
+
     # -- answering by voice ----------------------------------------------
 
     async def answer(
         self, message_at: str, thread: Optional[str], chat_dir: Optional[pathlib.Path], mode: str = "call",
-        quick: str = "", over: bool = False,
+        quick: str = "", over: bool = False, hidden: bool = False,
     ) -> CallAnswer:
         """The turn on what was said at ``message_at`` begins: its answer.
         ``quick``: the quick one has ``answered`` already, or ``owed`` one. ``over``: they
-        have hung up. If they have and it isn't known here, the console says so."""
+        have hung up. If they have and it isn't known here, the console says so. ``hidden``: what
+        they said was private, so the message has only the marker."""
+        if (ready := self.take_ready(message_at)) is not None and ready.taken:
+            self._answering = ready
+            return ready
         about = dict(bridge=self._folder / BRIDGE, chat_log=_chat_log(chat_dir, thread), at=message_at,
                      thread=thread, mode=mode)
         a = CallAnswer(**about) if not quick else Direction(
@@ -354,27 +393,63 @@ class Calls:
         who = self._whose(thread) if mode == "call" else None
         a.may_be_private = who is not None and who.id in private_people(self._speaking)
         a.keep = self.private.keep
+        if who is not None:
+            a.hide = functools.partial(self.private.hide, who.id, message_at)
         if isinstance(a, Direction):
             a.clean = self.private.clean
         if not (over and who):
             self._answering = a
             await a.open()
-            if a.private:
-                self.private.keep_real(a.real)
+            if a.private or a.theirs:
+                self.private.keep_real(a.real or a.theirs)
             if a.over and who:
                 a.close()
         if (over or a.over) and who:
             a = Afterwards(who=who, addresses=signal_ids(who), **about)
+            a.hide = functools.partial(self.private.hide, who.id, message_at)
+            if hidden:
+                real = await self.private.words(person=who.id, at=message_at)
+                a.real, a.lost = (real or {}).get("real") or {}, not (real or {}).get("real")
+                self.private.keep_real(a.real)
         self._answering = a
-        if a._task is not None:
-            self._tasks.add(a._task)
-            a._task.add_done_callback(self._tasks.discard)
-            a._task.add_done_callback(lambda _t: self._follow_up(a, thread))
+        self._see_through(a, thread)
         if self.taken_over(message_at):        # just now
             a.stopped.set()
         return a
 
-    def answering(self, a: CallAnswer) -> None:
+    async def hear(self, message_at: str, thread: Optional[str], chat_dir: Optional[pathlib.Path],
+                   quick: str) -> Direction:
+        """What was said at ``message_at`` may join the running turn: its own answer, open. If it
+        doesn't join, :meth:`answer` goes on with it."""
+        if isinstance(ready := self._ready.get(message_at), Direction):
+            return ready
+        a = Direction(bridge=self._folder / BRIDGE, chat_log=_chat_log(chat_dir, thread), at=message_at, thread=thread,
+                      mode="call", owed=quick == "owed", private=private_texts(chat_dir, self._turn_log))
+        who = self._whose(thread)
+        self.direct_as(a, who.id if who is not None else "")
+        await a.open()
+        if a.private or a.theirs:
+            self.private.keep_real(a.real or a.theirs)
+        self._see_through(a, thread)
+        self._ready[message_at] = a
+        return a
+
+    def take_ready(self, message_at: str) -> Optional[CallAnswer]:
+        return self._ready.pop(message_at, None)
+
+    def direct_as(self, a: Direction, person: str) -> None:
+        a.may_be_private = person in private_people(self._speaking)
+        a.keep, a.clean = self.private.keep, self.private.clean
+        if person:
+            a.hide = functools.partial(self.private.hide, person, a.at)
+
+    def _see_through(self, a: CallAnswer, thread: Optional[str]) -> None:
+        if a._task is not None:
+            self._tasks.add(a._task)
+            a._task.add_done_callback(self._tasks.discard)
+            a._task.add_done_callback(lambda _t: self._follow_up(a, thread))
+
+    def answering(self, a: Optional[CallAnswer]) -> None:
         """The running turn's answer is this one: a text conversation's (:mod:`.text_talk`)."""
         self._answering = a
 
@@ -388,6 +463,12 @@ class Calls:
         """Is this turn, or was it when it began, one for somebody who is alone with her, on the
         phone or in writing?"""
         return self._answering is not None and self._answering.private
+
+    @property
+    def wordless_turn(self) -> bool:
+        """…or one that has been told something private: no words of it go into a log, a note or the
+        name of a job."""
+        return self._answering is not None and self._answering.wordless
 
     @property
     def private_over(self) -> bool:
@@ -442,8 +523,15 @@ class Calls:
         """That turn is over."""
         a.close(failed=failed)
         self._answering = None
+        if (a.real or a.theirs) and a.answered and not failed and not a.stopped.is_set() and (who := self._whose(thread)):
+            self._soon(self._ask(op="told", person=who.id, at=a.at))
         if a.stopped.is_set() and (a.did or a.busy):
             self._left[thread] = [*self._left.get(thread, []), (a.did, a.unsure())]
+
+    def _soon(self, coro: Any) -> None:
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def left_behind(self, thread: Optional[str]) -> str:
         """What the turns did that were stopped since their last answer."""
@@ -642,7 +730,7 @@ class Calls:
             return {"ok": False, "error": "not_theirs"}
         if a is not None and a.stopped.is_set() and req.get("do") in ("play", "resume", "seek"):
             return {"ok": False, "error": "spoke_again"}
-        return await self._ask(**req, op="audio", person=turn.person, live=turn.live, at=a.at if a is not None else "")
+        return await self._ask(**req, op="audio", person=turn.person, live=turn.live, at=a.last if a is not None else "")
 
     async def _ask(self, **req: Any) -> dict[str, Any]:
         try:
@@ -650,7 +738,7 @@ class Calls:
             try:
                 writer.write(json.dumps(req).encode() + b"\n")
                 await writer.drain()
-                got = json.loads(await asyncio.wait_for(reader.readline(), 40 if req.get("op") == "audio" else 5))
+                got = json.loads(await asyncio.wait_for(reader.readline(), 60 if req.get("op") == "audio" else 5))
                 return got if isinstance(got, dict) else {}
             finally:
                 writer.close()

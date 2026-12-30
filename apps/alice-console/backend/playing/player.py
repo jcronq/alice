@@ -6,10 +6,16 @@
   they have just said. No clock, no end of a call or an interruption starts it again. If they
   have said something else since, that request is too old and does nothing.
 * It goes on where it stopped. The place is written down every few seconds, per person.
-* When *she* says something meanwhile, it is turned down for as long as that takes.
-* Short sounds (:meth:`Player._play_short`) are played as they are, one or several in a row, and she says
+* When *she* has something to say meanwhile, it stops as well, and goes on by itself when she is done
+  (:meth:`Player.hold`), if they have said nothing. Whatever can wait doesn't interrupt it (:mod:`..calls.duo`).
+* "Pause" gets a word from her at once (:meth:`Player.ahead`), else nobody knows whether it was heard.
+* Short sounds (:class:`Row`) are played as they are, one or several in a row, and she says
   nothing over them. They are over in a moment, so one that has begun is played to its end, and what
   they say after it is an answer. A book that was on keeps its place.
+* All of it stands in the one queue for what they hear (:meth:`..calls.session.Call.in_turn`): what was asked
+  for first is heard first, and Alice's tool learns what was really heard, not what was asked for.
+* Rows can stand ready (``next_up``), decoded and with their announcement made. Then "go" or "next" starts
+  one at once, without a turn of hers.
 * Of a book she has the words that were read out, and only up to where they have come.
 
 How the sound gets there is the line's business (:meth:`..calls.audio.CallAudio.file_play`).
@@ -17,20 +23,27 @@ How the sound gets there is the line's business (:meth:`..calls.audio.CallAudio.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import logging
+import random
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
 from .. import voice
+from ..calls.answer import Speech, sentences
 from ..calls.audio import RATE, to_stt
+from ..calls.phrases import PAUSED
 from .library import MOST, Item, Library, _words
 from .places import Places, Said
 from .tape import BEHIND_S, Short, Tape
-from .words import Wish, again, understand
+from .words import Wish, again, next_one, nearly, understand
 
 if TYPE_CHECKING:
     from ..calls.session import Call
@@ -48,7 +61,16 @@ MOST_TEXT = 24000            # …and that Alice gets at a time
 GAP_S = 0.6                  # between short sounds, if nobody says how much
 AFTER_S = 0.3                # …and before she says anything
 MOST_SHORT = 12              # in a row
-UNDER = 0.2                  # how loud it is while she speaks
+ANNOUNCED_S = 0.35           # between what she says about a sound and the sound
+MOST_READY = 40              # rows that stand ready
+READY_NEAR_S = 600.0         # so long "next" means them
+VOICES_AHEAD = 3             # so many of their announcements are made beforehand
+MOST_ANNOUNCED = 300         # characters
+BACK_S = 0.5                 # she has finished: so long after it the book goes on
+RECENT_S = 30.0              # it stopped so short a while ago that "go on" means it, whatever she is saying
+CLOSE_S = 15.0               # …and that a short word is taken for the one it sounds like
+ACKED_S = 6.0                # "Paused." is said once for one wish
+WAIT_S = 20.0                # so long Alice's tool waits until it was heard
 
 _KINDS = {"books": "An audiobook", "music": "Music", "sounds": "A recording"}
 #: Another machine's disk can hang. Then these hang, and not the threads that hear.
@@ -80,6 +102,35 @@ def spoken_time(s: float) -> str:
     return " ".join(x for x in (f"{h} h" if h else "", f"{m} min" if m else "", f"{s} s" if s or not (h or m) else "") if x)
 
 
+@dataclass(eq=False)
+class Row:
+    """Short sounds, one after the other, and what she says before them."""
+
+    items: list[Item]
+    sounds: list[Short]
+    gap: float = GAP_S
+    announce: str = ""
+    voice: list[np.ndarray] = field(default_factory=list)      # …made beforehand
+    first: Speech | None = None                # …in the queue
+    cue: Speech | None = None                  # its own place there
+    begun: bool = False
+    heard: int = 0                             # so many of them
+    over: asyncio.Event = field(default_factory=asyncio.Event)
+
+    @property
+    def names(self) -> str:
+        return ", ".join(i.id for i in self.items)
+
+    def line(self) -> str:
+        if not self.over.is_set():
+            return f"{'playing now' if self.begun else 'waiting for their turn, not heard yet'}: {self.names}"
+        ids = [i.id for i in self.items]
+        out = [f"played just now: {', '.join(ids[:self.heard])}"] if self.heard else []
+        if self.heard < len(ids):
+            out.append(f"not heard, because they spoke: {', '.join(ids[self.heard:])}")
+        return ". ".join(out)
+
+
 class Player:
     def __init__(self, call: "Call", library: Library | None) -> None:
         """``library``: None, it isn't on for them."""
@@ -105,8 +156,18 @@ class Player:
         self._stopped_at = 0.0
         self._saved_at = 0.0
         self.alone = False                     # a short sound: she waits with what she has to say
-        self._short: tuple[list[Item], list[Short], float] | None = None      # what was played last, if it was that
-        self._short_task: asyncio.Task | None = None
+        self._row: Row | None = None           # what was asked for last, if it was that
+        self._row_sounds: tuple[Short, ...] = ()
+        self._rows: list[Row] = []             # waiting or playing
+        self.next_up: deque[Row] = deque()     # ready, for when they say so
+        self._ready_at = 0.0
+        self._ready_heard = False              # one of them was played
+        self._asked_go = False                 # she wants to know whether they said "go"
+        self._cue: Speech | None = None        # a book's place in the queue
+        self._now_please = False               # it begins before anything that can wait
+        self._rolls = asyncio.Event()          # it is heard, or won't be
+        self._held: asyncio.Task | None = None      # she speaks, and it waits for her
+        self._acked_at = float("-inf")
 
     # ── what the conversation tells it ──
 
@@ -128,19 +189,73 @@ class Player:
         await self._write_down()
 
     def he_speaks(self) -> None:
-        if self.playing:
-            self.pause()
+        # Before it has begun she may be announcing it, and that may be her own voice coming back.
+        if self.playing and (self._rolling or not self._call._speaking):
+            self._pause()
 
-    def under(self, on: bool) -> None:
-        """She speaks, or has finished."""
-        if self.on and self._call._audio is not None:
-            self._call._audio.file_gain = UNDER if on else 1.0
+    @property
+    def _rolling(self) -> bool:
+        """The book itself, not a short sound before it."""
+        return self.playing and self._audio is not None and self._audio.rolling and not self.alone
+
+    def they_said(self, turn: int) -> None:
+        """A sentence of theirs is over. What was waiting to be played was for the one before."""
+        self.turn = turn
+        self._release()
+        self._drop_waiting()
+
+    def _drop_waiting(self) -> None:
+        for row in [r for r in self._rows if not r.begun]:
+            self._off(row)
+        if self.playing and not self._rolling:
+            self._pause()
+
+    @property
+    def heard(self) -> bool:
+        """A book or music, right now, or as soon as she has finished speaking."""
+        return self._held is not None or self._rolling or self.playing and self._now_please
+
+    @property
+    def busy(self) -> bool:
+        """Something plays, or is about to."""
+        return self.playing or self._held is not None or bool(self._rows)
+
+    def hold(self) -> None:
+        """She begins to speak. A book stops for that, and goes on when she has finished: it was she who interrupted it."""
+        if self._held is None and self._rolling:
+            self._pause()
+            self._held = self._call._spawn(self._after_her(self.turn))
+
+    async def _after_her(self, turn: int) -> None:
+        call, quiet = self._call, None
+        while True:
+            await asyncio.sleep(0.05)
+            if call._busy or call._over_her or call._turns.hearing or call._finals:      # or they answer
+                quiet = None
+                continue
+            quiet = quiet or time.monotonic()
+            if time.monotonic() - quiet >= BACK_S:
+                self._held = None
+                if self.turn == turn:
+                    self._start(self.voices, now=True)
+                return
+
+    def _release(self) -> None:
+        """It stays paused."""
+        if self._held is not None:
+            self._held.cancel()
+            self._held = None
+
+    def forget(self) -> None:
+        """Private mode has ended: what stands ready may have been announced for one person only."""
+        self.next_up.clear()
+        self._drop_waiting()
 
     def mind(self) -> None:
         """Ten times a second."""
         if self.alone:                         # that is no silence to be filled
             self._call._quiet_since = self._call._active_at = time.monotonic()
-        if not self.playing or not self._audio.rolling:
+        if not self._rolling:
             return
         now = time.monotonic()
         self._call._active_at = now            # nobody hangs up on a book
@@ -154,17 +269,42 @@ class Player:
             self._save()
 
     def pause(self) -> None:
-        if self._short_task is not None and not self._short_task.done():
+        """Whatever plays or waits."""
+        for row in list(self._rows):
+            self._off(row)
+        self._pause()
+
+    def _off(self, row: Row) -> None:
+        for sp in (row.first, row.cue):
+            if sp is not None and not (sp is row.cue and row.begun):
+                sp.dropped = True
+        if row.begun:                          # its loop sees to the rest
+            row.sounds = row.sounds[:0]
             if self.alone and self._audio.rolling:
                 self._audio.file_off()
-            self._short_task.cancel()
+        else:
+            self._done(row)
+        self._call._wake.set()
+
+    def _done(self, row: Row) -> None:
+        row.over.set()
+        if row in self._rows:
+            self._rows.remove(row)
+
+    def _pause(self) -> None:
+        self._release()
         if not self.playing:
             return
+        rolled = self._rolling
         self.playing, self._stopped_at = False, time.monotonic()
-        if self._audio.rolling:
+        if rolled:
             self._at = self._audio.file_off()
         if self._task is not None:
             self._task.cancel()
+        if self._cue is not None:
+            self._cue.dropped = True
+        self._rolls.set()
+        self._call._wake.set()
         self._come_to(self._at)
         self._stretch(self._at, rest=True)
         self._save()
@@ -195,29 +335,65 @@ class Player:
     # ── what they say ──
 
     def understand(self, text: str, she_said: str, busy: bool) -> Wish | None:
-        """``busy``: she is in the middle of an answer, so "go on" is for her."""
-        if self._short is not None and not busy and (wish := again(text)) is not None:
+        """``busy``: she is in the middle of an answer, so "go on" is for her, unless something has only just stopped."""
+        now, asked, self._asked_go = time.monotonic(), self._asked_go, False
+        if self.next_up and now - self._ready_at < READY_NEAR_S:
+            if (wish := next_one(text, she_said=she_said, first=not self._ready_heard, asked=asked)) is not None:
+                return wish
+        if self._row is not None and not busy and (wish := again(text)) is not None:
             return wish
         if self.item is None:
             return None
-        near = self._here and self._short is None and not busy and (self.playing or time.monotonic() - self._stopped_at < NEAR_S)
-        return understand(text, near=near, she_said=she_said)
+        ago = 0.0 if self.playing or self._held is not None else now - self._stopped_at
+        near = self._here and self._row is None and ago < (RECENT_S if busy else NEAR_S)
+        if (wish := understand(text, near=near, she_said=she_said)) is None and near and ago < CLOSE_S:
+            wish = nearly(text)
+        return wish
+
+    def ahead(self, text: str) -> bool:
+        """They have paused, and this is what they said, if that was all. "Pause" is answered now and not
+        when their turn is over: it has stopped already, and if they go on, nothing is lost."""
+        if self.item is None or self._row is not None or self._call._speaking:
+            return False
+        near = self._here and (self.playing or time.monotonic() - self._stopped_at < CLOSE_S)
+        wish = (understand(text, near=near) or nearly(text)) if near else None
+        if wish is None or wish.do != "pause":
+            return False
+        self._pause()
+        self._acknowledge()
+        return True
+
+    def _acknowledge(self) -> None:
+        if (now := time.monotonic()) - self._acked_at < ACKED_S:
+            return
+        self._acked_at = now
+        call = self._call
+        ready = [x for p in PAUSED if (x := call._phrases.sound(p)) is not None]
+        if ready and not call._speaking:       # beside the queue: it is their turn still
+            call._spawn(self._audio.aside(random.choice(ready)))
+        else:
+            call.say(PAUSED[0])
 
     def obey(self, wish: Wish) -> None:
         if wish.do == "pause":
             self.pause()
+            self._acknowledge()
+        elif wish.do == "sure":
+            self._asked_go = True
+            self._call._say_and_know("Go, or no?")
+        elif wish.do in ("next", "again"):
+            row = self._take_next() if wish.do == "next" else self._again()
+            if row is not None:
+                self._queue(row, by="rule")
         else:
             self._call._spawn(self._obey(wish, self.voices))
 
     async def _obey(self, wish: Wish, voices: int) -> None:
         try:
             async with self._busy:
-                if wish.do == "again":
-                    self._start_short(voices)
-                    return
                 if wish.do == "seek":
                     await self._seek(by_s=wish.by_s, chapter=wish.chapter)
-                why = self._start(voices)
+                why = self._start(voices, now=True)
             if why == "echo":
                 self._call.say("I can't play that here. This device doesn't cancel its echo, so I wouldn't hear you over it.")
         except Exception as e:  # noqa: BLE001
@@ -231,15 +407,36 @@ class Player:
         if self._library is None:
             return {"ok": False, "error": "off"}
         do, voices = str(req.get("do") or ""), self.voices
+        got = await self._ask(do, req, voices)
+        if got.get("ok") is True and do in ("play", "again", "pause", "stop", "resume", "seek") and self._call.duo is not None:
+            self._call.duo.did(str(req.get("at") or ""))
+        if (wait := got.pop("wait", None)) is None:
+            return got
+        try:                                   # she is told what they have heard, and not what was asked for
+            await asyncio.wait_for(wait.over.wait() if isinstance(wait, Row) else self._rolls.wait(), WAIT_S)
+        except asyncio.TimeoutError:
+            pass                               # the line says that it still waits
+        if isinstance(wait, Row):
+            if wait.over.is_set() and not wait.heard:
+                got = {**got, "ok": False, "error": "not_heard"}
+            return {**got, "now": self._short_line(wait)}
+        return {**got, "now": self.line()}
+
+    async def _ask(self, do: str, req: dict[str, Any], voices: int) -> dict[str, Any]:
         try:
             if do == "find":
                 return await self._find(str(req.get("what") or ""), str(req.get("kind") or ""))
             if do == "play":
                 async with self._busy:
                     return await self._play(req, voices)
-            if do == "again" and self._short is not None:
-                why = self._too_late(req) or self._start_short(voices)
-                return {"ok": not why, "now": self.line(), **({"error": why} if why else {})}
+            if do == "prepare":
+                return await self._prepare(req) or {"ok": True, "now": self.line()}
+            if do == "again" and self._row is not None:
+                if why := self._too_late(req):
+                    return {"ok": False, "error": why, "now": self.line()}
+                return self._queue(self._again())
+            if do == "stop":
+                self.next_up.clear()
             if self.item is None:
                 return {"ok": False, "error": "nothing"}
             if do == "text":
@@ -256,6 +453,7 @@ class Player:
                     why = self._too_late(req) or self._start(voices)
                 if why:
                     return {"ok": False, "error": why, "now": self.line()}
+                return {"ok": True, "wait": self._cue}
             elif do != "status":
                 return {"ok": False, "error": "unknown"}
             return {"ok": True, "now": self.line()}
@@ -273,59 +471,157 @@ class Player:
     async def _play(self, req: dict[str, Any], voices: int) -> dict[str, Any]:
         if why := self._too_late(req):
             return {"ok": False, "error": why}
-        several, items = req.get("sounds"), []
-        for what in several[:MOST_SHORT] if isinstance(several, list) and several else [req.get("what")]:
-            item, found = await from_disk(self._library.pick, str(what or ""), "sounds" if several else str(req.get("kind") or ""))
-            if item is None:
-                return {"ok": False, "error": "which" if found else "not_found", "items": [i.id for i in found[:MOST]]}
-            items.append(item)
+        if req.get("next_up") and (wrong := await self._prepare(req)):
+            return wrong
+        several = req.get("sounds")
+        items, wrong = await self._items(several or [req.get("what")], "sounds" if several else str(req.get("kind") or ""))
+        if wrong:
+            return wrong
+        item = items[0]
         if several or item.kind == "sounds" and len(item.files) == 1:
             try:
-                return await self._play_short(items, _seconds(req.get("gap_s")), voices)
+                row = await self._load(items, req)
             except ValueError:                 # it is longer: a recording like any other
                 if several:
                     return {"ok": False, "error": "not_short"}
-        self.pause()
+            else:
+                if self.next_up and self.next_up[0].items == items:      # they have asked for it in other words
+                    self._take_next()
+                return self._queue(row)
+        self._pause()
         self._shut()
         await self._take(item)
         if req.get("from_start") is True:
             self.n, self._at, self._ended = 0, 0, False
         await self._open()
-        why = self._start(voices)
-        return {"ok": not why, "now": self.line(), **({"error": why} if why else {})}
+        why = self._start(voices, announce=_line(req.get("announce")))
+        return {"ok": False, "error": why, "now": self.line()} if why else {"ok": True, "wait": self._cue}
 
-    async def _play_short(self, items: list[Item], gap: float | None, voices: int) -> dict[str, Any]:
+    # ── short sounds ──
+
+    async def _items(self, wanted: Any, kind: str) -> tuple[list[Item], dict[str, Any] | None]:
+        items: list[Item] = []
+        for what in wanted[:MOST_SHORT] if isinstance(wanted, list) else ():
+            item, found = await from_disk(self._library.pick, str(what or ""), kind)
+            if item is None:
+                return [], {"ok": False, "error": "which" if found else "not_found", "items": [i.id for i in found[:MOST]]}
+            items.append(item)
+        return items, None if items else {"ok": False, "error": "not_found"}
+
+    @staticmethod
+    async def _load(items: list[Item], how: dict[str, Any]) -> Row:
         if any(len(i.files) > 1 for i in items):
             raise ValueError
         sounds = await asyncio.gather(*(from_disk(lambda i=i: Short(i.file(0))) for i in items))
-        self.pause()
-        self._short = items, sounds, GAP_S if gap is None else min(10.0, max(0.0, gap))
-        why = self._start_short(voices)
-        return {"ok": not why, "now": self.line(), **({"error": why} if why else {})}
+        gap = _seconds(how.get("gap_s"))
+        return Row(items, list(sounds), GAP_S if gap is None else min(10.0, max(0.0, gap)), _line(how.get("announce")))
 
-    def _start_short(self, voices: int) -> str:
-        if voices != self.voices:
-            return "speaking"
-        self.pause()
-        self._short_task = self._call._spawn(self._run_short(voices))
-        return ""
+    async def _prepare(self, req: dict[str, Any]) -> dict[str, Any] | None:
+        """These stand ready, in this order, instead of any before. Returns what is wrong with them."""
+        rows, wanted = [], req.get("next_up")
+        for n, x in enumerate(wanted[:MOST_READY] if isinstance(wanted, list) else (), 1):
+            x = x if isinstance(x, dict) else {}
+            if not _line(x.get("announce")):
+                return {"ok": False, "error": "no_announcement", "n": n}
+            items, wrong = await self._items(x.get("sounds"), "sounds")
+            if wrong:
+                return {**wrong, "n": n}
+            try:
+                rows.append(await self._load(items, x))
+            except ValueError:
+                return {"ok": False, "error": "not_short", "n": n}
+        if not rows:
+            return {"ok": False, "error": "not_found"}
+        self.next_up, self._ready_at, self._ready_heard = deque(rows), time.monotonic(), False
+        self._call._spawn(self._make_voices())
+        return None
 
-    async def _run_short(self, voices: int) -> None:
-        call, (_, sounds, gap) = self._call, self._short
+    async def _make_voices(self) -> None:
+        """What is said before the next ones."""
+        for row in list(self.next_up)[:VOICES_AHEAD]:
+            if not row.voice:
+                try:
+                    row.voice = [await self._call._phrases.make(s) for s in sentences(row.announce)]
+                except Exception as e:  # noqa: BLE001 — then it is made when it is needed
+                    log.info("playing: an announcement couldn't be made: %s", type(e).__name__)
+                    return
+
+    def _take_next(self) -> Row | None:
+        if not self.next_up:
+            return None
+        row = self.next_up.popleft()
+        self._ready_at, self._ready_heard = time.monotonic(), True
+        self._call._spawn(self._make_voices())
+        return row
+
+    def _again(self) -> Row:
+        return Row(self._row.items, [*self._row_sounds], self._row.gap)
+
+    def _queue(self, row: Row, *, by: str = "her") -> dict[str, Any]:
+        """It is heard when its turn has come."""
+        self._pause()
+        self._row, self._row_sounds = row, tuple(row.sounds)
+        self._rows.append(row)
+        asked = time.monotonic()
+        row.cue = Speech("", "sound", run=lambda: self._run_row(row, by, asked))
+        items = [row.cue]
+        if row.announce:
+            items.insert(0, first := self._announcement(row.announce, row.voice))
+            row.first = first
+        self._call.in_turn(items, at_once=by == "rule")
+        return {"ok": True, "wait": row}
+
+    def _announcement(self, text: str, made: "list[np.ndarray] | tuple" = ()) -> Speech:
+        sp = Speech(text)
+        for pcm in made:
+            self._call._add_sound(sp, pcm)
+        if made:
+            sp.made = True
+        else:
+            self._call._make(sp)
+        return sp
+
+    def _announced(self, sp: Speech | None) -> None:
+        """It was said, and both of her have to know."""
+        if sp is not None and self._call.duo is not None:
+            self._call.duo.lines.append(self._call.duo._line("quick", sp.text))
+
+    async def _run_row(self, row: Row, by: str, asked: float) -> None:
+        call, voices, n = self._call, self.voices, 0
+        if row.over.is_set():
+            return
         try:
-            while call._busy or call._over_her or call._turns.hearing:
-                await asyncio.sleep(0.02)
-            self.alone = True                  # nothing comes between that look and this
-            for n, sound in enumerate(sounds):
+            if row.first is not None and not row.first.said:       # they broke in on that
+                return
+            self._announced(row.first)
+            row.begun = self.alone = True      # she waits with what she has to say
+            if row.first is not None:
+                await asyncio.sleep(ANNOUNCED_S)
+            while n < len(row.sounds):
                 if n:
-                    await asyncio.sleep(gap)
-                if voices != self.voices or not await self._audio.file_play(sound, 0):
-                    return                     # they have something to say
-            await asyncio.sleep(AFTER_S)
+                    await asyncio.sleep(row.gap)
+                if voices != self.voices and (n or row.first is not None):      # they have something to say
+                    return
+                if not n:
+                    self._log_wait(by, asked, row)
+                if n >= len(row.sounds) or not await self._audio.file_play(row.sounds[n], 0):
+                    return
+                n += 1
+                row.heard = n
+            if n:
+                await asyncio.sleep(AFTER_S)
         finally:
             self.alone = False
+            self._done(row)
             call._quiet_since = time.monotonic()
             call._wake.set()
+
+    def _log_wait(self, by: str, asked: float, row: Row | None = None) -> None:
+        """What they have waited for it. No names."""
+        now = time.monotonic()
+        log.info("playing: times %s", json.dumps({
+            "by": by, "kind": "sounds" if row is not None else "file", "announced": row is not None and row.first is not None,
+            "asked_ms": round((now - asked) * 1000), "word_ms": round(now * 1000 - self._call._heard_until)}))
 
     def _too_late(self, req: dict[str, Any]) -> str:
         """Is this really a turn on what they said last? Only then it is they who want it."""
@@ -342,7 +638,7 @@ class Player:
 
     @property
     def _now(self) -> int:
-        return self._audio.file_at if self.playing and self._audio.rolling else self._at
+        return self._audio.file_at if self._rolling else self._at
 
     async def _take(self, item: Item) -> None:
         """This one, where they were."""
@@ -386,8 +682,9 @@ class Player:
             self._tape.close()
             self._tape = None
 
-    def _start(self, voices: int) -> str:
-        """Unless a voice has begun since that was wished for. Returns why not."""
+    def _start(self, voices: int, *, announce: str = "", now: bool = False) -> str:
+        """Unless a voice has begun since that was wished for. Returns why not. ``now``: they have just said so,
+        or she had only interrupted it. What she still wants to say and can wait doesn't come before it."""
         if voices != self.voices:
             return "speaking"
         if getattr(self._audio, "echoes", False):
@@ -396,16 +693,34 @@ class Player:
             return ""
         if self._ended:
             self.n, self._at, self._ended = 0, 0, False
-        self.playing, self._here, self._short = True, True, None
+        self._release()
+        self._now_please = now
+        self.playing, self._here, self._row, self._acked_at = True, True, None, float("-inf")
+        self.next_up.clear()                   # "next" and "go on" mean this now
         self._from = self._noted_to = self._at
-        self._task = self._call._spawn(self._run())
+        self._rolls = rolls = asyncio.Event()
+        go, asked = asyncio.Event(), time.monotonic()
+
+        async def its_turn() -> None:
+            self._announced(first)
+            if first is not None:
+                await asyncio.sleep(ANNOUNCED_S)
+            go.set()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(rolls.wait(), DISK_S)
+
+        first = self._announcement(announce) if announce else None
+        self._cue = Speech("", "sound", run=its_turn)
+        self._task = self._call._spawn(self._run(go, rolls, asked))
+        self._call.in_turn([*([first] if first else []), self._cue], first=now)
         return ""
 
-    async def _run(self) -> None:
-        call = self._call
+    async def _run(self, go: asyncio.Event, rolls: asyncio.Event, asked: float) -> None:
         try:
-            while call._busy or call._over_her or call._turns.hearing:     # she has something to say first
-                await asyncio.sleep(0.05)
+            await self._open()                 # while she still says something
+            await go.wait()
+            self._log_wait("file", asked)
+            asyncio.get_running_loop().call_later(0.05, rolls.set)
             while True:
                 tape = await self._open()
                 if not await self._audio.file_play(tape, self._at):
@@ -425,6 +740,8 @@ class Player:
             if self._audio.rolling:
                 self._audio.file_off()
             self._failed(e)
+        finally:
+            rolls.set()
 
     def _failed(self, e: Exception) -> None:
         log.warning("playing: %s", type(e).__name__)
@@ -438,7 +755,7 @@ class Player:
 
     async def _seek(self, *, by_s: float | None = None, to_s: float | None = None, chapter: Any = None) -> None:
         was, at = self.n, self._now
-        self.pause()
+        self._pause()
         tape = await self._open()
         if chapter is not None:
             n, at = self._chapter(tape, chapter, at)
@@ -503,16 +820,27 @@ class Player:
     @property
     def news(self) -> str:
         """For her, with every message: only if something was on in this conversation."""
-        return self.line() if self._here or self._short is not None else ""
+        return self.line() if self._here or self._row is not None or self.next_up else ""
+
+    def news_and_next(self) -> str:
+        """…with a message that is about what was played, while they have asked for the next one, too."""
+        return f"{self._short_line(self._row, ready=False)} When they had said this, the next one began by itself, so don't play it: {self.next_up[0].names}."
+
+    def _short_line(self, row: Row | None, *, ready: bool = True) -> str:
+        out = [f"Short sounds, {row.line()}." if row is not None else "Short sounds."]
+        if ready and self.next_up:
+            more = f", and {len(self.next_up) - 1} more after that" if len(self.next_up) > 1 else ""
+            out.append(f'Next up, not heard yet: {self.next_up[0].names}{more}. "Go" or "next" starts it, announced, without you.')
+        return " ".join(out)
 
     def line(self) -> str:
         """What there is, in a sentence, for Alice."""
-        if self._short is not None:
-            return f"Short sounds, played just now: {', '.join(i.id for i in self._short[0])}."
+        if self._row is not None or self.next_up:
+            return self._short_line(self._row)
         if self.item is None:
             return ""
         p, files = self._place(), len(self.item.files)
-        state = "is playing" if self.playing else "has been played to the end" if self._ended else "is paused"
+        state = "is playing" if self._rolling else "is about to play, not heard yet," if self.playing else "waits until you have spoken," if self._held is not None else "has been played to the end" if self._ended else "is paused"
         where = [f'in the chapter "{p["chapter"]}"'] if p["chapter"] else []
         if files > 1:
             where.append(f'in part {self.n + 1} of {files}, "{Path(p["name"]).stem}"')
@@ -552,7 +880,7 @@ class Player:
 
     def lately(self) -> str:
         """For the quick one: what there is, and the last that was read."""
-        if self._short is not None:
+        if self._row is not None or self.next_up:
             return self.line()
         if self.item is None or not self._here:
             return ""
@@ -593,6 +921,11 @@ class Player:
                 said.add(n, a / RATE, (a + len(x)) / RATE, text)
             except Exception as e:  # noqa: BLE001 — then she doesn't know that part
                 log.warning("playing: a part of a book couldn't be written down: %s", type(e).__name__)
+
+
+def _line(x: Any) -> str:
+    """What she says before a sound."""
+    return " ".join(x.split())[:MOST_ANNOUNCED] if isinstance(x, str) else ""
 
 
 def _seconds(x: Any) -> float | None:

@@ -13,18 +13,33 @@ import re
 from dataclasses import dataclass
 
 _LEAD = (r"(?:(?:ok|okay|alright|all right|right|so|now|well|and|then|yes|yeah|yep|sure|please|thanks|thank you|hey|"
-         r"alice|great|cool|good|fine|got it|you can|you may|can you|could you|would you|let s|just|uh|um|i m back) )*")
+         r"alice|great|cool|good|fine|got it|you can|you may|can you|could you|would you|let s|just|uh|um|i m back|"
+         r"no i said|i said|i mean|i meant) )*")
 _THING = r"(?:audio ?book|book|story|music|song|album|record(?:ing)?|playback|chapter)"
 _TAIL = (rf"(?: (?:it|on|with|to|of|the|my|our|that|this|{_THING}|reading|playing|listening|again|now|please|from there|then|"
          r"where (?:it|we|you|i) (?:stopped|left off|were|was)|from where (?:it|we|you|i) (?:stopped|left off|were|was)|alice|thanks|thank you|a bit))*")
 _GO = r"(?:go on|go ahead|carry on|continue|resume|unpause|keep going|keep (?:reading|playing)|read on|play on|play|(?:start|put) (?=.*\b(?:again|back on)\b))"
 _NAMED = re.compile(rf"\b(?:{_THING}|reading|playing|resume|unpause)\b")
 _RESUME = re.compile(rf"{_LEAD}(?:{_GO}|back to the {_THING}|{_THING} (?:on|back on)){_TAIL}(?: back on)?{_TAIL}")
-_PAUSE = re.compile(rf"{_LEAD}(?:pause|stop|turn off|switch off)(?: (?:it|the|my|that|this|{_THING}|reading|playing|now|please|there|here|alice|for now|for a (?:second|moment|minute)|thanks|thank you))*")
+_PAUSE = re.compile(rf"{_LEAD}(?:paused?|stop|turn off|switch off)(?: (?:it|the|my|that|this|{_THING}|reading|playing|now|please|there|here|alice|for now|for a (?:second|moment|minute)|thanks|thank you))*")
 _AGAIN = re.compile(rf"{_LEAD}(?:(?:play|say|do|hear) )?(?:(?:it|that|that one|them|those|both|the last one|this one) )?"
                     r"(?:again|once more|one more time|repeat(?: (?:it|that|them))?)(?: (?:please|alice|thanks))*")
 _YES = re.compile(r"(?:(?:yes|yeah|yep|sure|please|ok|okay|do|go ahead|go on|alright|alice|uh huh|mm hm) ?)+")
 _SHE_ASKED = re.compile(r"\b(?:go on|going on|continue|resume|carry on|keep (?:going|reading|playing)|back to (?:the|your) (?:book|story|music))\b[^.!?]*\?\s*$", re.I)
+#: With sounds that stand ready: the next one.
+_NEXT_ONE = r"(?:next|(?:the )?next (?:one|sound|clip)|play (?:the )?next(?: one| sound| clip)?|(?:on )?to the next(?: one)?|go on|go ahead|carry on|continue)"
+_POLITE = r"(?: (?:please|alice|now|then|thanks|thank you))*"
+_READY = re.compile(rf"{_LEAD}(?:{_NEXT_ONE}|go|go for it|start(?: it)?|play(?: (?:it|that|this|(?:the|this|that) (?:first |next )?(?:one|sound|clip)))?|"
+                    rf"go go|hear (?:it|the next(?: one)?)|(?:i m )?ready|hit it){_POLITE}")
+_THEN = re.compile(rf"(?:ok |okay |now |then |and |so )*{_NEXT_ONE}{_POLITE}")
+_SHE_WAITS = re.compile(r"\b(?:say|tell me)\b[^.!?]*\b(?:go|next|when|ready)\b|\bready\b[^.!?]*\?", re.I)
+#: One short word, while something plays or has just stopped: what the recogniser makes of these.
+_LIKE_PAUSE = re.compile(r"p(?:a|o|u|ow|aw)[aeiouwlr]*(?:s|z|c)[sz]?(?:e|es|ed|le|h)?|(?:cause|clause|claws|boss|pulse)")
+_LIKE_STOP = {"stopp", "stopped", "stops", "stock", "stob", "top", "shop", "step"}
+_LIKE_PLAY = {"played", "plays", "plate", "clay", "pray", "prey", "pay", "splay", "blay"}
+_LIKE_ON = {"go in", "gone", "goon", "go one", "go and", "going on", "go an", "goin on", "co on"}
+_LIKE_GO = {"so", "oh", "goal", "though", "gold", "dough", "goo", "goes", "ago", "co", "gogo"}
+_NOT_GO = {"no", "know", "noh"}
 _SMALL = {w: n for n, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())}
 _TENS = {w: n for n, w in enumerate("twenty thirty forty fifty sixty".split(), 2)}
@@ -40,14 +55,47 @@ _CHAPTER = re.compile(rf"{_LEAD}(?:(?:go|skip|jump|play|start|begin|read|back|ah
 
 @dataclass(frozen=True)
 class Wish:
-    do: str                                    # resume | pause | seek | again
+    do: str                                    # resume | pause | seek | again | next | sure (did they say go?)
     by_s: float = 0.0
     chapter: int | None = None                 # +1, -1, 0: this one from its beginning
+    more: bool = False                         # …and they have said something about the last one
 
 
 def again(text: str) -> Wish | None:
     """Short sounds are gone through one by one, and what they say to them is for Alice. Only this isn't."""
     return Wish("again") if _AGAIN.fullmatch(_plain(text)) else None
+
+
+def nearly(text: str) -> Wish | None:
+    """A word that sounds like "pause", "stop", "play" or "go on", and nothing else was said."""
+    t = _plain(text).removeprefix("alice ").removesuffix(" alice")
+    if "?" in text or " " in t and t not in _LIKE_ON:
+        return None
+    if _LIKE_PAUSE.fullmatch(t) or t in _LIKE_STOP:
+        return Wish("pause")
+    return Wish("resume") if t in _LIKE_PLAY or t in _LIKE_ON else None
+
+
+def next_one(text: str, *, she_said: str, first: bool, asked: bool = False) -> Wish | None:
+    """Sounds stand ready. ``first``: none of them was played, so nothing they say can be about one.
+    ``asked``: she has just asked whether that was "go"."""
+    t = _plain(text)
+    waits = _SHE_WAITS.search(she_said) is not None
+    if _READY.fullmatch(t) or (asked or waits) and _YES.fullmatch(t):
+        return Wish("next")
+    if first and waits and not asked:          # one short word, easily misheard, and only a sound depends on it
+        if t in _LIKE_GO:
+            return Wish("next")
+        if t in _NOT_GO:
+            return Wish("sure")
+    before, sep, last = re.sub(r"[\s.!]+$", "", text).rpartition(",")
+    for cut in (". ", "! ", "; ", " and "):
+        b, s, l = re.sub(r"[\s.!]+$", "", text).rpartition(cut)
+        if s and len(l) < len(last if sep else text):
+            before, sep, last = b, s, l
+    if sep and "?" not in text and re.search(r"\w", before) and len(t) < 90 and _THEN.fullmatch(_plain(last)):
+        return Wish("next", more=True)
+    return None
 
 
 def _plain(text: str) -> str:

@@ -24,7 +24,7 @@
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ current, new: next }),
+        body: JSON.stringify({ current, new: next, endpoint: await window.consolePushEndpoint() }),
       });
       let j = {};
       try { j = await r.json(); } catch {}
@@ -120,13 +120,76 @@
     }
   });
 
+  // ---- your recordings (backend/clips.py: only the caller's own) ----
+  const recMsg = $("#recordingsMsg");
+  let recWhat = null;
+  async function loadRecordings() {
+    const sec = $("#recordingsSection");
+    if (!sec) return;
+    let j;
+    try {
+      const r = await fetch("/api/voice/clips/list", { credentials: "same-origin" });
+      if (!r.ok) throw new Error(r.status);
+      j = await r.json();
+    } catch { sec.hidden = true; return; }
+    const none = !j.clips.length && !j.older && !j.more;
+    sec.hidden = false;
+    recWhat ??= $("#recordingsWhat").textContent;
+    $("#recordingsWhat").textContent = j.on ? "What you say to Alice here, in the app and on your own calls is kept until you delete it, also on the "
+      + "storage in your network. Fireside talks are not. In the console only you can see, hear or delete it." : recWhat;
+    $("#recordingsCount").textContent = none ? "Nothing is kept right now." : [
+      j.away ? "The storage in your network doesn't answer, so what is there isn't listed." : j.more ? `${j.more} more, from before these.` : "",
+      j.older ? `${j.older} older ${j.older === 1 ? "one isn't" : "ones aren't"} listed: it isn't certain who said ${j.older === 1 ? "it" : "them"}.` : "",
+    ].filter(Boolean).join(" ");
+    $("#recordingsDeleteAll").hidden = none;
+    $("#recordingsList").replaceChildren(...j.clips.map((c) => {
+      const li = document.createElement("li");
+      const what = document.createElement("span");
+      const when = new Date(c.at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+      what.textContent = `${c.private ? "🔒 " : ""}${when} · ${c.text || "no words"}`;
+      const play = document.createElement("audio");
+      play.controls = true;
+      play.preload = "none";
+      play.src = `/api/voice/clips/${encodeURIComponent(c.id)}/audio`;
+      play.setAttribute("aria-label", `Recording from ${when}`);
+      const del = document.createElement("button");
+      del.className = "btn-link btn-danger";
+      del.textContent = "Delete";
+      del.setAttribute("aria-label", `Delete the recording from ${when}`);
+      del.addEventListener("click", () => removeRecordings(`/${encodeURIComponent(c.id)}`));
+      li.append(what, play, del);
+      return li;
+    }));
+  }
+  async function removeRecordings(which) {
+    recMsg.hidden = true;
+    let ok = false, later = false;
+    try {
+      const r = await fetch("/api/voice/clips" + which, { method: "DELETE", credentials: "same-origin" });
+      ok = r.ok;
+      later = (await r.json()).later === true;
+    } catch {}
+    if (!ok) say(recMsg, false, "It couldn't be deleted. Please try again.");
+    else if (later) say(recMsg, true, "Deleted here. What is on the storage in your network goes as soon as that answers.");
+    loadRecordings();
+  }
+  $("#recordingsDeleteAll")?.addEventListener("click", () => {
+    if (confirm("Delete all your recordings? This can't be undone.")) removeRecordings("");
+  });
+
+  document.addEventListener("console-tab", (e) => { if (e.detail.name === "account") loadRecordings(); });
+  if (document.querySelector('.tab-panel[data-panel="account"]')?.classList.contains("active")) loadRecordings();
+
   // ---- sessions ----
   const revokeMsg = $("#revokeMsg");
   $("#revokeBtn")?.addEventListener("click", async () => {
     revokeMsg.hidden = true;
     if (!confirm("Sign out every other browser and device?")) return;
     try {
-      const r = await fetch("/api/account/sessions/revoke", { method: "POST", credentials: "same-origin" });
+      const r = await fetch("/api/account/sessions/revoke", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: await window.consolePushEndpoint() }),
+      });
       if (r.status === 401) { location.href = "/login"; return; }
       let d = `failed (${r.status})`;
       if (!r.ok) { try { d = (await r.json()).detail || d; } catch {} }
@@ -135,6 +198,48 @@
       say(revokeMsg, false, "Network error: " + ex.message);
     }
   });
+
+  // ---- private calls (backend/calls/kept.py) ----
+  const pcSection = $("#privateCallsSection");
+  const pcMsg = $("#privateCallsMsg");
+  const whenOf = (s) => new Date(s * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  async function loadPrivateCalls() {
+    let calls;
+    try {
+      const r = await fetch("/api/calls/private", { credentials: "same-origin" });
+      if (!r.ok) return;
+      calls = (await r.json()).calls || [];
+    } catch { return; }
+    pcSection.hidden = !calls.length;
+    $("#privateCallsList").replaceChildren(...calls.map((c) => {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = `${whenOf(c.began)} · ${c.messages} message${c.messages === 1 ? "" : "s"}`;
+      const del = document.createElement("button");
+      del.className = "btn-link btn-danger";
+      del.textContent = "Delete";
+      del.addEventListener("click", () => forgetCalls({ id: c.id }, `Delete what was said in private on the call of ${whenOf(c.began)}, and its sound if that was kept? This can't be undone.`));
+      li.append(name, del);
+      return li;
+    }));
+  }
+  async function forgetCalls(which, question) {
+    pcMsg.hidden = true;
+    if (!confirm(question)) return;
+    try {
+      const r = await fetch("/api/calls/private/delete", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(which),
+      });
+      if (r.status === 401) { location.href = "/login"; return; }
+      const got = await r.json().catch(() => ({}));
+      say(pcMsg, r.ok, r.ok ? (got.later ? "Deleted here. Sound that is on the storage in your network goes as soon as that answers." : "Deleted.")
+        : got.detail || `failed (${r.status})`);
+    } catch (ex) {
+      say(pcMsg, false, "Network error: " + ex.message);
+    }
+    loadPrivateCalls();
+  }
+  $("#privateCallsAllBtn")?.addEventListener("click", () => forgetCalls({ all: true }, "Delete what was said in private on all your calls, and their sound if that was kept? This can't be undone."));
 
   // ---- profile picture (backend/avatar.py) ----
   const avFile = $("#avatarFile");
@@ -368,4 +473,7 @@
 
   document.querySelector('.tab[data-tab="account"]')?.addEventListener("click", loadPasskeys);
   if (document.querySelector('.tab-panel[data-panel="account"]')?.classList.contains("active")) loadPasskeys();
+
+  document.querySelector('.tab[data-tab="account"]')?.addEventListener("click", loadPrivateCalls);
+  if (document.querySelector('.tab-panel[data-panel="account"]')?.classList.contains("active")) loadPrivateCalls();
 })();

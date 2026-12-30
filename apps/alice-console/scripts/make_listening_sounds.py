@@ -4,9 +4,10 @@
     pip install kokoro-onnx praat-parselmouth scipy librosa soundfile pyarrow requests
     python make_listening_sounds.py --out apps/alice-console/assets/listening [--seed-vc DIR]
 
-Her own voice (Kokoro) can't do them: hums made out of it sounded bored, and breaths made of
+Her own voice (Kokoro) can't do most of them: hums made out of it sounded bored, and breaths made of
 noise sounded like noise. So the performance is human, out of openly licensed recordings, and
-only its colour becomes hers. ``sources.json``, next to the sounds, names every recording, the
+only its colour becomes hers. A few "oh" are her own: "kokoro" in ``sources.json``, the first word
+cut out of a sentence of hers. ``sources.json``, next to the sounds, names every recording, the
 place in it, its licence and what was done to it. Two ways, for hums:
 
   - by hand: pitch moved to her height (Praat's overlap-add, so the melody and the throat stay
@@ -14,10 +15,13 @@ place in it, its licence and what was done to it. Two ways, for hums:
   - "convert": first through Seed-VC, a voice converter that keeps the melody, with her voice as
     the example. It is GPL-3.0 and not part of this repo: clone github.com/Plachtaa/seed-vc and
     install its requirements, and say where with --seed-vc. The same filter comes after, but not
-    for an "oh", which has open lips.
+    for an "oh", which has open lips. Every recorded "oh" goes this way: fitted to an average spectrum,
+    even that of her own "oh", it turned into an "mm". lips() measures that, and the script stops
+    at an "oh" that isn't open.
 
 A breath is only cleaned of the room, cut, and made a little shorter. Every file is
-mono, 24 kHz, and equally loud: LEVEL_DB under her normal speech, a breath BREATH_DB below that.
+mono, 24 kHz, and as loud as her speech (LEVEL_DB under it), a breath BREATH_DB below that. They
+are played as they are, next to her speech, so nothing may turn either of them up or down alone.
 """
 from __future__ import annotations
 
@@ -36,8 +40,9 @@ import numpy as np
 RATE = 24000
 VOICE = "af_heart"
 HER_HZ = 196.0              # the middle of her pitch
-LEVEL_DB = -10.0            # so much softer than she talks
+LEVEL_DB = -1.0             # against her speech. At -10 (loudest moment) they were far too quiet for him
 BREATH_DB = -8.0
+SPOKEN = "Good catch. I'm matching its volume to my voice."
 MODELS = Path.home() / ".cache/alice-console/voice/kokoro"
 HF = "https://huggingface.co/datasets/"
 LJ = "https://data.keithito.com/data/speech/LJSpeech-1.1.tar.bz2"
@@ -54,19 +59,58 @@ REFERENCES = {
               "leave it lying there in the rain.",
 }
 CLOSED = ("hˈʌmmmm.", "mˈʌmmm mˈAmmm.", "ɪt sˈimmmz fˈImmm.", "ðə hˈOmmm ɪz wˈɔɹmmm.", "kˈʌmmm hˈOmmm.", "tˈImmm.")
+OPEN_DB = (1.5, -3.0, 1.0, -5.5)   # see lips()
 
 
 def level(x: np.ndarray) -> float:
-    """dB of the loudest 50 ms."""
+    """dB of what is heard: the mean of all 50 ms that are over 3 % of the loudest."""
     n = int(.05 * RATE)
-    return float(10 * np.log10(np.convolve(x**2, np.ones(n) / n, "same").max() + 1e-12))
+    e = np.convolve(x**2, np.ones(n) / n, "same")
+    return float(10 * np.log10(e[e > e.max() * .03].mean() + 1e-12))
 
 
-def fade(x: np.ndarray, a: float, b: float) -> np.ndarray:
-    x, n, m = x.copy(), int(a * RATE), int(b * RATE)
+def fade(x: np.ndarray, a: float, b: float, sr: int = RATE) -> np.ndarray:
+    x, n, m = x.copy(), int(a * sr), int(b * sr)
     x[:n] *= np.sin(np.linspace(0, np.pi / 2, n)) ** 2
     x[len(x) - m:] *= np.cos(np.linspace(0, np.pi / 2, m)) ** 2
     return x
+
+
+def soft_end(x: np.ndarray) -> np.ndarray:
+    """Nothing over 1.5 kHz in the last 32 ms. Where a recording was cut while the voice still sounded there is a
+    tiny click, and the converter makes one out of noise after the voice. Below that nothing changes."""
+    from scipy.signal import butter, sosfiltfilt
+
+    high = sosfiltfilt(butter(4, 1500, "highpass", fs=RATE, output="sos"), x)
+    t = (np.arange(len(x)) - len(x)) / RATE
+    return x - high * np.sin(np.clip((t + .05) / .018, 0, 1) * np.pi / 2) ** 2
+
+
+def lips(x: np.ndarray) -> tuple[float, ...]:
+    """How open the mouth is in the middle 60 % of the voiced part, at RATE. Energy over that of
+    80-350 Hz, in dB: 350-700 Hz; 700-1400 Hz; both, in the most closed moments. Last, 700-1400 Hz
+    over all below it: a voice over 330 Hz has nothing under 350, and any "mm" would pass."""
+    n, f = int(.04 * RATE), np.fft.rfftfreq(8192, 1 / RATE)
+    s = np.lib.stride_tricks.sliding_window_view(x, n)[::RATE // 200] * np.hanning(n)
+    p = np.abs(np.fft.rfft(s, 8192, axis=1)) ** 2
+    e = p.sum(1)
+    own = np.fft.irfft(p, axis=1)[:, RATE // 600:RATE // 110].max(1) / (e / 4096 + 1e-12)     # does it repeat?
+    on = np.flatnonzero((own > .3) & (e > e.max() * .03))
+    if len(on) < 5:
+        return (-99.,) * 4
+    cut = round((on[-1] - on[0]) * .2)
+    p = p[on[0] + cut:on[-1] - cut + 1]
+    low, mid, high = (p[:, (f >= a) & (f < b)].sum(1) + 1e-12 for a, b in ((80, 350), (350, 700), (700, 1400)))
+    return tuple(float(10 * np.log10(v)) for v in (
+        mid.sum() / low.sum(), high.sum() / low.sum(), np.quantile((mid + high) / low, .15),
+        high.sum() / (low + mid).sum()))
+
+
+def is_open(x: np.ndarray) -> bool:
+    """An "oh", not an "mm". The limits lie under the three approved "oh"; of 345 real mm and hm none passes,
+    nor any of 90 moved up to 380 Hz. Only for recordings: her own "oh" are darker and don't pass either, and
+    six of them were kept by the person they are for."""
+    return all(a > b for a, b in zip(lips(x), OPEN_DB))
 
 
 def at_rate(x: np.ndarray, sr: int, to: int = RATE) -> np.ndarray:
@@ -145,13 +189,25 @@ class Her:
         self._k = Kokoro.from_session(
             rt.InferenceSession(str(MODELS / "kokoro-v1.0.onnx"), so, providers=["CPUExecutionProvider"]),
             str(MODELS / "voices-v1.0.bin"))
-        self.level = level(self.say("I looked at the calendar, and tomorrow morning is free.", False, .9))
+        self.level = level(self.say(SPOKEN, False, 1.0))
         self.colour = np.mean([colour(m) for m in (self.closed(self.say(p, True, .8)) for p in CLOSED)
                                if len(m) > .07 * RATE], axis=0)
 
     def say(self, what: str, phonemes: bool, speed: float) -> np.ndarray:
         x, _ = self._k.create(what, voice=VOICE, speed=speed, is_phonemes=phonemes, lang="en-us")
         return np.asarray(x, "float64")
+
+    def first_oh(self, says: str, speed: float) -> np.ndarray:
+        """The "oh" a sentence of hers begins with, to where the voice first stops."""
+        import parselmouth
+
+        x = np.pad(self.say(says, False, speed), 2400)
+        pitch = parselmouth.Sound(x, RATE).to_pitch_ac(.005, 110, pitch_ceiling=550)
+        t, on = pitch.xs(), pitch.selected_array["frequency"] > 0
+        a = b = int(np.flatnonzero(on)[0])
+        while on[b:b + 4].any():
+            b += 1
+        return np.pad(x[max(0, int((t[a] - .03) * RATE)):int((t[min(b, len(t) - 1)] + .05) * RATE)], 480)
 
     @staticmethod
     def closed(x: np.ndarray) -> np.ndarray:
@@ -261,13 +317,16 @@ def main() -> None:
     out, cache = a.out.resolve(), a.cache.resolve()
     sources = json.loads((a.sources or out / "sources.json").read_text())["sounds"]
     cache.mkdir(parents=True, exist_ok=True)
-    clips = {s["id"]: fetch(s, cache) for s in sources}
+    clips = {s["id"]: fetch(s, cache) for s in sources if s["corpus"] != "kokoro"}
     her = Her()
     convert = Converter(a.seed_vc.resolve()) if a.seed_vc else None
     files = []
     for s in sources:
-        x, sr = clips[s["id"]]
+        own, oh = s["corpus"] == "kokoro", s["kind"].split(".")[0] == "oh"
+        x, sr = (None, RATE) if own else clips[s["id"]]
         path = out / f"{s['id']}.wav"
+        if oh and not own and "convert" not in s:
+            raise SystemExit(f"{s['id']}: a recorded 'oh' needs the converter, see above")
         if s["kind"] == "breath":
             import librosa
 
@@ -275,6 +334,8 @@ def main() -> None:
             if s["longer"] != 1:
                 x = librosa.effects.time_stretch(x, rate=1 / s["longer"], n_fft=512, hop_length=64)
             x = fade(x, .05, .04)
+        elif own:
+            x = fade(active(no_rumble(her.first_oh(s["says"], s["speed"]), 110), 30), .012, .09)
         elif "convert" in s and convert is None:
             if not path.exists():
                 raise SystemExit(f"{s['id']} needs --seed-vc")
@@ -286,16 +347,21 @@ def main() -> None:
                 c = s["convert"]
                 x = convert(fade(at_rate(x, sr), .015, .015), her.say(REFERENCES[c["reference"]], False, 1.0),
                             up, c["cfg"], c["seed"])
-                x = np.pad(x, int(.03 * RATE))
+                x = np.pad(fade(x, .005, .015), int(.03 * RATE))       # cut while there was sound: a click
                 if s["longer"] != 1:
                     x = melody_moved(x, 1, s["longer"])
-                x = x if s["kind"] == "oh" else coloured(x, her.colour, .8)
+                x = x if oh else coloured(x, her.colour, .8)
             else:
-                x = at_rate(quieter_room(np.pad(x, int(.03 * sr)), 128, .08, 1.6, 1), sr)
+                x = at_rate(quieter_room(np.pad(fade(x, .005, .015, sr), int(.03 * sr)), 128, .08, 1.6, 1), sr)
                 x = coloured(melody_moved(x, up, s["longer"]), her.colour, 1.0)
-            x = fade(active(no_rumble(x, 110), 30), .012, .09 if s["kind"] == "oh" else .05)
+            x = fade(active(no_rumble(x, 110), 30), .012, .09 if oh else .05)
+            if s.get("soft_end"):
+                x = soft_end(x)
+            if oh and not is_open(x):
+                raise SystemExit(f"{s['id']} sounds like an 'mm': {np.round(lips(x), 1)} dB, wanted over {OPEN_DB}")
         if x is not None:
             x = x * 10 ** ((her.level + LEVEL_DB + (BREATH_DB if s["kind"] == "breath" else 0) - level(x)) / 20)
+            x *= min(1, .95 / np.abs(x).max())
             with wave.open(str(path), "wb") as w:
                 w.setnchannels(1)
                 w.setsampwidth(2)

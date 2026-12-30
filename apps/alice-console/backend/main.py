@@ -78,8 +78,10 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import HTTPConnection
 
+from . import ended as _ended
 from . import security as _security
 from . import principals as _principals
+from .still_here import StillHere, while_here
 
 # ─────────────────────────────────────────────────────────────────────
 # 1. Config
@@ -442,7 +444,7 @@ def _session_payload(cookie: str | None) -> dict[str, Any] | None:
             return None
         auth = _load_auth_for(p)
         payload = _verify_session(_b64d(auth["session_key"]), cookie)
-        if payload is None or payload.get("u") != auth.get("username"):
+        if payload is None or payload.get("u") != auth.get("username") or _ended.is_ended(AUTH_FILE, payload):
             return None
         payload["p"], payload["role"] = p.id, p.role
         return payload
@@ -478,6 +480,22 @@ def _session_route_allowed(cookie: str | None, method: str, path: str) -> bool:
     return _principals.route_allowed(_session_payload(cookie), method, path)
 
 
+def _session_holder(cookie: str | None, path: str) -> tuple[str, str, str] | None:
+    """Whose session it is and what it sees there: what an open stream is held to."""
+    s = _session_payload(cookie)
+    if s is None or not _principals.route_allowed(s, "GET", path):
+        return None
+    return s["p"], s["role"], _session_principal(s).chat_thread
+
+
+def _while_signed_in(request: Request | None, stream: Any) -> Any:
+    """``stream``, ended when the session that opened it is gone."""
+    cookie = getattr(request, "cookies", {}).get(SESSION_COOKIE)
+    if not cookie or require_session in app.dependency_overrides:
+        return stream                          # only in tests: require_session wants a cookie
+    return while_here(stream, StillHere(lambda: _session_holder(cookie, request.url.path)))
+
+
 def _issue_session(
     request: Request,
     resp: Response,
@@ -493,6 +511,9 @@ def _issue_session(
     (password / passkey / setup link) → ``at`` claim, for the actions
     that need a fresh sign-in (security.require_fresh). A re-issued
     cookie carries the old value; None = 0 (never fresh).
+    A cookie for somebody who is signed in here already goes on with their
+    session (one sign-out ends all its cookies); anybody else's session in
+    this browser ends.
     Passkey-only mode: never a session over plain http (localhost tests
     excepted)."""
     if passkey_only() and not _session_transport_ok(request):
@@ -500,12 +521,16 @@ def _issue_session(
     if principal is None:
         principal = _principals.primary(_principals_map())
     now = int(time.time())
+    before = _session_payload(getattr(request, "cookies", {}).get(SESSION_COOKIE))
+    same = before is not None and before["p"] == principal.id and bool(before.get("nonce"))
+    if before is not None and not same:
+        _ended.end(AUTH_FILE, before, SESSION_TTL_SECONDS)
     payload = {
         "u": auth["username"],
         "p": principal.id,
         "iat": now,
         "exp": now + SESSION_TTL_SECONDS,
-        "nonce": secrets.token_urlsafe(8),
+        "nonce": before["nonce"] if same else secrets.token_urlsafe(8),
         "at": int(auth_at or 0),
     }
     resp.set_cookie(
@@ -585,12 +610,18 @@ def require_session(
     payload = _session_payload(session)
     if payload is None:
         raise HTTPException(status_code=401, detail="bad session")
+    request.state.person = str(payload.get("p") or "")     # for the voice routes, which don't see the payload
     return payload
 
 
 # ─────────────────────────────────────────────────────────────────────
 # 3. Chat proxy (status-site :8095)
 # ─────────────────────────────────────────────────────────────────────
+
+
+def _reading() -> dict[str, str]:
+    """The status site gives the chat only to who has its key. In a header: addresses end up in logs."""
+    return {"X-Status-Key": _status_key()}
 
 
 def _status_key() -> str:
@@ -3078,6 +3109,8 @@ app.add_middleware(
     bypass=lambda: require_session in app.dependency_overrides,
     # Role gate: household principals reach only principals.HOUSEHOLD_ROUTES.
     authorize=_session_route_allowed,
+    # Open sockets are held to the same, every few seconds.
+    holder=_session_holder,
     plain_http=_plain_http_gate,
     # Same ceiling _parse_chat_post enforces for the biggest legit body.
     max_body=CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000,
@@ -3220,6 +3253,14 @@ async def alice_chat_module(request: Request) -> Response:
 app.router.routes.insert(0, app.router.routes.pop())
 
 
+def _app_page(session: str | None) -> Response:
+    """The app, and whose sign-in it is: what the browser still has of somebody else's goes first
+    (frontend/app.js)."""
+    who = (_session_payload(session) or {}).get("p", "")
+    html = versioned_html("index.html").replace("<html ", f'<html data-person="{who}" ', 1)
+    return HTMLResponse(html, headers={"Cache-Control": _NO_CACHE})
+
+
 @app.get("/", include_in_schema=False)
 async def index(
     m: str = "",
@@ -3231,7 +3272,7 @@ async def index(
         # ``?m=<row>``: a tapped alert; the sign-in comes back to that message.
         back = f"?next=/%3Fm%3D{m}%23chat" if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", m) else ""
         return RedirectResponse(url=f"/login{back}", status_code=302)
-    return HTMLResponse(versioned_html("index.html"), headers={"Cache-Control": _NO_CACHE})
+    return _app_page(session)
 
 
 @app.get("/review/{slug}", include_in_schema=False)
@@ -3246,7 +3287,7 @@ async def review_page(
     if not _session_ok(session):
         return RedirectResponse(url=f"/login?next=/review/{slug}", status_code=302,
                                 headers={"Cache-Control": "no-store"})
-    return HTMLResponse(versioned_html("index.html"), headers={"Cache-Control": _NO_CACHE})
+    return _app_page(session)
 
 
 @app.get("/login", include_in_schema=False)
@@ -3275,9 +3316,19 @@ async def review_js() -> Response:
     return FileResponse(FRONTEND_DIR / "review.js", media_type="application/javascript")
 
 
+@app.get("/read_aloud.js", include_in_schema=False)
+async def read_aloud_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "read_aloud.js", media_type="application/javascript")
+
+
 @app.get("/model_notes.js", include_in_schema=False)
 async def model_notes_js() -> Response:
     return FileResponse(FRONTEND_DIR / "model_notes.js", media_type="application/javascript")
+
+
+@app.get("/in_app.js", include_in_schema=False)
+async def in_app_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "in_app.js", media_type="application/javascript")
 
 
 @app.get("/connection.js", include_in_schema=False)
@@ -3394,8 +3445,23 @@ async def login_post(
 
 
 @app.post("/logout")
-async def logout(request: Request) -> Response:
+async def logout(
+    request: Request,
+    session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> Response:
+    """Ends this session, here and for every copy of its cookie; other devices stay signed in.
+    Body (optional): ``{"endpoint"}``, this browser's push subscription. It ends with the
+    session: the next one at this browser may be somebody else."""
+    s = _session_payload(session)
     resp = JSONResponse({"ok": True})
+    if s is not None:
+        if endpoint := await _push.endpoint_in(request):
+            app.state.push.store.delete_endpoint(str(s.get("u") or ""), endpoint)
+        try:
+            _ended.end(AUTH_FILE, s, SESSION_TTL_SECONDS)
+        except OSError as e:     # the browser forgets it all the same
+            log.error("sign-out: the session couldn't be ended (%s)", type(e).__name__)
+            resp = JSONResponse({"detail": "Signed out here, but not on the server."}, status_code=500)
     resp.delete_cookie(
         SESSION_COOKIE, path="/", httponly=True, samesite="strict",
         secure=_security.is_https(request),
@@ -3543,6 +3609,33 @@ def speaker_note(speaker: str | None) -> str:
 MENTIONS_PY = Path(__file__).resolve().parents[3] / "src/core/mentions.py"
 
 
+SECRET_NET_PY = Path(__file__).resolve().parents[3] / "src/core/secret_net.py"
+_SECRET_NET: Any = None
+
+
+def _secret_net() -> Any:
+    """core.secret_net, or None when it is switched off or can't be loaded."""
+    global _SECRET_NET
+    import importlib.util
+
+    try:
+        if _SECRET_NET is None:
+            spec = importlib.util.spec_from_file_location("alice_console_secret_net", SECRET_NET_PY)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _SECRET_NET = mod
+        return _SECRET_NET if _SECRET_NET.enabled(STATUS_KEY_FILE.parent) else None
+    except Exception as e:  # noqa: BLE001: a message must always arrive
+        log.error("secret net not there, messages go through unchecked: %s", type(e).__name__)
+        return None
+
+
+def _without_secrets(value: Any) -> Any:
+    """What somebody said in private doesn't pass the status site, so it is cut here (calls/kept.py)."""
+    net = _secret_net()
+    return net.clean(value) if net is not None else value
+
+
 def _plain_mentions(text: str) -> str:
     """core.mentions.plain_mentions. A host that only has the console's own
     files doesn't have that module; there every ``@`` gets the space."""
@@ -3560,6 +3653,7 @@ def _podman_prompt(
     text: str, attachments: list[dict[str, Any]] | None, *, voice: bool = False,
     speaker: str | None = None, reply: dict[str, str] | None = None,
     about: dict[str, str] | None = None, spoken_over: dict[str, Any] | None = None,
+    secret_note: str = "",
 ) -> str:
     """Prompt for alice-client (sent on stdin): the text, plus — when attachments
     are present — their in-container paths (via CHAT_ATTACH_CONTAINER_DIR)
@@ -3569,7 +3663,7 @@ def _podman_prompt(
     notes = "\n".join(n for n in (about_note(about),
                                    reply_note(reply.get("reply_label"), reply.get("reply_quote")),
                                    CHAT_VOICE_NOTE if voice else "", speaker_note(speaker),
-                                   spoken_over_note(spoken_over)) if n)
+                                   spoken_over_note(spoken_over), secret_note) if n)
     # The todo, the quoted reply and the file names may be anybody's words.
     notes = _plain_mentions(notes)
     prompt = f"{notes}\n{text}" if notes and text else text
@@ -4999,7 +5093,7 @@ async def _statussite_history(params: dict[str, Any]) -> dict[str, Any]:
     _HISTORY_INFLIGHT[key] = fut
     try:
         c = await _chat_client()
-        r = await c.get("/api/chat", params=params)
+        r = await c.get("/api/chat", params=params, headers=_reading())
         r.raise_for_status()
         data = r.json()
         fut.set_result(data)
@@ -5065,6 +5159,8 @@ async def chat_get(
     limit: int | None = None,
 ) -> Any:
     data = await _chat_get_data(_s, before, limit)
+    if _shows_private(request):
+        _with_words(_s, data.get("messages") or [])
     if request is None:
         return data
     return _revalidated_json(request, data)
@@ -5339,6 +5435,15 @@ async def chat_post(
         _CHAT_INFLIGHT -= 1
 
 
+def _without_private_quote(meta: dict[str, str], person: str, thread: str | None, reply_to: str) -> dict[str, str]:
+    """He answers something from a private call: the quote is written down as the marker."""
+    if meta.get("reply_quote") and CHAT_MODE == "statussite":
+        there = [r.get("text") for r in _last_rows(_chat_log_of(thread)) if r.get("at") == reply_to]
+        if (_SAID in there or not there) and _KEPT.quoted(person, meta["reply_quote"]):
+            meta["reply_quote"] = _SAID
+    return meta
+
+
 async def _chat_post(
     request: Request, thread: str = "", principal: "_principals.Principal | None" = None,
     session: dict[str, Any] | None = None,
@@ -5357,6 +5462,8 @@ async def _chat_post(
         if lab.startswith("Jason") and principal is not None:
             rm["reply_label"] = principal.display_name + lab[len("Jason"):]
             _REPLY_META.set(rm)
+    if reply_to and principal is not None and _REPLY_META.get():
+        _REPLY_META.set(_without_private_quote(dict(_REPLY_META.get()), principal.id, thread or None, reply_to))
     about = await _resolve_about(session, principal)
     # Who spoke (server's verdict on the transcribed clip), or None when
     # speaker ID is off / it isn't a voice message.
@@ -5367,6 +5474,17 @@ async def _chat_post(
         speaker, voice_clip = _speaker.chat_voice(voice, voice_token, text)
 
     if CHAT_MODE == "podman-exec":
+        # In statussite mode the status site does this, where it writes the row.
+        secret_note = ""
+        if (net := _secret_net()) is not None:
+            text = net.clean(text)
+            _REPLY_META.set(net.clean(dict(_REPLY_META.get() or {})))
+            _SPOKEN_OVER.set(net.clean(_SPOKEN_OVER.get()))
+            cut = [f for f in files if await asyncio.to_thread(net.clean_file, Path(f["path"]))]
+            for f in cut:
+                f["bytes"] = Path(f["path"]).stat().st_size
+            if cut or net.MARK in text:
+                secret_note = net.note("Jason")
         if client_id:
             # A retried send whose first POST did land (dropped response):
             # don't run the turn twice.
@@ -5427,7 +5545,8 @@ async def _chat_post(
             user_row["about"] = about_row(about)
         _chat_podman_append(user_row)
         _start_podman_turn(_podman_prompt(text, attach_meta, voice=voice, speaker=speaker,
-                                          reply=rmeta, about=about, spoken_over=_SPOKEN_OVER.get()),
+                                          reply=rmeta, about=about, spoken_over=_SPOKEN_OVER.get(),
+                                          secret_note=secret_note),
                            user_row["id"])
         # Accepted: replies (and live drafts) arrive on /api/chat/stream
         # and GET /api/chat. Never hold this POST open for the turn.
@@ -5663,6 +5782,15 @@ async def chat_mutate(
         raise HTTPException(status_code=400, detail="bad json")
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="expected object")
+    target = body.get("target") if isinstance(body.get("target"), dict) else {}
+    keys = [str(target.get(k) or "") for k in ("id", "client_id")]
+    person = _session_principal(_s).id
+    wanted = body.get("op") or "preview" if body.get("action") == "preview" else body.get("action")
+    if wanted != "delete" and any(_KEPT.holds(person, k) for k in keys):
+        # Its words would go out as something typed, and stand in the chat log.
+        raise HTTPException(status_code=409, detail="A message from a private call can't be edited or sent again.")
+    if isinstance(body.get("text"), str) and (net := _secret_net()) is not None:
+        body["text"] = net.clean(body["text"])
     if body.get("action") != "preview" and _CHAT_INFLIGHT > 0:
         raise HTTPException(
             status_code=409, detail="Alice is mid-turn; try again when she's done"
@@ -5686,6 +5814,9 @@ async def chat_mutate(
             )
         except history_ops.HistoryOpError as e:
             raise HTTPException(status_code=e.status, detail=e.msg)
+    if body.get("action") == "delete":
+        for k in keys:
+            _KEPT.forget(person, k)
     log.info(
         "chat mutate %s: display %s→%s rows, context %s→%s msgs",
         result.get("action"),
@@ -5808,6 +5939,7 @@ async def chat_send_now(
     ``{requested: true}``; 409 ``{delivered: true}`` when she already has
     it. Never drops the message: with no turn to inject into it stays
     queued and becomes the next turn."""
+    _require_default_thread(_s)
     try:
         body = await request.json()
     except ValueError:
@@ -6013,6 +6145,7 @@ async def _with_link(upstream: Any, activity: Any = None) -> Any:
 @app.get("/api/chat/stream")
 async def chat_stream(
     _s: dict[str, Any] = Depends(require_session),
+    request: Request = None,  # type: ignore[assignment]  # None: direct calls (tests)
 ) -> StreamingResponse:
     """SSE — status-site proxy on production; in podman-exec mode the live
     chat events (drafts, steps, final rows) from :class:`_ChatHub`.
@@ -6023,7 +6156,7 @@ async def chat_stream(
     A non-default thread never gets status-site's ``/api/events`` (that
     is Jason's whole status page): only its own thread's chat tail.
     """
-    thread = _chat_thread(_s)
+    thread, shows = _chat_thread(_s), _shows_private(request)
     if thread:
         if CHAT_MODE == "podman-exec":
             raise HTTPException(status_code=403, detail=_THREAD_UNAVAILABLE + " on this host")
@@ -6043,10 +6176,11 @@ async def chat_stream(
                         buf += chunk
                         while b"\n\n" in buf:
                             frame, buf = buf.split(b"\n\n", 1)
-                            yield _thread_frame_for_client(frame + b"\n\n", thread)
+                            out = _thread_frame_for_client(frame + b"\n\n", thread)
+                            yield _frame_with_words(_s, out) if shows else out
 
         return StreamingResponse(
-            _with_link(_with_drafts(thread_gen(), thread), _activity_feed(_s)),
+            _while_signed_in(request, _with_link(_with_drafts(thread_gen(), thread), _activity_feed(_s))),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
         )
@@ -6072,7 +6206,7 @@ async def chat_stream(
                 _CHAT_HUB.unsubscribe(q)
 
         return StreamingResponse(
-            _with_link(live(), _activity_feed(_s)),
+            _while_signed_in(request, _with_link(live(), _activity_feed(_s))),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache, no-transform",
@@ -6098,10 +6232,11 @@ async def chat_stream(
                         frame, buf = buf.split(b"\n\n", 1)
                         out = _chat_relevant_frame(frame + b"\n\n")
                         if out:
-                            yield out
+                            yield _frame_with_words(_s, out) if shows else out
 
     return StreamingResponse(
-        _with_link(_with_drafts(_with_status_trace(gen()) if CHAT_TRACE else gen(), None), _activity_feed(_s)),
+        _while_signed_in(request, _with_link(
+            _with_drafts(_with_status_trace(gen()) if CHAT_TRACE else gen(), None), _activity_feed(_s))),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
@@ -6614,7 +6749,7 @@ async def push_recent_rows() -> list[dict[str, Any]]:
     if CHAT_MODE == "podman-exec":
         return _chat_podman_read(limit=_push.WATCH_ROWS)
     c = await _chat_client()
-    r = await c.get("/api/chat", params={"before": _PUSH_BEFORE, "limit": _push.WATCH_ROWS})
+    r = await c.get("/api/chat", params={"before": _PUSH_BEFORE, "limit": _push.WATCH_ROWS}, headers=_reading())
     r.raise_for_status()
     return list(r.json().get("messages") or [])
 
@@ -6630,7 +6765,13 @@ _PUSH = _push.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 from . import voice as _voice  # noqa: E402
 from . import speaker as _speaker  # noqa: E402
 
-app.include_router(_voice.router, dependencies=[Depends(require_session)])
+def _whose_recordings(conn: HTTPConnection, s: dict[str, Any] = Depends(require_session)) -> None:
+    """In whose folder a recording of this request goes, and whose it may see (clips.py)."""
+    p = _session_principal(s)
+    conn.state.recordings_of = "" if p.primary else p.id
+
+
+app.include_router(_voice.router, dependencies=[Depends(require_session), Depends(_whose_recordings)])
 from . import stream_stt as _stream_stt  # noqa: E402
 
 
@@ -6643,18 +6784,18 @@ async def _note_activity(request: Request, call_next):
 
 # WS /api/voice/stream: streaming partial STT for conversation mode. The
 # SecurityMiddleware also refuses any socket without a session / same origin.
-app.include_router(_stream_stt.router, dependencies=[Depends(require_session)])
+app.include_router(_stream_stt.router, dependencies=[Depends(require_session), Depends(_whose_recordings)])
 app.include_router(_speaker.router, dependencies=[Depends(require_session)])
 from . import listening as _listening  # noqa: E402
 
 app.include_router(_listening.build_router(require_session, _asset_path, asset_version))
 from . import clips as _clips  # noqa: E402
 
-app.include_router(_clips.router, dependencies=[Depends(require_session)])
+app.include_router(_clips.router, dependencies=[Depends(require_session), Depends(_whose_recordings)])
 from . import clusters as _clusters  # noqa: E402
 
 app.include_router(_clusters.router, dependencies=[Depends(require_session)])
-app.include_router(_clusters.relabel_router, dependencies=[Depends(require_session)])
+app.include_router(_clusters.relabel_router, dependencies=[Depends(require_session), Depends(_whose_recordings)])
 # Table mode (rules classifier) + transcript mode (sessions, cleanup):
 # small calls to the local model through alice-llm-proxy.
 from . import local_llm as _local_llm  # noqa: E402
@@ -6675,23 +6816,46 @@ app.include_router(_NAV_ROUTER)
 # Review pages (/review/<slug>): the status site's items and answer endpoint.
 from . import review as _review  # noqa: E402
 
-app.include_router(_review.build_router(
+_REVIEW_ROUTER = _review.build_router(
     require_session, _chat_client, _status_key, _status_file,
     answered=lambda: _NAV_ROUTER.snapshot_cache.update(snap=None),  # the next Tasks read shows it
-))
+)
+app.include_router(_REVIEW_ROUTER)
+
+# Read aloud: any of these pages as a sound (backend/reading/, frontend/read_aloud.js).
+from .reading import pages as _read_pages, routes as _read_routes  # noqa: E402
+
+_READ_ROUTER = _read_routes.build_router(
+    require_session,
+    _read_pages.Pages(_chat_client, _status_key, _NAV_ROUTER.page, _NAV_ROUTER.about_me, _NAV_ROUTER.model_notes, _REVIEW_ROUTER.item),
+    lambda s: _session_principal(s).id,
+)
+app.include_router(_READ_ROUTER)
+app.on_event("shutdown")(_READ_ROUTER.close)
 
 # The swipe-keyboard page (/swipe/), built from its own repository.
 from . import swipe_page as _swipe_page  # noqa: E402
 
-app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE))
-app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE, "move"))
+app.include_router(_swipe_page.build_router(require_session, _session_payload, ALICE_MIND, SESSION_COOKIE))
+app.include_router(_swipe_page.build_router(require_session, _session_payload, ALICE_MIND, SESSION_COOKIE, "move"))
 app.on_event("startup")(_voice.start_warmup)
+from . import kept_audio as _kept_audio  # noqa: E402
+
+if _voice.VOICE_BACKEND == "local":
+    app.on_event("startup")(_kept_audio.start)
 
 # Signal voice calls (backend/calls/): the same voice pipeline, with a phone at
 # the other end. Does nothing until Alice's daemon says who may call.
 # The folder comes from the systemd unit and has no default: a console started by hand
 # or by a test would else attend to the real calls, and take the real one's socket away.
 CALLS_DIR = Path(d).expanduser() if (d := os.environ.get("ALICE_CONSOLE_CALLS_DIR")) else None
+# What was said in private on them, word for word, for the one whose call it was (calls/kept.py).
+# The folder: as with CALLS_DIR. Without one the chat shows the marker.
+from .calls.kept import Kept as _Kept  # noqa: E402
+from .calls.private import SAID as _SAID  # noqa: E402
+
+PRIVATE_DIR = Path(d).expanduser() if (d := os.environ.get("ALICE_CONSOLE_PRIVATE_DIR")) else None
+_KEPT = _Kept(PRIVATE_DIR, never_in=(ALICE_MIND, REPO_ROOT), clean=_without_secrets)
 _CALLS_TASK: asyncio.Task | None = None
 _CALLS: Any = None                             # the calls.bridge.Bridge: Alice's daemon at the other end
 # Answers that are being written for the browser's conversation mode.
@@ -6716,6 +6880,81 @@ def _last_rows(path: Path, size: int = 1 << 18) -> list[dict[str, Any]]:
         with contextlib.suppress(ValueError):
             rows.append(json.loads(line))
     return [r for r in rows if isinstance(r, dict)]
+
+
+_SAID_BYTES = _SAID.encode()
+
+
+@app.get("/api/calls/private")
+async def private_calls(_s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
+    """The private calls of the signed-in person whose words are kept: when, and how many messages."""
+    return {"calls": _KEPT.calls(_session_principal(_s).id)}
+
+
+@app.post("/api/calls/private/delete")
+async def private_calls_delete(request: Request, _s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
+    """Delete the words of one of them, ``{"id": …}``, or of all, ``{"all": true}``, and with them the sound
+    of these calls, if it was kept for good (kept_audio.py). The marker stays. ``later``: some of the
+    sound is on a NAS that doesn't answer, and goes as soon as it does."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    call = body.get("id") if isinstance(body, dict) else None
+    if not isinstance(call, str) and not (isinstance(body, dict) and body.get("all") is True):
+        raise HTTPException(status_code=400, detail="which one?")
+    me, one = _session_principal(_s).id, call if isinstance(call, str) else None
+    try:                                       # the sound first: without its words a call isn't in the list any more
+        later = await asyncio.to_thread(
+            _kept_audio.delete_calls, me, [one] if one is not None else [c["id"] for c in _KEPT.calls(me)], private=one is None)
+    except OSError as e:
+        log.warning("calls: the sound of a private call can't be deleted: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="It couldn't be deleted. Please try again.")
+    if not _KEPT.delete(me, one):
+        raise HTTPException(status_code=500, detail="It couldn't be deleted. Please try again.")
+    _chat_changed(_chat_thread(_s) or None)
+    return {"ok": True, "later": later}
+
+
+def _whose_words(thread: str | None) -> str:
+    """Under whose name the words of a private call are kept: as they sign in here."""
+    return thread or _principals.primary(_principals_map()).id
+
+
+def _shows_private(request: Request | None) -> bool:
+    """Does this client know that the words of a private call aren't to be read aloud by itself? A page
+    from before that, still open somewhere, would read them out like any new answer: it gets the
+    marker. The phone app reads only answers to what was said in it."""
+    return (request is None or request.query_params.get("private") == "1"
+            or not (request.headers.get("user-agent") or "").startswith("Mozilla/"))
+
+
+def _with_words(s: dict[str, Any], msgs: list[Any]) -> list[Any]:
+    """The words of this person's own private calls, put back into their own chat. Whatever goes
+    wrong, the chat is there, with the marker."""
+    try:
+        _KEPT.fill(_session_principal(s).id, msgs)
+    except Exception as e:  # noqa: BLE001
+        log.warning("chat: the words of private calls can't be read (%s)", type(e).__name__)
+    return msgs
+
+
+def _frame_with_words(s: dict[str, Any], frame: bytes) -> bytes:
+    """…and into a frame of their stream."""
+    if _SAID_BYTES not in frame or not frame.startswith(b"data:"):
+        return frame
+    try:
+        ev = json.loads(frame[5:].strip())
+    except ValueError:
+        return frame
+    if not isinstance(ev, dict) or not isinstance(ev.get("row"), dict):
+        return frame
+    _with_words(s, [ev["row"]])
+    return b"data: " + json.dumps(ev, ensure_ascii=False).encode() + b"\n\n"
+
+
+def _chat_changed(thread: str | None) -> None:
+    _live_hub(thread).publish({"type": "section.update", "name": "chat"})
 
 
 def _live_hub(thread: str | None) -> _ChatHub:
@@ -6762,12 +7001,12 @@ async def _with_drafts(upstream: Any, thread: str | None) -> Any:
 async def _calls_known() -> bool:
     """A status page from before calls ignores ``voice_mode: call`` and would
     have the turn run like a private one."""
-    r = await (await _chat_client()).get("/api/chat/voice-modes", timeout=5)
+    r = await (await _chat_client()).get("/api/chat/voice-modes", headers=_reading(), timeout=5)
     return r.status_code == 200 and "call" in r.json()["voice_modes"]
 
 
 async def _quick_known() -> bool:
-    r = await (await _chat_client()).get("/api/chat/voice-modes", timeout=5)
+    r = await (await _chat_client()).get("/api/chat/voice-modes", headers=_reading(), timeout=5)
     return r.status_code == 200 and r.json().get("quick") is True
 
 
@@ -6840,6 +7079,7 @@ async def _start_calls() -> None:
     _CALLS = bridge = Bridge(CALLS_DIR, Deps(
         post=_post_call_message, chat_log=_chat_log_of, server_ready=_calls_known, live=_live_answer,
         quick_ready=_quick_known, about_her=_public_soul_page, about_us=_own_soul_page, lately=_lately,
+        kept=_KEPT, whose=_whose_words, changed=_chat_changed,
     ))
     _PUSH.heard = bridge.heard
     _CALLS_TASK = asyncio.create_task(bridge.run())

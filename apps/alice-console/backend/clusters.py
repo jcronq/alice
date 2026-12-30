@@ -28,6 +28,7 @@ route, for labelling. "Delete all clips" clears clusters too.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -38,9 +39,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 
 from . import clips as _clips
+from . import kept_audio as _kept
 from . import speaker as _speaker
 
 log = logging.getLogger("alice-console.clusters")
@@ -284,19 +286,26 @@ def apply_relabels(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return msgs
 
 
-def _clip_embedding(clip_id: str):
+def _clip_embedding(clip_id: str, of: str = ""):
     """The clip's stored embedding, or computed now from its audio (clips
     kept before embeddings were stored)."""
-    rec_path = _clips._path_of(clip_id).with_suffix(".json")
     try:
-        rec = json.loads(rec_path.read_text())
-    except (OSError, ValueError):
+        rec = _clips.record(clip_id, of)
+        found = _clips.sound(clip_id, of) if rec and not rec.get("emb") else None
+    except _kept.Away:
+        raise HTTPException(status_code=503, detail="that clip's storage doesn't answer right now")
+    if rec is None or not rec.get("emb") and found is None:
         raise HTTPException(status_code=404, detail="clip not found")
     if rec.get("emb"):
         return rec["emb"], rec
     from . import vad as _vad
 
-    x = _speaker.decode(rec_path.with_suffix(".wav"))
+    path, copy = found
+    try:
+        x = _speaker.decode(path)
+    finally:
+        if copy:
+            path.unlink(missing_ok=True)
     info = _vad.analyze(x)
     if not info["noise"]:
         x = _vad.trim(x, info["segments"])
@@ -308,7 +317,7 @@ def _clip_embedding(clip_id: str):
     return emb_.embed(x), rec
 
 
-def label_clip(clip_id: str, display: str) -> dict[str, Any]:
+def label_clip(clip_id: str, display: str, of: str = "") -> dict[str, Any]:
     if not _clips.ID_RE.match(clip_id or ""):
         raise HTTPException(status_code=404, detail="clip not found")
     display = " ".join((display or "").split())
@@ -317,7 +326,7 @@ def label_clip(clip_id: str, display: str) -> dict[str, Any]:
     slug = _slug(display)
     if not _speaker.person_slug_ok(slug):
         raise HTTPException(status_code=400, detail="name must start with a letter (and not be reserved)")
-    emb, rec = _clip_embedding(clip_id)
+    emb, rec = _clip_embedding(clip_id, of)
     existing = _speaker.load_store()["speakers"].get(slug)
     shown = (existing or {}).get("display") or display
     if rec.get("lines"):
@@ -340,9 +349,8 @@ relabel_router = APIRouter(prefix="/api/voice/clips")
 @relabel_router.post("/{clip_id}/speaker")
 async def clip_speaker(clip_id: str, request: Request) -> JSONResponse:
     body = await request.json()
-    import asyncio
-
-    return JSONResponse(await asyncio.to_thread(label_clip, clip_id, str((body or {}).get("display") or "")))
+    return JSONResponse(await asyncio.to_thread(label_clip, clip_id, str((body or {}).get("display") or ""),
+                                                _clips.whose(request)))
 
 
 router = APIRouter(prefix="/api/voice/clusters")
@@ -365,11 +373,13 @@ async def cluster_sample(cid: str):
     clip = c and c.get("best_clip")
     if not clip or not _clips.ID_RE.match(clip):
         raise HTTPException(status_code=404, detail="no sample")
-    wav = _clips._path_of(clip).with_suffix(".wav")
-    if not wav.is_file():
+    try:
+        found = await asyncio.to_thread(_clips.sound, clip)
+    except _kept.Away:
+        raise HTTPException(status_code=503, detail="that clip's storage doesn't answer right now")
+    if found is None:
         raise HTTPException(status_code=404, detail="sample deleted")
-    return FileResponse(wav, media_type="audio/wav",
-                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+    return _clips.as_file(found)
 
 
 @router.post("/{cid}/confirm")

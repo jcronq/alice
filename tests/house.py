@@ -15,6 +15,7 @@ from alice_speaking.domain.principals import AddressBook, PrincipalChannel, Prin
 from alice_speaking.infra import signal_rpc
 from alice_speaking.infra.signal_rpc import _parse_envelope
 from alice_speaking.internal import BackgroundTaskCompleteEvent
+from alice_speaking.pipeline import outbox as outbox_module
 from alice_speaking.tools import messaging
 from alice_speaking.transports.signal import SignalEvent
 from core.config.model import from_mapping
@@ -66,6 +67,8 @@ class House:
             lambda _cfg: from_mapping({"speaking": speaking}),
         )
         monkeypatch.setattr(signal_group, "in_group_quiet_hours", lambda *_a: False)
+        # Else whether a message goes out would depend on when the tests run.
+        monkeypatch.setattr(outbox_module, "is_quiet_hours", lambda *_a, **_k: False)
         cfg.signal_groups = (GROUP,)
         self.outbox = tmp_path / "outbox"
         monkeypatch.setattr(messaging, "DEFAULT_OUTBOX_DIR", self.outbox)

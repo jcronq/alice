@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -289,6 +290,23 @@ def _react(args: list[str]) -> int:
     return 0
 
 
+def post_in_thread(d: Path, thread: str, text: str, *, reply: bool, record: dict | None = None) -> None:
+    """Alice's words in a console principal's own thread. Speaking's chat-status
+    sidecar tracks Jason's thread only, so it isn't consulted."""
+    record = {"id": uuid.uuid4().hex, "from": "alice", "at": now_iso(), "text": text, **(record or {}),
+              "kind": "reply" if reply else "status"}
+    if reply:
+        from status_site import chat_status as cs
+
+        if msg_at := cs.thread_turn(d, thread):
+            record["in_reply_to"] = msg_at
+        if cs.thread_by_voice(d, thread):
+            record |= WRITTEN
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / f".chat-{thread}.jsonl", "a") as f:
+        f.write(json.dumps(record) + "\n")
+
+
 def main_chat(argv: list[str] | None = None) -> int:
     """status-chat "text" [--attach PATH]... — post Alice's reply into the Chat tab."""
     argv = sys.argv[1:] if argv is None else argv
@@ -316,24 +334,13 @@ def main_chat(argv: list[str] | None = None) -> int:
     d = status_dir()
     d.mkdir(parents=True, exist_ok=True)
     if thread is not None:
-        # A principal's own thread: speaking's chat-status sidecar tracks
-        # Jason's thread only, so don't consult it. Speaking's own turn
-        # posts the reply; anything else is a status post.
+        # Speaking's own turn posts the reply; anything else is a status post.
         speaking = os.environ.get(SPEAKING_TURN_ENV) == "1"
-        record["kind"] = "reply" if speaking and not force_status else "status"
-        if record["kind"] == "reply":
-            from status_site import chat_status as cs
-
-            if msg_at := cs.thread_turn(d, thread):
-                record["in_reply_to"] = msg_at
-            if cs.thread_by_voice(d, thread):
-                record |= WRITTEN
-        log = d / f".chat-{thread}.jsonl"
+        post_in_thread(d, thread, text, reply=speaking and not force_status, record=record)
     else:
         record.update({"kind": "status"} if force_status else _chat_post_kind(d))
-        log = d / ".chat.jsonl"
-    with open(log, "a") as f:
-        f.write(json.dumps(record) + "\n")
+        with open(d / ".chat.jsonl", "a") as f:
+            f.write(json.dumps(record) + "\n")
     n = len(record.get("attachments") or [])
     print(("posted to chat" + (f" ({thread}'s thread)" if thread else "")) + (f" (+{n} attachment{'s' if n != 1 else ''})" if n else ""))
     _warn_home_only("status-chat", text)
@@ -377,8 +384,8 @@ Paths in the JSON file are relative to it. Use mp3 for sound: it plays on every
 phone.
 
 A longer text: add it as a file called page.txt (Markdown). It then stands on the
-page itself instead of behind a link. With a file called read-aloud.mp3 beside
-it, the page gets a button that reads it out.
+page itself instead of behind a link. The console reads every page out by itself;
+a file called read-aloud.mp3 beside it is played instead.
 
 Many files that each need a verdict of their own: add a file called each.txt
 with this JSON. The page then shows them one at a time, and his verdicts come
@@ -490,6 +497,9 @@ def main_review(argv: list[str] | None = None) -> int:
 # ─── waiting-ask ─────────────────────────────────────────────────────
 
 
+_PERSON_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+
 def _write_asks(path: Path, records: list[dict]) -> None:
     """Rewrite ``asks.jsonl`` atomically. Used for ``--resolve`` only;
     plain appends keep using an ``a`` open."""
@@ -522,6 +532,7 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
     Usage:
       waiting-ask "<text>"           append a new pending ask (prints id)
       waiting-ask "<text>" --step "do X" --step "do Y" --link "Open=https://…"
+      waiting-ask "<text>" --for katie      on that person's list too, not only the owner's
       waiting-ask "<text>" --replace <id>   post a new version of ask <id>
       waiting-ask --resolve <id>     mark an ask resolved
       waiting-ask --list             print unresolved asks, oldest first
@@ -572,6 +583,15 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
         help=(
             "Attach a tappable link, shown after the ask as 'Open →' "
             "(or LABEL). http(s) URLs only."
+        ),
+    )
+    parser.add_argument(
+        "--for",
+        dest="person",
+        metavar="PERSON",
+        help=(
+            "Whom this ask is for (an id in the console's principals.yaml): it is "
+            "on their list too, and on nobody else's."
         ),
     )
     parser.add_argument(
@@ -652,6 +672,10 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+    person = (args.person or "").strip().lower()
+    if args.person is not None and not _PERSON_RE.fullmatch(person):
+        print(f"waiting-ask: --for needs a person's id, got {args.person!r}", file=sys.stderr)
+        return 2
     _warn_home_only("waiting-ask", f"{text} {link['url'] if link else ''}")
     record = {
         "id": new_ask_id(),
@@ -661,6 +685,8 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
     }
     if link:
         record["link"] = link
+    if person:
+        record["for"] = person
     old_id = str(args.replace or "").strip()
     if old_id:
         records = read_asks(path)
@@ -668,6 +694,8 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
             print(f"waiting-ask: no ask with id {old_id} to replace", file=sys.stderr)
             return 1
         for r in records:
+            if r.get("id") == old_id and r.get("for"):
+                record.setdefault("for", r["for"])   # a new version stays theirs
             if r.get("id") == old_id and not r.get("resolved"):
                 r.update(resolved=True, resolved_at=record["created"], resolution="superseded")
         record["supersedes"] = old_id

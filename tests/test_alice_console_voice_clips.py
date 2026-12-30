@@ -106,7 +106,8 @@ def test_fake_backend_keeps_nothing_by_default(monkeypatch, tmp_path):
     assert voice._clips_on() is True
 
 
-def test_no_route_serves_clip_audio():
+def test_the_routes_of_the_clip_log():
+    """Each is about the caller's own folder: test_alice_console_isolation_data.py."""
     flat = []
     for r in main.app.routes:
         ctx = getattr(r, "effective_route_contexts", None)
@@ -114,5 +115,23 @@ def test_no_route_serves_clip_audio():
     clip_routes = {(getattr(r, "path", ""), tuple(sorted(getattr(r, "methods", []) or [])))
                    for r in flat if (getattr(r, "path", "") or "").startswith("/api/voice/clips")}
     assert clip_routes == {("/api/voice/clips", ("GET",)), ("/api/voice/clips", ("DELETE",)),
+                           ("/api/voice/clips/list", ("GET",)), ("/api/voice/clips/{clip_id}/audio", ("GET",)),
+                           ("/api/voice/clips/{clip_id}", ("DELETE",)),
                            ("/api/voice/clips/{clip_id}/outcome", ("POST",)),
                            ("/api/voice/clips/{clip_id}/speaker", ("POST",))}  # relabel: takes a name, serves nothing
+
+
+def test_a_route_that_doesnt_know_whose_reaches_nobodys(env):
+    """Wired without main's _whose_recordings it must not end in the owner's folder."""
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(clips.router)
+    clips.save(WAV, {"text": "x"})
+    c = TestClient(app)
+    assert {c.get(p).status_code for p in ("/api/voice/clips", "/api/voice/clips/list")} == {403}
+    assert c.delete("/api/voice/clips").status_code == 403 and clips.stats()["count"] == 1
+    for of in ("../clips", "", "a/b", "Sam"):
+        if of:
+            with pytest.raises(ValueError):
+                clips.folder(of)

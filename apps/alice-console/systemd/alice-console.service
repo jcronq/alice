@@ -15,6 +15,9 @@ Environment=ALICE_CONSOLE_PORT=8089
 Environment=ALICE_CONSOLE_HOME_PROXY_PORT=8088
 # Signal calls. Only here, so that no console started by hand gets at them.
 Environment=ALICE_CONSOLE_CALLS_DIR=%h/.local/state/alice/calls
+# What was said in private on calls, for the one whose call it was. Not in the mind (backed
+# up, read by other parts of Alice), and not in ~/.local/state/alice, which her container sees.
+Environment=ALICE_CONSOLE_PRIVATE_DIR=%h/.local/share/alice-console/private-calls
 # The same for text conversations with local apps.
 Environment=ALICE_CONSOLE_TEXT_DIR=%h/.local/state/alice/text
 EnvironmentFile=-%h/.config/alice-console/console.env

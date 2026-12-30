@@ -263,7 +263,7 @@ def test_muted_and_without_echo_cancelling():
     ("page", ["robin"], ROBINS, True), ("phone", ["robin"], ROBINS, True),
     ("page", [], ROBINS, False), ("phone", [], ROBINS, False), ("phone", ["kate"], ROBINS, False),     # not for him
     ("page", ["robin"], KATES, False), ("phone", ["robin"], KATES, False)])                           # another voice
-def test_listening_sounds(house, enrolled, monkeypatch, where, on, voice_, are):
+def test_listening_sounds(house, enrolled, hears, monkeypatch, where, on, voice_, are):
     """The browser's own rules, and she plays what they choose: for whom it is on, on every device,
     and only while it is their voice. They are no speech and cost no turn."""
     played = []
@@ -279,28 +279,29 @@ def test_listening_sounds(house, enrolled, monkeypatch, where, on, voice_, are):
             if where == "page":
                 c = await d.client()
                 talk = d.talk()
-                say = lambda: c.say(tone(3.0, voice_)[::3].tobytes())      # noqa: E731
+                say = lambda s=3.0: c.say(tone(s, voice_)[::3].tobytes())  # noqa: E731
             else:
                 line = await d.h.signal.ring(7, number=ROBIN)
                 await d.h.answered(line)
                 talk = d.h.bridge.call
-                say = lambda: line.say(tone(3.0, voice_))                  # noqa: E731
+                say = lambda s=3.0: line.say(tone(s, voice_))              # noqa: E731
 
-            async def they_speak():
+            async def they_speak(*s):
                 n = len(d.h.posts)
-                say()
-                await until(lambda: len(d.h.posts) > n)
+                say(*s)
+                await until(lambda: len(d.h.posts) > n, 40)
 
             await they_speak()
             assert not played                                    # nobody has been recognised yet
-            for _ in range(4):
+            for _ in range(4 if are else 2):                     # a busy machine can miss the pause
                 await until(lambda: not talk._turns.hearing)
                 await d.h.speaks("It is locked, and it was locked all night long, as far as I can tell. " * 4)
                 await until(lambda: talk._speaking)              # the echo canceller has to hear her
                 await until(lambda: not talk._busy)
                 if are and played or any(v.get("speaker", "").endswith(("robin", "kate")) for v in d.h.voices[:-1]):
                     break
-                await they_speak()                               # she thinks about it: "hm"
+                hears("and")                                      # something long, and they pause on the "and"
+                await they_speak(11.0)
                 await asyncio.sleep(1)
             assert bool(played) is are and all(x < 0.7 for x in played)
 

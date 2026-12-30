@@ -56,6 +56,8 @@ class Waits(Call):
         self._called_at = 0.0                  # she has said "Yes?"
         self._voice = "short"                  # whose it was that said her name
         self._to_her = time.monotonic()        # when she was last talked with
+        self._unsure: dict[str, tuple[Any, ...]] = {}     # heard while she waits: for her?
+        self._asleep: set[str] = set()         # sentences that began while she waited
 
     def _wait_if_quiet(self) -> None:
         now = time.monotonic()
@@ -64,10 +66,13 @@ class Waits(Call):
         elif (self._after_s and not self.waiting and now - self._to_her > self._after_s
               and not self._turns.hearing and not self._finals):
             self.waiting, self._called_at = True, 0.0
+            self._unsure.clear()
+            self._asleep.clear()
             self.forget_ahead()
             log.info("calls: waiting for her name")
 
     def wake(self) -> None:
+        self._unsure.clear()                   # a tap says nothing about what was said before it
         if self.waiting:
             log.info("calls: in the conversation again")
         self.waiting, self._to_her = False, time.monotonic()
@@ -96,21 +101,41 @@ class Waits(Call):
             self._voice = str((res.get("speaker") or {}).get("speaker") or "short")
         return res
 
+    def _keep_sound(self, sentence: str, *heard: Any) -> None:
+        """While she waits, nothing is kept before it is known to be for her: in memory until then,
+        and gone if it isn't. Of a sentence during which they tapped to wake her nobody knows."""
+        if self.waiting:
+            if not self.ended:
+                self._unsure[sentence] = heard
+        elif sentence not in self._asleep:
+            super()._keep_sound(sentence, *heard)
+
     async def _do(self, effects: list[dict[str, Any]]) -> None:
         if not self.waiting:
+            self._unsure.clear()
             return await super()._do(effects)
         for e in effects:
             if e["do"] in _EARS:
+                if e["do"] == "stream_start":
+                    self._asleep.add(e["id"])
                 await super()._do([e])
             elif e["do"] == "check" and not self.ended:      # "Alice, can you hear me?" is no message
                 if meant(text := self._heard_text[1]):
                     self._wakes(text if asks_whether_she_listens(text) else "Alice")
                 self._heard_text = ("", "")
-            elif e["do"] == "send" and not self.ended and await self._only_for_the_player(e):
+                self._unsure.clear()
+            elif e["do"] == "send" and self.ended:
+                self._unsure.clear()
+            elif e["do"] == "send" and await self._only_for_the_player(e):
                 self._heard_text = ("", "")
-            elif e["do"] == "send" and not self.ended:
+            elif e["do"] == "send":
+                heard, self._unsure = self._unsure, {}
                 if self._wakes(e["text"]):
                     self.wake()
+                    self._asleep.clear()       # what they are saying by now is said to her
+                    for sentence in e.get("ids") or ():
+                        if sentence in heard:
+                            super()._keep_sound(sentence, *heard[sentence])
                     await super()._do([e])
                 else:                          # nothing was said, as far as anybody is concerned
                     self._heard_text = ("", "")
@@ -118,11 +143,15 @@ class Waits(Call):
 
     async def _only_for_the_player(self, e: dict[str, Any]) -> bool:
         """"Alice, go on": the book does, and she goes on waiting. That tells nobody anything, so it is no
-        matter if the voice can't be told. As ever, nothing of it is written down."""
+        matter if the voice can't be told. As ever, nothing of it is written down, and no sound is kept: what
+        was heard so far is dropped at once, before anything can go wrong. If it is something else, it stays
+        in memory, and :meth:`_do` decides. "Alice, keep that. Next" is something else: she has to hear it."""
+        self.player.they_said(e["turn"])
         wish = self.player.understand(e["text"], "", False) if meant(e["text"]) else None
-        if wish is None or somebody_else(self._voice, *self._for):
+        if wish is None or wish.more or somebody_else(self._voice, *self._for):
             return False
-        self._voice, self.player.turn = "short", e["turn"]
+        self._unsure.clear()
+        self._voice = "short"
         await self._turns.ask("unsaid", turn=e["turn"])
         self.player.obey(wish)
         return True

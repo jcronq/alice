@@ -72,6 +72,7 @@ globalThis.useState = (initial) => {
 globalThis.useEffect = (fn, _deps) => { fn(); };
 globalThis.useRef = (initial) => ({current: initial});
 
+globalThis.withKey = (init) => init;
 // fetch stub swapped per test via globalThis.__nextFetchBody
 globalThis.fetch = async (_url) => {
   const body = globalThis.__nextFetchBody || {};

@@ -13,16 +13,19 @@ hardcoding ``"Alice"`` / ``"owner"``.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+import dataclasses
+from typing import Any, Callable, Iterable, Optional
 
 from claude_agent_sdk import McpSdkServerConfig, create_sdk_mcp_server
 
 from core.config.personae import Personae, placeholder as placeholder_personae
+from core.note_fields import NOBODY_KNOWS, NoteFields
 
 from ..domain.principals import AddressBook
 from ..infra.config import Config
 from ..infra.signal_rpc import SignalRPC as SignalClient
 from . import (
+    answer_in_chat as answer_in_chat_tool,
     arm_control,
     calls,
     config_tools,
@@ -39,6 +42,18 @@ from . import (
 
 
 SERVER_NAME = "alice"
+
+
+def _asks_first(tool_def: Any, refuses: Callable[[str, dict], str]) -> Any:
+    """The same tool, which asks ``refuses(full name, input)`` before it does anything."""
+    handler, name = tool_def.handler, f"mcp__{SERVER_NAME}__{tool_def.name}"
+
+    async def asked(args: dict) -> dict:
+        if why := refuses(name, args):
+            return {"content": [{"type": "text", "text": why}], "isError": True}
+        return await handler(args)
+
+    return dataclasses.replace(tool_def, handler=asked)
 
 
 def _python_type_to_json_schema(py_type: Any) -> dict[str, Any]:
@@ -108,13 +123,18 @@ def build(
     worker_steer: Optional[workers.SteerCallable] = None,
     worker_lister: Optional[workers.ListCallable] = None,
     note_principal: Optional[Callable[[], Optional[str]]] = None,
+    note_fields: Callable[[], NoteFields] = lambda: NOBODY_KNOWS,
     current_acl: Optional[messaging.CurrentACL] = None,
+    reply_to: Optional[messaging.ReplyTo] = None,
     may_see_notes: Optional[search_notes.MaySeeNotes] = None,
     is_private: search_notes.IsPrivate = lambda: False,
+    notes_found: Callable[[Iterable[str]], None] = lambda paths: None,
     place_call: Optional[calls.PlaceCall] = None,
     hang_up: Optional[calls.HangUp] = None,
     learn_voice: Optional[calls.LearnVoice] = None,
     conversation_audio: Optional[conversation_audio_tool.Ask] = None,
+    answer_in_chat: Optional[answer_in_chat_tool.Post] = None,
+    refuses: Optional[Callable[[str, dict], str]] = None,
 ) -> tuple[
     dict[str, McpSdkServerConfig],
     list[str],
@@ -138,11 +158,14 @@ def build(
     agent + user names interpolate into tool descriptions (Plan 05 Phase 5).
     Defaults to the placeholder personae so existing callers (tests, the
     think-hemisphere harness) don't have to load one.
+
+    ``refuses`` says why a call may not go ahead in the running turn, or ""
+    (:mod:`..other_people`); ``answer_in_chat`` is there only with it.
     """
     if personae is None:
         personae = placeholder_personae()
     tool_list: list[Any] = [
-        *inner.build(cfg, personae=personae, note_principal=note_principal),
+        *inner.build(cfg, personae=personae, note_principal=note_principal, note_fields=note_fields),
         *memory.build(cfg, personae=personae, is_private=is_private),
         *config_tools.build(cfg, personae=personae),
         *fs.build(cfg, personae=personae),
@@ -160,6 +183,7 @@ def build(
                 personae=personae,
                 reactor=reactor,
                 current_acl=current_acl,
+                reply_to=reply_to,
             )
         )
     if worker_steer is not None and worker_lister is not None:
@@ -171,12 +195,18 @@ def build(
     if may_see_notes is not None:
         # Without someone to ask who is reading, there is no tool.
         tool_list.extend(
-            search_notes.build(cfg, may_see_notes=may_see_notes, personae=personae, is_private=is_private)
+            search_notes.build(cfg, may_see_notes=may_see_notes, personae=personae, is_private=is_private,
+                               on_found=notes_found)
         )
     if place_call is not None and hang_up is not None and learn_voice is not None:
         tool_list.extend(calls.build(place_call=place_call, hang_up=hang_up, learn_voice=learn_voice))
     if conversation_audio is not None:
         tool_list.extend(conversation_audio_tool.build(conversation_audio))
+    if answer_in_chat is not None:
+        tool_list.extend(answer_in_chat_tool.build(answer_in_chat))
+    if refuses is not None:
+        # The daemon's gate has asked already. Not every harness has one.
+        tool_list = [_asks_first(t, refuses) for t in tool_list]
     server = create_sdk_mcp_server(name=SERVER_NAME, version="0.1.0", tools=tool_list)
     # Agent SDK scopes MCP tools as `mcp__<server>__<tool>` in allowed_tools.
     allowed = [f"mcp__{SERVER_NAME}__{t.name}" for t in tool_list]

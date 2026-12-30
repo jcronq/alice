@@ -27,8 +27,8 @@ from .call_answer import CallAnswer
 
 log = logging.getLogger(__name__)
 
-_TAG = re.compile(r"<(say|page|hint)>(.*?)</\1>", re.S)
-_OPEN = re.compile(r"</?(?:say|page|hint)>")
+_TAG = re.compile(r"<(say|page|hint)( now)?>(.*?)</\1>", re.S)
+_OPEN = re.compile(r"</?(?:say(?: now)?|page|hint)>")
 MAX_PAGE = 1500             # characters
 RUN = 6                      # this many words in a row, the same as in another conversation
 READ_BYTES = 1 << 19         # of each log, from the end
@@ -52,21 +52,31 @@ class Direction(CallAnswer):
         """Silence is an answer, a turn that broke off before she said anything isn't."""
         return not self._failed or any(kind == "say" for kind, _ in self._passed)
 
+    def takes_in(self, other: "Direction") -> None:
+        """What ``other`` answers has joined this turn."""
+        self._owed = self._owed or other._owed
+        self.last = other.last
+
+    @property
+    def says(self) -> int:
+        """How many things she wanted said."""
+        return sum(kind == "say" for kind, _ in self._passed)
+
     # -- what she writes ----------------------------------------------------
 
     def _say(self, text: str) -> None:
         self._messages[-1] += text
-        for kind, what in _TAG.findall(self._messages[-1]):
-            self._pass_on(kind, " ".join(what.split()) if kind != "page" else what.strip())
+        for kind, now, what in _TAG.findall(self._messages[-1]):
+            self._pass_on(kind, " ".join(what.split()) if kind != "page" else what.strip(), now=bool(now))
 
-    def _pass_on(self, kind: str, what: str) -> None:
+    def _pass_on(self, kind: str, what: str, *, now: bool = False) -> None:
         if not what or (kind, what) in self._passed:       # a message can be written once more
             return
         self._passed.add((kind, what))
         if self.private:
             self.keep(what)
         if kind == "say":
-            self._speak(what)
+            self._speak(what, now=now)
         elif not self._elsewhere:              # else it may be about what was typed
             clean = what if self.private else without_private(self.clean(what), self._private())
             if clean.split() != what.split():
@@ -74,7 +84,7 @@ class Direction(CallAnswer):
             if clean or kind == "page":
                 self._send(**{kind: clean[:self.max_page]})
 
-    def _speak(self, text: str) -> None:
+    def _speak(self, text: str, *, now: bool = False) -> None:
         if not self.private and not (text := self.clean(text)):
             log.warning("calls: something to be said repeated what was private and was left out")
             return
@@ -83,7 +93,7 @@ class Direction(CallAnswer):
             self._put_in_chat(text, id=row_id)
             return
         self._says[row_id] = text
-        self._send(say=text, id=row_id)
+        self._send(say=text, id=row_id, **({"now": True} if now else {}))
 
     def close(self, *, failed: bool = False) -> None:
         if not self._ended.is_set():

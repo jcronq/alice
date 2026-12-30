@@ -52,6 +52,7 @@ from alice_forge.dispatcher.constants import (
     SM_LABEL_WHITELIST,
 )
 from alice_state_db import DEFAULT_DB_PATH, connect as _connect_state_db
+from core.note_fields import BY_SYSTEM
 
 
 # ---------------------------------------------------------------------------
@@ -442,6 +443,7 @@ def _write_divergence_note(
         "gh_only_numbers": sorted(gh_only),
         "db_only_numbers": sorted(db_only),
         "divergent": True,
+        **BY_SYSTEM.as_dict(),
     }
     try:
         path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

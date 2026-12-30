@@ -21,6 +21,9 @@ What this file decides, so that no prompt has to:
   isn't said again, and once a sound of it was heard, it never begins anew by itself.
 * When several people are there (going by their voices) she may stay silent (``QUIET:``).
   With one person she can't: then she isn't told of it, and the big one answers.
+* While a book plays, what the big one has to say waits (``now``: it doesn't, and the book stops for it).
+* Sounds and books (:mod:`..playing.player`) stand in the same queue. When the big one has played, paused
+  or resumed something, that was what they were waiting for, and nothing is said about it.
 * When private mode ends (:mod:`.private`), nothing of that time stays in what the quick one
   reads, and nothing the big one wanted said, or put on the page, for that time counts.
 * No first sentence after two seconds, or an error: the big one answers, as on a call
@@ -39,7 +42,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from . import quick
-from .answer import Answer, sentences
+from .answer import Answer, Speech, sentences
 from .pair import BROKEN, FIRST_S, MAX_LINES, NOTHING, Pair, Writing, sentences_of
 from .phrases import ELSEWHERE
 from .private import SAID, TEXT_IT, said
@@ -57,6 +60,7 @@ MAX_PAGE = 1500              # characters
 COMPANY_LINES = 10           # of theirs: so many voices are looked at to know who is there
 POLL_S = 0.05
 NOTED_S = 0.5
+OLD_S, OLD_TURNS = 90.0, 2   # what has waited for a book is no longer said after so long, or so many turns of theirs
 AT_S = 2.0                   # how long the chat may take to show a message
 OPENED = ("What they said first they said before they had heard why you call. You say that first and your answer "
           "right after it, in one breath: no greeting, nothing said twice, and only a few words if it is answered already.")
@@ -81,6 +85,7 @@ class Line:
     hung_up: bool = False                      # hers: they hung up before she had finished
     private: bool = False                      # from a time of private mode
     gone: bool = False                         # …that has ended: the quick one knows nothing of it
+    hidden: bool = False                       # it, or what it answers, was said in private: only the marker is written down
     since: float = field(default_factory=time.monotonic)
     about: dict[str, Any] = field(default_factory=dict)
 
@@ -114,17 +119,17 @@ class Line:
         return self.answer.heard() if self.cut else self.text
 
     def written(self, text: str) -> str:
-        """Words of hers, as they may stand in the chat and in what the status page gets."""
-        return SAID if self.private and text else text
+        """Words of this line, as they may stand in the chat and in what the status page gets."""
+        return SAID if text and (self.hidden or self.private and self.by != "them") else text
 
     def news(self, *, real: bool = False) -> dict[str, Any]:
         """For the big one. She knows what she wrote herself, but not that it was cut off.
         ``real``: also the words that were private."""
+        w = str if real else self.written
         if self.by == "them":
-            return {"by": "them", "text": self.words, "speaker": self.who.get("speaker", "")}
+            return {"by": "them", "text": w(self.words), "speaker": self.who.get("speaker", "")}
         if self.by == "big" and not self.cut:
             return {}
-        w = str if real else self.written
         return {"by": self.by, "text": w(self.text), "owed": self.owed, **({"heard": w(self.heard)} if self.cut else {})}
 
 
@@ -191,7 +196,8 @@ class Draft(Writing):
         """The sound of the first sentences, split as :class:`Answer` will."""
         text, at = "", 0
         for _ in range(SOUNDS_AHEAD):
-            s = quick.check(await self._sounds.get(), known=self._duo.told(), busy=bool(self._duo.owed))
+            s = quick.check(await self._sounds.get(), known=self._duo.told(), busy=bool(self._duo.owed),
+                            plays=self.to.known.plays)
             text += f"{s.text} "
             items, at = await self._duo._call._turns.split(text, at, False)
             for piece in (p for i in items for p in sentences(i)):
@@ -208,9 +214,15 @@ class Say:
     after: int = 0                             # their last turn when it came: it can't be in answers up to there
     dropped: bool = False                      # they don't want to know any more
     private: bool = False
+    waited: bool = False                       # for a book
+    now: bool = False                          # it can't wait until a book is paused
+    since: float = field(default_factory=time.monotonic)
+    sound: list[Speech] = field(default_factory=list)      # no sentence, but a sound, and what is said before it
     done: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
     def over(self, why: str, heard: str = "") -> None:
+        for sp in self.sound:
+            sp.dropped = True
         if not self.done.done():
             self.done.set_result({"id": self.id, "why": why, "heard": heard})
 
@@ -248,7 +260,7 @@ class Duo(Pair):
         """``first``: what she says when the call begins. Empty: they speak first (``opened``)."""
         if first:
             self.lines.append(hello := self._line("quick", first))
-            hello.told = hello.news()          # nothing she has to hear of
+            hello.told = hello.news(real=True)     # nothing she has to hear of
         for _ in range(2):                     # one that is thrown away may still be under way
             self._call._spawn(quick.warm())
         self._call._spawn(self._say_later())
@@ -257,14 +269,14 @@ class Duo(Pair):
         """She has called and says why now, after their ``hello``. ``asked``: they have
         already said something that gets an answer of its own."""
         line = self._line("quick", answer=a)
-        line.told = line.news()
+        line.told = line.news(real=True)
         self._in_chat.add(a.id)                # as when they call: what she begins with isn't
         self.lines[:0] = [*([self._line("them", hello, posted=True)] if hello else []), line]
         if asked:
             self._hint, self._hint_at = OPENED, time.monotonic()
 
     def _line(self, *a: Any, **kw: Any) -> Line:
-        return Line(*a, **{"private": self._call.private, **kw})
+        return Line(*a, **{"private": self._call.private, "hidden": self._call.private, **kw})
 
     # ── private mode ──
 
@@ -331,7 +343,8 @@ class Duo(Pair):
             return line, set()
         who = line.who if b else {**last.who, **line.who}
         about = {k: True for l in (last, line) for k in l.about if k in ("stayed", "cut_off")}
-        return (self._line("them", f"{last.words} {line.words}", line.turn, who, about={**line.about, **about}),
+        return (self._line("them", f"{last.words} {line.words}", line.turn, who, about={**line.about, **about},
+                           hidden=last.hidden or line.hidden),
                 {last, *(l for l in self.lines if l.by == "quick" and l.turn == last.turn and l.turn)})
 
     # ── they have said something ──
@@ -343,11 +356,14 @@ class Duo(Pair):
         about = call._overtake()
         call._owed |= promised
         line, gone = self._joined(
-            self._line("them", text, turn, who, about={k: v for k, v in about.items() if k in ("answers", "stayed")}))
+            self._line("them", text, turn, who, about={k: v for k, v in about.items() if k in ("answers", "stayed")},
+                       hidden=turn in call._unwritten))
         for l in gone:
             l.joined = True
             self.lines.remove(l)
         self.lines.append(line)
+        if line.hidden:
+            call._unwritten.add(turn)
         call._taken(line.words, turn, who)
         if self._draft is not None and (why := "failed" if self._draft.failed else self._draft.misses(self._to(self.lines))):
             self._throw(why)
@@ -418,9 +434,12 @@ class Duo(Pair):
 
     def last(self, text: str, turn: int, who: dict[str, str], *, bye: bool, cut: bool) -> None:
         """They said this and hung up; :meth:`finish` sees to it."""
-        line, gone = self._line("them", text, turn, who, bye=bye, about={"cut_off": True} if cut else {}), set()
+        line, gone = self._line("them", text, turn, who, bye=bye, about={"cut_off": True} if cut else {},
+                                hidden=turn in self._call._unwritten), set()
         if not bye:
             line, gone = self._joined(line)
+        if line.hidden:
+            self._call._unwritten.add(turn)
         for l in gone:
             l.joined = True
             self.lines.remove(l)
@@ -438,7 +457,7 @@ class Duo(Pair):
             a.settle("cut")                    # they have gone on already
         else:
             call._answers[turn] = a
-        reply = self._line("quick", turn=turn, answer=a, told=None)
+        reply = self._line("quick", turn=turn, answer=a, told=None, hidden=call.private or line.hidden)
         if line.gone:                          # it was said in private, and that is over
             reply.gone = True
             call._owed.discard(turn)
@@ -485,7 +504,7 @@ class Duo(Pair):
         """What she drafts is said, a sentence at a time."""
         until = max(draft.began + FIRST_S, time.monotonic() + STILL_S)
         async for s in sentences_of(draft, until, known=self.told(), busy=lambda: bool(self.owed),
-                                    company=draft.to.known.company, said=lambda: a.text):
+                                    company=draft.to.known.company, said=lambda: a.text, plays=draft.to.known.plays):
             marks |= s.marks
             if s.text:
                 await a.feed(f"{s.text} ")
@@ -529,7 +548,7 @@ class Duo(Pair):
         begun = {l.text for l in lines if l.by == "big" and l.broken_off and l.sounded}      # cut off for good
         saying = self._saying if self._saying and (call.private or not self._saying.private) else None
         coming = [s.text for s in ([saying] if saying else []) + list(self._later)
-                  if s.text.strip() not in begun]
+                  if s.text and s.text.strip() not in begun]
         known = quick.Known(
             name=call.who.name, about=self._about_us if call.private and self._about_us else self._about, page=self.page, page_age=now - self._page_at,
             tail=self.tail if call.private else "", jobs=self.jobs if call.private else "",
@@ -537,7 +556,7 @@ class Duo(Pair):
             cut_off=[l.text for l in last[since:] if l.broken_off and (l.said or l.by == "big" and l.sounded)
                      and l.text not in coming], hint=hint, company=not call.private and self._may_be_silent(lines),
             private=call.private, may_text=call.who.private and not call.private,
-            audio=call.player.lately())
+            audio=call.player.lately(), plays=call.player.on)
         return To(known, [
             ("user", f"{quick.label(call.who.name, l.who)} {l.words}") if l.by == "them"
             else ("assistant", l.said) for l in last], last[-1])
@@ -554,18 +573,20 @@ class Duo(Pair):
         """What was said since she last heard of the call, and how much of it was heard."""
         lines = [l for l in self.lines if l not in (line, reply)]
         news = [(l, n) for l in lines if (n := l.news(real=True)) and n != l.told]
-        told = [*news, (line, line.news()), *([(reply, reply.news(real=True))] if reply else [])]
+        told = [*news, (line, line.news(real=True)), *([(reply, reply.news(real=True))] if reply else [])]
+        owed = [SAID if t in self._call._unwritten else words for t, words in self.owed.items()]
         self._waiting[line.turn] = {"told": told, "turns": {line.turn, *self._skip, *self._waiting}}
-        if any(l.private for l, _ in told):
+        if any(l.private or l.hidden for l, _ in told) or SAID in owed:
             self._call._real[line.turn] = {
                 "text": line.words, "answered": reply is not None, "said": reply.heard if reply else "",
-                "lines": [n for _, n in news], "owed": list(self.owed.values()), "page": bool(self.page)}
+                "lines": [n for _, n in news], "owed": list(self.owed.values()), "page": bool(self.page),
+                "theirs": any(l.hidden for l, _ in told if l.by == "them") or SAID in owed}
         said = reply.written(reply.heard) if reply and not reply.gone else ""     # gone: it was no answer
         return {
             "answered": reply is not None, "said": said,
             **({"silent": True} if reply is not None and "QUIET" in reply.marks and not reply.text else {}),
             "lines": [l.news() for l, _ in news],
-            "owed": list(self.owed.values()),
+            "owed": owed,
             "page": bool(self.page) or self._call.ended,
         }
 
@@ -593,11 +614,12 @@ class Duo(Pair):
         alone = line.turn not in self._skip
         # ``hold``: only for the chat. She hears of it with what they are saying now.
         about = {"quick": self._brief(line, reply) if alone else {"hold": True}, **{k: True for k in ("stayed", "cut_off") if k in line.about},
-                 **({"ended": True} if ended else {}), **({"who": line.who} if line.who else {})}
+                 **({"audio": line.about["audio"]} if "audio" in line.about else {}), **({"ended": True} if ended else {}), **({"who": line.who} if line.who else {})}
         if alone:
             self._drop_older(line.turn)
         try:
-            await call.deliver(line.words, client_id, about)
+            await call.deliver(line.words, client_id, about, private=line.hidden,
+                               real=call._real.get(line.turn) if alone else None)
         except Exception as e:  # noqa: BLE001
             log.warning("calls: the message didn't go through: %s", type(e).__name__)
             self._waiting.pop(line.turn, None)
@@ -632,7 +654,7 @@ class Duo(Pair):
     def answers(self, a: Answer) -> None:
         """She answers by herself, as without the quick one."""
         self.began(a.turn)
-        self.lines.append(self._line("big", turn=a.turn, answer=a, private=a.private))
+        self.lines.append(self._line("big", turn=a.turn, answer=a, private=a.private, hidden=self._call.unwritten(a)))
 
     # ── what the quick one said goes into the chat ──
 
@@ -647,6 +669,8 @@ class Duo(Pair):
         if not text or l.answer.id in self._in_chat:
             return
         self._in_chat.add(l.answer.id)
+        if text == SAID:
+            self._call.words.put(l.answer.id, l.heard, "alice")
         self._call.said.add(l.answer.id)       # before its row can be read
         until = time.monotonic() + AT_S
         while l.turn not in self._at and time.monotonic() < until and not self._call.ended:
@@ -666,6 +690,13 @@ class Duo(Pair):
         return (l.turn > 0 and not l.hung_up and not l.owed and l.answer.settled and not l.answer.said
                 and l.answer.result.result()["why"] == "over" and not quick.parting(l.text))
 
+    def pass_on(self, text: str, turn: int, who: dict[str, str], audio: str) -> None:
+        """They have said something to a sound and asked for the next one, which plays already. The big
+        one hears of it, and nobody answers. ``audio``: what it was about."""
+        hidden = turn in self._call._unwritten
+        self.lines.append(line := self._line("them", text, turn, who, about={"audio": audio}, hidden=hidden))
+        self._call._spawn(self._post(line, self._line("quick", turn=turn, marks={"QUIET"}, hidden=hidden)), self._call._out)
+
     # ── the big one guides ──
 
     async def direct(self, at: str, r: asyncio.StreamReader, tell: Any) -> None:
@@ -674,9 +705,9 @@ class Duo(Pair):
         every ``say`` it gets ``why`` it is over and what was ``heard``."""
         call = self._call
         until = time.monotonic() + 1.0
-        while at not in call._ours and time.monotonic() < until and not call.ended:
+        while at and at not in call._ours and time.monotonic() < until and not call.ended:
             await asyncio.sleep(POLL_S)
-        turn = call._ours.get(at)
+        turn = call._ours.get(at) if at else 0       # 0: nothing was said yet
         if turn is None or call.ended or turn in self.plain:
             await tell(ok=False, over=call.ended)
             return
@@ -694,7 +725,7 @@ class Duo(Pair):
                 void = period and not (call.private and call.period == period)      # written for a time that is over
                 if "say" in m:
                     s = Say(str(m["say"]), str(m.get("id") or uuid.uuid4().hex), set(turns),
-                            after=max(call._answers, default=0), private=bool(period))
+                            after=max(call._answers, default=0), private=bool(period), now=m.get("now") is True)
                     reports.add(asyncio.create_task(report(s)))
                     if void or call.ended or turns <= self._dropped:
                         s.over("over" if call.ended else "dropped")
@@ -726,9 +757,26 @@ class Duo(Pair):
             self._release(t)
         # She may have said it already, with something else.
         asked = max((l.since for l in self.lines if l.by == "them" and l.turn in promised), default=0.0)
-        if promised and not said and self._spoke_at < asked and not self._call.ended:
+        if promised and self._call.player.busy:
+            log.info("calls: nothing is said about a promise: something is playing")
+        elif promised and not said and self._spoke_at < asked and not self._call.ended:
             log.warning("calls: the big one said nothing about something that was promised")
             self._call.say(ELSEWHERE if turns & self._wrote else instead)
+
+    def did(self, at: str) -> None:
+        """In her turn on the message from ``at`` she has played, paused or resumed something. That
+        was the answer: nobody waits for one any more."""
+        self._spoke_at = time.monotonic()
+        if (now := self._call._ours.get(at)) is not None:
+            for t in [t for t in self.owed if t <= now]:
+                self._release(t)
+
+    def holds(self, items: list[Speech], *, at_once: bool) -> bool:
+        """Is something to be heard before this? Then it waits here for its turn."""
+        if not (self._later or self._saying or self._writing and not at_once):
+            return False
+        self._later.append(Say("", uuid.uuid4().hex, set(), private=self._call.private, sound=items))
+        return True
 
     def _floor_is_free(self) -> bool:
         call = self._call
@@ -753,8 +801,24 @@ class Duo(Pair):
             await asyncio.sleep(POLL_S)
             if not self._later or not self._floor_is_free():
                 continue
-            s = self._later.popleft()
+            # Nothing that can wait interrupts a book. It is said when they speak the next time, if it is still about anything.
+            s = next((s for s in self._later if s.now or s.sound or not call.player.heard), None)
+            if s is None:
+                for s in self._later:
+                    s.waited = True
+                continue
+            self._later.remove(s)
+            if s.sound:
+                call._speech.extend(s.sound)
+                call._wake.set()
+                while not all(sp.over for sp in s.sound):
+                    await asyncio.sleep(POLL_S)
+                continue
             if not self._still_to_say(s):
+                continue
+            if s.waited and (time.monotonic() - s.since > OLD_S or sum(t > s.after for t in call._answers) > OLD_TURNS):
+                log.info("calls: something to be said has waited too long for a book, and is only in the chat")
+                s.over("late")
                 continue
             self._saying = s
             self._keys -= 1
@@ -763,7 +827,8 @@ class Duo(Pair):
                        private=s.private)
             a.noted.set()
             call._answers[key] = a
-            line = self._line("big", turn=max(s.turns), answer=a, told={}, private=s.private or call.private)
+            line = self._line("big", turn=max(s.turns), answer=a, told={}, private=s.private or call.private,
+                              hidden=s.private or call.private or bool(s.turns & call._unwritten))
             self.lines.append(line)
             call.said.add(s.id)
             await a.feed(s.text)
@@ -806,7 +871,7 @@ class Duo(Pair):
         for l in left:
             (self._skip.add if l.bye else self._skip.discard)(l.turn)
             if l.bye:
-                l.told = l.news()
+                l.told = l.news(real=True)
         real = [l for l in left if not l.bye]
         self._skip |= {l.turn for l in real[:-1]}
         for l in left:

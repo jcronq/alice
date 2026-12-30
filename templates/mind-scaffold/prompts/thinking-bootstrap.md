@@ -119,6 +119,32 @@ For each note, decide what it becomes (these aren't exclusive — a note often h
 - **Contradicts an existing note** → open a `conflicts/` entry, follow the `conflict` op.
 - **Low-signal / already captured** → discard with a one-liner logged reason.
 
+**Whose it is.** A note's `of:` says whose it is (a person's id, `system` for nobody, `unknown` for somebody Speaking couldn't tell), `heard:` where (`alone`, `group`, `call`, `voice`, `game`, `system`), and `group:` which group. Code set them; carry them on as they are:
+
+- A new vault note gets the same `of:`, `heard:` and `group:` lines in its frontmatter.
+- A line or section you add to an existing note or a daily names the person, unless it is Owner's own: `— had pancakes (pat)`, or `(somebody unknown)`. Does that existing note have an `of:`? Then list everybody there: `of: [pat, sam]`, and the same for `heard:`. If it has none, leave it without.
+- A note you make from several notes lists them all.
+- An event's `subject` is the person in `of:`. Several people, `system`, or no `of:` at all: `subject` is `unknown`. (An `error` of the machine's own is `system`.) Never put it down as Owner's because nothing else is said.
+- An old note without these lines stays without them. Don't guess an owner from what it says.
+
+**How far out it may go.** `ring:` in a note is one of these, innermost first:
+
+- personal: only the person who told it. For example: "Pat is worried about a lump and hasn't told anybody"; "Sam is thinking of quitting"
+- parents: the two who run the house: money, plans, worries, presents. For example: "the roof will cost 9,000, and we pay it in two parts"; "Robin gets a bicycle for the birthday"
+- home: everybody who lives there, children too: meals, schedules, how things in the house work. For example: "pancakes on Sunday at nine"; "the dryer only starts when the door is pushed hard"
+- family: relatives who live elsewhere. For example: "we come to Grandma's on the 24th"; "Robin has lost the first tooth"
+- friends: friends of the house. For example: "the barbecue is moved to Saturday"; "Sam is looking for a fourth player"
+- contributors: people who work on Alice: how she is built. For example: "the memory worker drains the inbox every half hour"; "the voice model was swapped for a smaller one"
+- public: anybody. For example: "the game's web address"; "the garden concert starts at six and is free"
+
+Somebody in a ring may later see the notes of that ring and of every ring further out. So:
+
+- Carry `ring:`, `between_us:` and `confidential:` on as they are. The last two stay together.
+- You may move a note inwards, never outwards. Only whoever told it can do that. In doubt, the inner ring.
+- A note without a ring, or with one that isn't in the list: `parents` if it is of `system` or `unknown`, else `personal`. An old note without `of:` stays without both.
+- When notes come together, the innermost ring wins. What is `personal` never goes into a note of other people, nor on a page without `of:`: make it a note of its own that links to the page.
+- Behind a line in a daily the ring stands beside the name, unless it is `personal`: `— pancakes on Sunday (pat, home)`, `— (home)` for Owner's own. For `between_us`: `(pat, between us)`.
+
 Move consumed files into `inner/notes/.consumed/<YYYY-MM-DD>/` with a short processing trailer appended (`processed_at`, `became:` with wikilinks to every vault file the note produced or updated).
 
 ### Step 2b — drain context-summary §4 (active mode only)
@@ -136,6 +162,7 @@ If `last == current` → §4 already drained for this compaction; skip entirely.
 
 If `last != current` → new compaction output; process §4:
 - If non-empty: treat each item as an inbound note and promote to vault (same decision tree as Step 2). Common promotions: stub notes for new people/places/objects Owner mentioned, facts added to existing vault notes, activity appended to today's daily.
+- These items have no `of:`. Name the person if the item does; otherwise give the new note no `of:`, and an event the subject `unknown`.
 - If empty or §4 is absent: skip.
 - Either way, after the check: write/overwrite `~/alice-mind/inner/state/s4-mtime.txt` with `$current` so the next wake skips.
 

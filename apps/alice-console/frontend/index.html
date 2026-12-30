@@ -16,6 +16,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Alice">
+<script src="/in_app.js"></script>
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/inference_cache.css">
 </head>
@@ -92,8 +93,9 @@
         id="aliceChat"
         fit-viewport
         endpoint="/api/chat"
-        history="/api/chat"
-        stream="/api/chat/stream"
+        history="/api/chat?private=1"
+        stream="/api/chat/stream?private=1"
+        private-url="/api/calls/private"
         mutate-url="/api/chat/mutate"
         cancel-url="/api/chat/cancel-queued"
         send-now-url="/api/chat/send-now"
@@ -217,9 +219,10 @@
           Alice asked show as unconfirmed until you confirm them here.</p>
         <div id="clusterCards" class="voice-cards"></div>
         <h4 class="section-sub-h">Voice clips</h4>
-        <p class="muted small-note">Every voice message's audio is kept (with its transcript, timing and
+        <p class="muted small-note" id="clipNote">The audio of voice messages is kept (with its transcript, timing and
           what happened to it) so a misheard or lost message can be diagnosed, and so speaker ID can
-          learn voices later. Private to this host, never served; the oldest go first past the cap.</p>
+          learn voices later. Not in Fireside or table mode, nor from phone calls or the app. Private to this
+          host: only the samples above can be played. The oldest go first past the cap.</p>
         <div class="voice-card clips-card">
           <p class="voice-meta" id="clipStats">—</p>
           <div class="voice-actions">
@@ -400,6 +403,25 @@
         <p id="notifyMsg" class="account-msg" hidden></p>
         <ul class="passkey-list" id="notifyDevices"></ul>
       </section>
+      <section id="privateCallsSection" hidden>
+        <h2>Private calls</h2>
+        <p class="muted">What you and Alice said while a call was private. Only you see it, in your own chat. Your words and hers are kept on this console. If the sound of what you say is kept as well (Config → Voice), a call you delete here is deleted there too. “(said in private)” stays in the chat.</p>
+        <ul class="passkey-list" id="privateCallsList"></ul>
+        <div class="account-actions">
+          <button class="btn-link btn-danger" id="privateCallsAllBtn">Delete all</button>
+        </div>
+      </section>
+      <p id="privateCallsMsg" class="account-msg" hidden></p>
+      <section id="recordingsSection" hidden>
+        <h2>Your recordings</h2>
+        <p class="muted" id="recordingsWhat">What you say in the chat here is kept, so that a mistake can be looked into. Fireside talks and calls are not. In the console only you can see, hear or delete it.</p>
+        <p class="muted" id="recordingsCount"></p>
+        <ul class="passkey-list recordings" id="recordingsList"></ul>
+        <div class="account-actions">
+          <button class="btn-link btn-danger" id="recordingsDeleteAll">Delete all of them</button>
+        </div>
+        <p id="recordingsMsg" class="account-msg" hidden></p>
+      </section>
       <section>
         <h2>Sessions</h2>
         <p class="muted">Lost a device or think a session leaked? Signs out every other browser and device. This one stays signed in.</p>
@@ -435,6 +457,7 @@
     <article class="nav-panel review-page" id="reviewPage">
       <p><a class="review-back" href="/#tasks">← Tasks</a></p>
       <div id="review-head"></div>
+      <div id="review-read"></div>
       <div class="review-box" id="review-ask"></div>
       <div id="review-link"></div>
       <div id="review-files"></div>
@@ -483,9 +506,15 @@
     </div>
   </section>
 
+  <!-- PAGES: the list by itself. In a browser it is the More menu / the phone's sheet;
+       the iPhone app (in_app.js) opens it as a view. -->
+  <section class="tab-panel" data-panel="pages">
+    <div class="nav-panel" id="pagesView"><p class="dim">Loading…</p></div>
+  </section>
+
   <!-- PAGE — one Alice-published status-site page (markdown) -->
   <section class="tab-panel" data-panel="page">
-    <div class="nav-panel"><article class="md-page" id="pageBody"></article></div>
+    <div class="nav-panel"><div id="pageRead"></div><article class="md-page" id="pageBody"></article></div>
   </section>
 
   <!-- MODEL NOTES — every AI model we've tried (model_notes.js), read-only -->
@@ -494,6 +523,7 @@
       <header class="panel-head"><h2>Model notes</h2>
         <p class="muted">Every AI model we've tried, what it's good for and where it fails.</p></header>
       <p class="err" id="mnErr" hidden></p>
+      <div id="mnRead"></div>
       <input type="search" id="mnSearch" placeholder="Search models, jobs, notes" aria-label="Search models, jobs, notes" autocomplete="off">
       <section id="mnPicksWrap" hidden>
         <h3 class="group-head">Which one for which job</h3>
@@ -551,6 +581,7 @@
         <div><h2>What Alice knows about you</h2>
           <p class="muted"><span id="aboutPath">—</span> · updated <span id="aboutUpdated">—</span></p></div>
       </header>
+      <div id="aboutRead"></div>
       <article class="md-page" id="aboutBody"><p class="dim">Loading…</p></article>
     </div>
   </section>
@@ -619,6 +650,7 @@
 
 <script src="/shared/alice-chat/marked.min.js"></script>
 <script src="/connection.js"></script>
+<script src="/read_aloud.js"></script>
 <script src="/review.js"></script>
 <script src="/nav.js"></script>
 <script src="/model_notes.js"></script>

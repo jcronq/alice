@@ -592,7 +592,7 @@ OWNER_ONLY = [
     ("GET", "/api/nav/about"), ("GET", "/api/nav/usage"),
     ("POST", "/api/chat/mutate"), ("POST", "/api/chat/cancel-queued"),
     ("GET", "/api/voice/speakers"), ("PUT", "/api/voice/speakers/katie"), ("DELETE", "/api/voice/speakers/jason"),
-    ("GET", "/api/voice/clips"), ("DELETE", "/api/voice/clips"), ("GET", "/api/voice/clusters"),
+    ("POST", "/api/voice/clips/20261220T120000-aaaaaaaa/speaker"), ("GET", "/api/voice/clusters"),
     ("GET", "/api/voice/transcripts"), ("POST", "/api/voice/voice"), ("POST", "/api/voice/quiet"), ("GET", "/api/voice/voices"),
     ("POST", "/api/voice/fireside/decide"), ("POST", "/api/voice/table/classify"),
     ("GET", "/api/push/subscriptions"), ("POST", "/api/push/subscribe"), ("POST", "/api/push/test"),
@@ -638,6 +638,8 @@ def test_principals_file_validation():
         "principals:\n  jason: {role: root, primary: true}\n",
         "principals:\n  Jason: {role: owner, primary: true}\n",
         "principals:\n  owner: {role: owner, primary: true}\n  jason: {role: household}\n",  # shadows login
+        *(f"principals:\n  j: {{role: owner, primary: true}}\n  {x}: {{role: household}}\n"          # another chat's name
+          for x in sorted(pr.NOT_A_THREAD)),
         "principals:\n  j: {role: owner, primary: 'yes'}\n",
         "- not a mapping",
         "{{{",
@@ -645,6 +647,16 @@ def test_principals_file_validation():
     for text in bad:
         with pytest.raises(pr.PrincipalsError):
             pr.parse(text, "jason")
+    # Whatever the owner's login is: "jason" names the first chat, "robin" would share Robin's picture.
+    for person, login in (("jason", "robin"), ("robin", "Robin")):
+        with pytest.raises(pr.PrincipalsError):
+            pr.parse(f"principals:\n  boss: {{role: owner, primary: true}}\n  {person}: {{role: household}}\n", login)
+
+
+def test_the_status_site_and_the_console_refuse_the_same_names():
+    from status_site import server
+
+    assert pr.NOT_A_THREAD == server.NOT_A_THREAD | {server.DEFAULT_CHAT_THREAD}
 
 
 def test_broken_principals_file_fails_safe_to_primary_only(home):
