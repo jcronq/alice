@@ -109,6 +109,7 @@ def build(
     worker_lister: Optional[workers.ListCallable] = None,
     note_principal: Optional[Callable[[], Optional[str]]] = None,
     current_acl: Optional[messaging.CurrentACL] = None,
+    reply_to: Optional[messaging.ReplyTo] = None,
     may_see_notes: Optional[search_notes.MaySeeNotes] = None,
     is_private: search_notes.IsPrivate = lambda: False,
     place_call: Optional[calls.PlaceCall] = None,
@@ -160,6 +161,7 @@ def build(
                 personae=personae,
                 reactor=reactor,
                 current_acl=current_acl,
+                reply_to=reply_to,
             )
         )
     if worker_steer is not None and worker_lister is not None:

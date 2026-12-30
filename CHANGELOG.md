@@ -19,6 +19,14 @@ features, and the first one when an update needs real work from you.
   audiobook or music from folders you name. It stops when anybody speaks and goes on only when you say "go on",
   and it keeps your place on every device. She knows a book only as far as you have heard it. How to switch it on:
   `docs/components/conversation_audio.md`.
+- **She answers while she works on something else (off).** When a background job is done, or a thought of hers
+  needs doing, she used to deal with it first, and whoever wrote to her meanwhile waited. Now a copy of her can do that
+  beside her, and she gets a short record of it. Set `session_fork` to `true` under `speaking` in
+  `alice.config.json`. How it works, and what it costs: `docs/components/session_fork.md`.
+
+### Fixed
+
+- The same short answer to two people within half a minute ("Good night") reached only the first of them.
 
 - **Private calls: you see all of it, nobody else anything.** In your own login the chat now shows both halves of
   a private call. In the chat log, in messages to Alice and everywhere else stands "(said in private)", now also for

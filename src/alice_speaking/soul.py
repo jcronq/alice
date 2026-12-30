@@ -401,6 +401,12 @@ class SoulPrompter:
             self._in_force = (session_id, self._next_key)
         self._next_key = None
 
+    def copy(self) -> "SoulPrompter":
+        """For a copy of the session, made at the end of its last turn."""
+        new = SoulPrompter(self._cfg, self._pages.folder.parent)
+        new._in_force = self._in_force
+        return new
+
     def forget(self) -> None:
         """The running turn changed what is in force (someone joined it, or
         the harness compacted the session): say it again next turn."""

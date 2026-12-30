@@ -182,6 +182,10 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         "quick": True,
         "numbers": {},
     },
+    # Finished jobs and thoughts of hers get a copy of her session, so that nobody waits for
+    # her meanwhile. Off until it has been tried. Counts from the next one on, also switched
+    # back. See docs/components/session_fork.md and alice_speaking.session_fork.
+    "session_fork": False,
     # A small model reads what others will read before it goes out, and stops
     # it if it gives something private away. Each ``on``, ``watch`` (send it,
     # but tell the owner what would have been stopped) or ``off``: ``groups``;

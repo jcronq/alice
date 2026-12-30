@@ -143,6 +143,10 @@ class SurfaceWatcher:
         looking is brought forward: a file still gets one turn."""
         self._look_now.set()
 
+    def has_out(self, path: pathlib.Path) -> bool:
+        """Is this one handed out, and its turn still to come?"""
+        return path.name in self._dispatched
+
     @property
     def surface_dir(self) -> pathlib.Path:
         """Public access for :func:`_dispatch.handle_surface` and the

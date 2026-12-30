@@ -207,6 +207,9 @@ in this repo: it is public.
   Dispatch-log rows: `steerable: true, steer_kind: "inbox",
   session_name: null` — NOT Remote-Control targets; the orphan reaper
   uses the inbox `heartbeat` mtime for their liveness.
+- Fork of the live session for finished jobs and thoughts (off by default) —
+  `src/alice_speaking/session_fork.py`, `docs/components/session_fork.md`. A new per-turn
+  field of the daemon goes into `idle_turn_state()` there.
 - SM v2 code-worker lane — `src/alice_forge/dispatcher/spawn.py`,
   rules in `src/core/agent_library/agents.py`
 - The pi shadow (pi on the local model answers the owner's messages too,
