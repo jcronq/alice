@@ -7,7 +7,9 @@ is the process: it is in the outer box, and its shell is ours. If the box can't 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
+import logging
 import os
 import pathlib
 import shutil
@@ -26,6 +28,8 @@ from kernels.tool_bridge import BRIDGE_URL_ENV, ToolBridge
 
 from ..wall import harness as public_harness
 from .box import KEEP_PI, Turn
+
+log = logging.getLogger(__name__)
 
 CLAUDE, PI = "claude-code", "pi-mono"
 #: Of the harness's own, when there is no box: nothing that opens a file or runs anything.
@@ -46,6 +50,20 @@ def _hatch_tool(room: Any) -> dict[str, Any]:
     return {HATCH: create_sdk_mcp_server(name=HATCH, version="1", tools=[step])}
 
 
+def _or_no(hook: Any) -> Any:
+    """A gate that breaks is a closed one."""
+    @functools.wraps(hook)
+    async def asked(*args: Any) -> dict[str, Any]:
+        try:
+            return await hook(*args)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("home box: a hook broke")
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": f"Not done: the check of this call broke ({type(exc).__name__}). Nothing has happened."}}
+
+    return asked
+
+
 class _Claude(AnthropicKernel):
     room: Any = None
 
@@ -59,8 +77,9 @@ class _Claude(AnthropicKernel):
         if self.room.turn is None:
             return dataclasses.replace(made, tools=list(WITHOUT_A_BOX), allowed_tools=[t for t in made.allowed_tools if t.startswith("mcp__")],
                                        setting_sources=[])
-        # The hooks do the work of the file tools. If one took longer than Claude Code waits, the tool would run by itself.
-        hooks = {event: [dataclasses.replace(m, timeout=86400.0) for m in ms] for event, ms in (made.hooks or {}).items()}
+        # The hooks do the work of the file tools. If one took longer than Claude Code waits, or broke, the tool would run by itself.
+        hooks = {event: [dataclasses.replace(m, timeout=86400.0, hooks=[_or_no(h) if event == "PreToolUse" else h for h in m.hooks]) for m in ms]
+                 for event, ms in (made.hooks or {}).items()}
         return dataclasses.replace(made, cli_path=self.room.turn.claude(pathlib.Path(spec.cwd or ".")), hooks=hooks)
 
 

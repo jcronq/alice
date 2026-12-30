@@ -44,6 +44,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 LOOK_S = 15.0
+#: Signal folds longer messages.
+MOST_ASKED = 1500
 _PUBLIC_CODE = "origin/master"
 
 NOTICE = (
@@ -97,8 +99,6 @@ class Room:
             self.box.told("no box", self.whose, self.name, tool=tool)
             return said("Not done: commands and files don't work in this turn, because the closed room can't be built on this machine at the moment. "
                          "Nothing has happened. Say so if it was needed.")
-        if tool == "Skill" and (text := self.box.skill(given)):
-            return said(text)
         self.box.look_at_notes(self.view, tool, given)
         if tool in READS:
             changed, why = await self.files.read(given)
@@ -211,7 +211,7 @@ class HomeBox:
 
     def place(self, whose: Whose) -> Place:
         who = re.sub(r"[^a-z0-9_-]", "", whose.person or whose.agent) or "nobody"
-        return Place(self.state / who)
+        return Place(self.state / "people" / who)
 
     async def _ready(self) -> bool:
         """Once in the life of the daemon: does the box hold? Tried, not believed."""
@@ -367,16 +367,6 @@ class HomeBox:
             out.append(changed["file_path"])
         return out
 
-    def skill(self, given: dict[str, Any]) -> str:
-        """The text of one of her skills. Claude Code counts each use in a file with its settings, which the harness can't write in the box,
-        and then the skill doesn't load. What is built into it does load by itself."""
-        name = str(given.get("skill") or "").rsplit(":", 1)[-1]
-        for base in (pathlib.Path(self.daemon._skills_cwd) / ".claude" / "skills", pathlib.Path.home() / ".claude" / "skills"):
-            if name and base.is_dir() and name in os.listdir(base) and (file := base / name / "SKILL.md").is_file():
-                args = f"\n\nARGUMENTS: {given['args']}" if given.get("args") else ""
-                return f"[This is the skill, no refusal. Base directory: {base / name}]\n\n{file.read_text(encoding='utf-8')}{args}"
-        return ""
-
     # -- compare ------------------------------------------------------------------------
 
     def compare(self, whose: Whose, tool: str, given: Any, view: Any, name: str = "") -> None:
@@ -490,6 +480,9 @@ class HomeBox:
         d, people = self.daemon, self.people
         owner = people.record.owner if people is not None else ""
         name = self._name_of(grant.whose)
+        # He says yes to what he sees. So all of it has to be there to see, on one screen, and nothing in it that shows as something else.
+        if len(text) > MOST_ASKED or re.search(r"\n\s*\n\s*\n", text) or any(not (c.isprintable() or c == "\n") for c in title + text):
+            raise No(f"it has to be plain text of at most {MOST_ASKED} characters, without empty stretches, so that he sees all of it")
         waiting = [w for w in self.asked.all if w.over.asked_by == grant.whose.person]
         if len(waiting) >= 10:
             raise No("ten proposals of theirs are waiting already")
@@ -578,10 +571,8 @@ class HomeBox:
 
     async def watch(self) -> None:
         """Until the daemon ends: what is due begins."""
-        if self.state.is_dir():
-            for folder in self.state.iterdir():
-                if (folder / "kept").is_dir():
-                    await asyncio.to_thread(Place(folder).tidy)
+        for folder in (self.state / "people").glob("*"):
+            await asyncio.to_thread(Place(folder).tidy)
         while True:
             try:
                 if self.on:

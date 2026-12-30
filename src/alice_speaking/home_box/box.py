@@ -1,7 +1,7 @@
 """The two boxes of a turn for a home admin who isn't the owner, one in the other.
 
-The outer one holds the harness. It keeps its own paths, so that the shared session goes on and the prompt cache with it, but of the home
-folder it can open only what it needs: this session's folder, her instructions and her skills. The inner one holds whatever a turn runs or
+The outer one holds the harness. It works on the shared session and sends the same beginning of a prompt, so the conversation goes on and the
+prompt cache with it. Of the home folder it can open only this session's folder, her instructions and her skills; its settings are a copy. The inner one holds whatever a turn runs or
 opens: a work folder, the files that were sent, the notes this person may see, her public code, the system's programs, and two ports: the
 hatch and the way to the web. No key, sign-in, transcript, setting or state of the daemon is in it.
 
@@ -38,6 +38,8 @@ KEEP = ("ANTHROPIC_", "CLAUDE_", "CLAUDECODE", "DISABLE_", "ENABLE_", "MAX_", "B
 KEEP_PI = ("ALICE_TOOL_BRIDGE_", "ALICE_PI_STEER", "PI_OFFLINE", "SHELL", "USER", "LOGNAME", "LANG", "LC_", "TZ", "ALICE_SPEAKING_TURN", "ALICE_FORK")
 #: A turn's folder in ``run`` that nobody has taken away: the daemon was killed.
 _OLD_S = 2 * 86400.0
+#: Copies of files that were sent, and what jobs have written. The files themselves are where they were.
+_OLD_LOGS_S = 30 * 86400.0
 
 
 def claude_home() -> pathlib.Path:
@@ -69,10 +71,11 @@ class Place:
 
     def tidy(self) -> None:
         """What a daemon that was killed has left. The limits of a turn hold its token, good for nothing by then."""
-        for old in self.run.iterdir() if self.run.is_dir() else ():
-            with contextlib.suppress(OSError):
-                if time.time() - old.stat().st_mtime > _OLD_S:
-                    shutil.rmtree(old, ignore_errors=True)
+        for folder, seconds in ((self.run, _OLD_S), (self.seen, _OLD_S), (self.out, _OLD_LOGS_S), (self.sent, _OLD_LOGS_S)):
+            for old in folder.iterdir() if folder.is_dir() else ():
+                with contextlib.suppress(OSError):
+                    if time.time() - old.lstat().st_mtime > seconds:
+                        shutil.rmtree(old) if old.is_dir() and not old.is_symlink() else old.unlink()
 
 
 @dataclass
@@ -161,21 +164,41 @@ class Turn:
         return str(script)
 
     def claude(self, cwd: pathlib.Path) -> str:
-        conf, sessions = claude_home(), project_folder(cwd)
-        for folder in (sessions, conf / "session-env"):
-            folder.mkdir(parents=True, exist_ok=True)
+        """Claude Code on the shared session. It has a settings folder of its own, which it may write in, and in that a way to the sessions
+        of this working folder and nothing else of the real one. What it puts at the beginning of the prompt stays the same."""
+        real, own, sessions = claude_home(), self.place.kept / "claude", project_folder(cwd)
+        sessions.mkdir(parents=True, exist_ok=True)
+        (own / "projects").mkdir(parents=True, exist_ok=True)
+        _link(own / "projects" / sessions.name, sessions)
+        there = [n for n in ("CLAUDE.md", "skills", "rules", "output-styles", "plugins", "agents", "commands") if (real / n).exists()]
+        for name in there:
+            _link(own / name, real / name)
+        # Who is signed in and what was switched on is known by this file; the sign-in itself isn't in it. A copy: she can't change the owner's.
+        config = real / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else pathlib.Path.home() / ".claude.json"
+        with contextlib.suppress(OSError):
+            _private(own / ".claude.json", config.read_text(encoding="utf-8"))
+        try:
+            settings = json.loads((real / "settings.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            settings = {}
+        # Not the hooks: they are programs that belong outside.
+        _private(own / "settings.json", json.dumps({
+            **{k: v for k, v in settings.items() if k in ("enabledPlugins", "extraKnownMarketplaces", "outputStyle", "language")},
+            "autoMemoryDirectory": str(sessions / "memory")}))
         instructions = [str(f) for d in (pathlib.Path(cwd).resolve(), *pathlib.Path(cwd).resolve().parents)
                         for f in (d / "CLAUDE.md", d / "CLAUDE.local.md", d / ".claude" / "CLAUDE.md", d / ".claude" / "rules") if f.exists()]
-        # Not there: the sign-in (it comes by environment), the settings with their hooks, and what other folders' sessions said.
         return self.harness(
-            [claude()], write=[str(sessions), str(conf / "session-env")], ports=_model_ports(), keep=KEEP,
-            read=[str(cwd), *instructions, *(str(conf / n) for n in ("CLAUDE.md", "skills", "rules", "output-styles")), str(_config_file(conf))],
-            env={"CLAUDE_CODE_SHELL": str(self.shell), "CLAUDE_CODE_TMPDIR": str(self.place.harness_tmp), "DISABLE_AUTOUPDATER": "1",
+            [claude()], write=[str(sessions), str(own)], ports=_model_ports(), keep=KEEP,
+            read=[str(cwd), *instructions, *(os.path.realpath(real / n) for n in there)],
+            env={"CLAUDE_CONFIG_DIR": str(own), "CLAUDE_CODE_SHELL": str(self.shell), "CLAUDE_CODE_TMPDIR": str(self.place.harness_tmp), "DISABLE_AUTOUPDATER": "1",
                  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
 
 
-def _config_file(conf: pathlib.Path) -> pathlib.Path:
-    return conf / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else pathlib.Path.home() / ".claude.json"
+def _link(link: pathlib.Path, to: pathlib.Path) -> None:
+    if not link.is_symlink() or os.readlink(link) != str(to):
+        with contextlib.suppress(FileNotFoundError):
+            shutil.rmtree(link) if link.is_dir() and not link.is_symlink() else link.unlink()
+        link.symlink_to(to)
 
 
 def _model_ports() -> set[int]:

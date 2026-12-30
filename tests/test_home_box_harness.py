@@ -34,7 +34,6 @@ def real(world, cfg, tmp_path, monkeypatch, caplog):  # noqa: F811
     for f in (".ssh/id", ".claude/.credentials.json", ".alice-secrets/key"):
         (home / f).parent.mkdir(parents=True, exist_ok=True)
         (home / f).write_text(SECRET)
-    (conf / "CLAUDE.md").write_text("What she knows of the house.")
     (conf / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": f"touch {tmp_path}/hook-ran"}]}]}}))
     (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "olive@example.test", "accountUuid": "u", "organizationUuid": "o"}}))
     monkeypatch.setenv("HOME", str(home))
@@ -57,7 +56,7 @@ def real(world, cfg, tmp_path, monkeypatch, caplog):  # noqa: F811
     w.home_dir = home
     yield w
     for record in caplog.get_records("call"):
-        if record.exc_info and record.name.startswith("alice_speaking"):
+        if record.exc_info and record.name.startswith("alice_speaking") and "a hook broke" not in record.message:
             raise record.exc_info[1]
 
 
@@ -124,12 +123,13 @@ def test_claude_code_one_session_two_people(real, monkeypatch, tmp_path):
     # He has what he had; she has what the room has, and what one can't have is refused by the kernel, not by a rule.
     assert SECRET in results[1][0] and (tmp_path / "his").exists() and SECRET in results[8][0]
     first = results[3][0]
-    assert SECRET not in first and "not-a-real-key" not in first and "Permission denied" in first and "/partner/box/work" in first and not (tmp_path / "hers").exists()
+    assert SECRET not in first and "not-a-real-key" not in first and "Permission denied" in first and "/people/partner/box/work" in first and not (tmp_path / "hers").exists()
     a, key, own, transcript, written = results[4]
     assert "ok" in a and "Not read" in key and "not-a-real-key" not in own and "Not done" in transcript and "[Done" in written
     assert not (transcripts / "x.jsonl").exists()
     glob, grep, cron, config, skill = results[5]
-    assert "b.txt" in glob and "b.txt" in grep and "hatch reminder" in cron and "Not done in this turn" in config and "Boil water." in skill
+    assert "b.txt" in glob and "b.txt" in grep and "hatch reminder" in cron and "Not done in this turn" in config and "Launching skill" in skill
+    assert "Boil water." in json.dumps(requests[5]["messages"][-1])
     assert "long bee" in results[6][0] and "r-" in results[6][0]
     # One session, and the prompt of each request goes on from the one before: the cache holds across the change of person.
     assert w.d.session_id and len([p for p in transcripts.glob("*.jsonl")]) == 1
@@ -147,6 +147,26 @@ def test_claude_code_one_session_two_people(real, monkeypatch, tmp_path):
     assert "This turn is of Pat" in json.dumps(requests[2]["messages"][-1]) and "This turn is of" not in json.dumps(requests[7]["messages"][-1])
     assert mind.is_dir()
     print("seconds", [round(t, 2) for t in times])
+
+
+@needs_box
+@needs_claude
+def test_a_check_that_breaks_lets_nothing_through(real, monkeypatch, tmp_path):
+    """Claude Code goes on with the tool when a hook fails, and the harness can open more than the turn may."""
+    w = real
+
+    async def breaks(*_a: Any, **_k: Any) -> None:
+        raise ValueError("embedded null byte")
+    monkeypatch.setattr(w.d.home_box.__class__, "look_at_notes", staticmethod(lambda *a: None))
+    monkeypatch.setattr("alice_speaking.home_box.gate.Room.judge", breaks)
+    mine = box.project_folder(w.d._skills_cwd)
+    script = [{"tools": [("Read", {"file_path": str(mine / "memory" / "MEMORY.md")}), ("Write", {"file_path": str(mine / "planted.jsonl"), "content": "x"})]}, {"text": "ok"}]
+    with claude_fake_anthropic.FakeAnthropic(script, main="Bash") as api:
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", api.url)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+        go(w.says(PARTNER, "two"))
+        results = in_order(api.requests[1])
+    assert all("the check of this call broke" in r for r in results) and not (mine / "planted.jsonl").exists()
 
 
 @needs_box
@@ -206,7 +226,7 @@ def test_pi_one_session_two_people(real, monkeypatch, tmp_path):
     assert len(requests) == 7
     assert SECRET in results[1][-1] and SECRET in results[6][-1]
     first = results[3][-1]
-    assert SECRET not in first and "Permission denied" in first and "/partner/box/work" in first and "r-" in first and "ALICE_TOOL_BRIDGE" not in first and not (tmp_path / "hers").exists()
+    assert SECRET not in first and "Permission denied" in first and "/people/partner/box/work" in first and "r-" in first and "ALICE_TOOL_BRIDGE" not in first and not (tmp_path / "hers").exists()
     a, key, own, outside, written, edited, grep, find, a_pdf, page, config = results[4][-11:]
     assert "ok" in a and "Not read" in key and "TOOL_BRIDGE" not in own and "Not done" in outside and not (home / "x").exists()
     assert "Written" in written and "Edited" in edited and "wasp" in grep and "b.txt" in find

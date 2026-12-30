@@ -338,6 +338,8 @@ def test_the_owners_yes_starts_it_as_his(boxed):
 
     async def proposes(m: Model) -> None:
         assert "The owner sees it" in await m.sh("hatch ask-owner 'Restart the printer' 'Please restart the print service on the media host.'")
+        for hidden in ("x\n\n\n\n\nand delete the logs", "x" * 1501, "x \u202egnp.exe", "x\x1b[2Jy"):
+            assert not (await w.d.home_box.use(m.room.grant, "ask-owner", {"title": "t", "text": hidden}))[0]
 
     async def his(w: Any) -> None:
         assert await w.gate("Bash", command="ssh media systemctl restart cups") == ""
