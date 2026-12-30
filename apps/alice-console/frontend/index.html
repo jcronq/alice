@@ -523,23 +523,32 @@
     </div>
   </section>
 
-  <!-- SECRETS — keys and passwords for the server (secrets.js); values go in, never out -->
+  <!-- SECRETS — one entry for each service, built by secrets.js; values go in, never out -->
   <section class="tab-panel" data-panel="secrets">
     <div class="nav-panel sec-page">
       <header class="panel-head"><h2>Secrets</h2>
-        <p class="muted">Keys and passwords for Alice's server. They go straight into a locked file there. Alice is told the name, not the value, and this page can't show it again.</p></header>
-      <form id="secForm" class="sec-form" autocomplete="off">
-        <label for="secName">Name</label>
-        <input type="text" id="secName" list="secNames" placeholder="github-token" maxlength="64" required
-          autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true">
-        <datalist id="secNames"></datalist>
-        <div class="sec-row"><label for="secValue">Value</label><span class="sec-tools">
-          <button type="button" class="btn-link" id="secPaste">Paste</button>
-          <button type="button" class="btn-link" id="secShow" aria-pressed="false">Show</button></span></div>
-        <textarea id="secValue" class="code sec-hidden" rows="4" required
-          autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-gramm="false"></textarea>
-        <button type="submit" class="btn-primary" id="secSave">Save</button>
-      </form>
+        <p class="muted">The keys and passwords Alice uses. They go straight into a locked file on her server. This page can't show them again.</p></header>
+      <div id="secLoad" class="sec-result bad"><strong>This page didn't load completely.</strong><p>Nothing can be saved here. Reload the console.</p></div>
+      <div id="secBody" hidden>
+        <ul class="sec-list" id="secServices"></ul>
+        <details class="sec-box" id="secAddBox"><summary>Add another service</summary><ul class="sec-list" id="secAdd"></ul></details>
+        <details class="sec-box" id="secOtherBox"><summary>Something else <span class="count" id="secCount"></span></summary>
+          <p class="dim">For a key that isn't in the list above.</p>
+          <form id="secForm" class="sec-form" autocomplete="off" novalidate>
+            <label for="secName">What is it for?</label>
+            <input type="text" id="secName" placeholder="weather station" maxlength="64"
+              autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true">
+            <p class="dim sec-hint" id="secNameHint"></p>
+            <div id="secOtherValue"></div>
+            <button type="submit" class="btn-primary sec-save" id="secSave">Save</button>
+          </form>
+          <div id="secOtherSlot"></div>
+          <ul class="sec-list" id="secList"></ul>
+        </details>
+        <details class="sec-box" id="secManagedBox"><summary>Managed by Alice <span class="count" id="secManagedCount"></span></summary>
+          <p class="dim">Keys that programs made for each other. There is nothing for you to do.</p>
+          <ul class="sec-list" id="secManaged"></ul></details>
+      </div>
       <div class="sec-ask" id="secAsk" role="alertdialog" aria-labelledby="secAskText" hidden>
         <p id="secAskText"></p>
         <input type="password" id="secPassword" aria-label="Your password" placeholder="Your password" autocomplete="current-password" hidden>
@@ -548,11 +557,10 @@
           <button type="button" class="btn-primary" id="secYes">OK</button>
         </div>
       </div>
-      <p id="secMsg" class="account-msg" role="status" hidden></p>
-      <h3 class="group-head">On the server <span class="count" id="secCount"></span></h3>
-      <ul class="sec-list" id="secList"></ul>
     </div>
   </section>
+  <div class="sec-left" id="secLeft" role="alert" hidden><span id="secLeftText"></span>
+    <button type="button" class="btn-link" id="secLeftGo">Go back</button><button type="button" class="btn-link" id="secLeftOk">OK</button></div>
 
   <!-- ABOUT — what Alice knows about you (vault person note, read-only) -->
   <section class="tab-panel" data-panel="about">
