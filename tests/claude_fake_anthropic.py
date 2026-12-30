@@ -22,7 +22,8 @@ def real_claude() -> Optional[str]:
 
 
 class FakeAnthropic:
-    def __init__(self, script: list[Any]) -> None:
+    def __init__(self, script: list[Any], *, main: str = "mcp__alice__send_message") -> None:
+        """``main``: the tool by which the main conversation is told from side requests."""
         self.script = list(script)
         self.requests: list[dict] = []
         # Those, and the ones of workers and other sessions without her tools.
@@ -55,7 +56,7 @@ class FakeAnthropic:
                 outer.all_requests.append(body["messages"])
                 names = {t.get("name") for t in body.get("tools") or []}
                 step: dict = {"text": "ok"}
-                if "mcp__alice__send_message" in names:
+                if main in names:
                     outer.requests.append(body)
                     step = outer.script.pop(0) if outer.script else {"text": "(script over)"}
                     if callable(step):

@@ -38,6 +38,7 @@ from . import (
     memory,
     messaging,
     search_notes,
+    subject_agents as subject_agents_tool,
     workers,
 )
 
@@ -138,6 +139,7 @@ def build(
     conversation_audio: Optional[conversation_audio_tool.Ask] = None,
     answer_in_chat: Optional[answer_in_chat_tool.Post] = None,
     refuses: Optional[Callable[[str, dict], str]] = None,
+    subject_agents: Optional[subject_agents_tool.Agents] = None,
 ) -> tuple[
     dict[str, McpSdkServerConfig],
     list[str],
@@ -208,6 +210,8 @@ def build(
         tool_list.extend(conversation_audio_tool.build(conversation_audio))
     if answer_in_chat is not None:
         tool_list.extend(answer_in_chat_tool.build(answer_in_chat))
+    if subject_agents is not None:
+        tool_list.extend(subject_agents_tool.build(subject_agents))
     if refuses is not None:
         # The daemon's gate has asked already. Not every harness has one.
         tool_list = [_asks_first(t, refuses) for t in tool_list]

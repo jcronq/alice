@@ -66,6 +66,7 @@ _HARMLESS = frozenset({
         "steer_worker", "list_workers", "answer_in_chat",
         "arm_state", "arm_goto", "arm_choreo", "arm_abort",
         "request_worker_reload", "request_cozylobe_reload",
+        "ask_subject_agent", "subject_agent_status", "read_subject_notes",
     )
 })
 _HER_FILE_TOOLS = frozenset({"mcp__alice__write_file", "mcp__alice__edit_file"})
