@@ -20,6 +20,7 @@ from core.people.record import PUBLIC as PUBLIC_RING
 from core.people.record import RINGS, outer
 
 from .. import note_owner, other_people, signal_group, soul
+from ..infra.signal_rpc import DEFAULT_ATTACHMENTS_DIR
 from ..outbound_privacy import OutboundRefused
 from ..pipeline.quiet_hours import is_quiet_hours
 from ..retrieval import cue_query
@@ -314,12 +315,14 @@ class Wall:
         given = given if isinstance(given, dict) else {}
         mind = os.path.realpath(self._d.cfg.mind_dir)
         if tool == "Bash":
-            return bool(re.search(rf"{re.escape(mind)}|alice-mind|\.alice-secrets|\.claude/", str(given.get("command") or "")))
+            return bool(re.search(rf"{re.escape(mind)}|alice-mind|\.alice-secrets|~/\.claude|{re.escape(str(pathlib.Path.home()))}/\.claude", str(given.get("command") or "")))
         raw = given.get("file_path") or given.get("path") or (cwd if tool in ("Grep", "Glob", "LS") else None)
         if tool not in ("Read", "Grep", "Glob", "LS") or not isinstance(raw, str):
             return False
         real = os.path.realpath(os.path.join(cwd or "/", os.path.expanduser(raw)))
         home = os.path.realpath(pathlib.Path.home())
+        if real.startswith(os.path.realpath(DEFAULT_ATTACHMENTS_DIR) + "/"):
+            return False                                      # what they have sent themselves
         return real == mind or real.startswith(mind + "/") or mind.startswith(real.rstrip("/") + "/") or real.startswith(home + "/.")
 
     def _compare_tool(self, d: Any, tool: str) -> None:
@@ -516,15 +519,21 @@ class Wall:
         before = (d._current_turn_kind, d._current_reply_channel, d._current_principal_display_name, d._current_group_acl, d._turn_group, d._react_target)
         d._current_turn_kind, d._current_reply_channel, d._current_principal_display_name = way, channel, event.sender_name
         d._current_group_acl, d._current_turn_replied, d._turn_inbound = None, False, [r.text]
-        d._turn_group, d._react_target, d._turn_unanswered_ask = self._group(r), None, False
+        d._turn_group, d._react_target, d._turn_unanswered_ask = self._group(r), None, True
         _dispatch._touch_inbound(ctx, way, address)
         _dispatch._about(ctx, turn_id, r.id, speaking_to=(way, address))
         note_owner.expect(ctx, turn_id, note_owner.of_message, way, address, channel=(way, address))
+        jobs, ask = set(d._subagent_meta), cue_query.for_message(ctx, transport=way, native_id=address, text=r.text)
+        if ask is not None and r.kind == "work":
+            # She can search, but nothing is put before her: else each answer for the group would wait for a yes.
+            ask = cue_query.CueQuery("")
         try:
             await ctx._run_turn(
                 f"[{event.sender_name}]\n{self.request_text(r)}", turn_id=turn_id, outbound_recipient=address,
-                **_dispatch._cue_kw(cue_query.for_message(ctx, transport=way, native_id=address, text=r.text)),
+                **_dispatch._cue_kw(ask),
                 **soul.kwargs(ctx, soul.for_message, ctx, transport=way, native_id=address))
+            if not d._turn_did_send and not set(d._subagent_meta) - jobs and not getattr(d.turn_runner, "last_silence_deliberate", False):
+                await d._send_message("__SELF__", f"What you asked for in “{r.label}” ended without an answer. Say it again, please.")
         except Exception as exc:  # noqa: BLE001
             log.exception("a request from a group broke off")
             error = type(exc).__name__
@@ -569,7 +578,9 @@ class Wall:
         group = daemon._turn_group
         private = group is not None and group[3] == "private"
         if ask_first or why or private or daemon._turn_looked or daemon.turn_runner.last_vault_context:
-            return await self._show(over, label)
+            said = await self._show(over, label)
+            daemon._turn_did_send = daemon._turn_did_send or said.startswith("They see")
+            return said
         if is_quiet_hours(daemon.cfg.speaking) and daemon._current_turn_kind not in ("signal", "discord", "gmail"):
             self.drafts.add(Waiting(over, label, "night"))
             return f"It is night. It goes to {label} in the morning."

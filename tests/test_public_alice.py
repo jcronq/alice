@@ -24,6 +24,7 @@ from alice_speaking.infra.signal_rpc import Attachment, InboundReaction, SignalE
 from alice_speaking.internal.background_task import BackgroundTaskCompleteEvent, job_from_json, job_to_json
 from alice_speaking.internal.surfaces import SurfaceEvent
 from alice_speaking.retrieval import CueContext
+from alice_speaking.tools import messaging
 from alice_speaking.transports.base import ChannelRef, InboundMessage, Principal
 from alice_speaking.wall import harness, public
 from alice_speaking.wall.gate import HomeRequestEvent
@@ -207,6 +208,7 @@ def world(cfg, tmp_path, monkeypatch):
             return CueContext(text="", candidates=[])
 
         monkeypatch.setattr(tr_mod, "build_cue_context", lookup)
+        monkeypatch.setattr(messaging, "_recent_sends", {})
         cfg.speaking["public_alice"] = mode
         cfg.speaking["privacy_check"] = {"groups": "off"}
         cfg.speaking["quiet_hours"] = {"enabled": False}
@@ -1087,3 +1089,36 @@ def test_the_switch():
     with speaking_as(CODE):
         assert SPEAKER.get() == CODE
     assert SPEAKER.get() == ADMIN and HomeRequestEvent
+
+
+def test_the_usual_answer_in_the_group_needs_no_yes_and_the_group_is_forgotten_afterwards(world):
+    """An order for the group: nothing is put before her that would make each answer wait. What she looks up herself does."""
+    w = world(changes={"owner": {"roles": []}})
+    w.d.cfg.speaking["cue_runner"] = {"enabled": True, "private_principals": ["owner"]}
+    seen: list[Any] = []
+
+    async def asks(m: Model) -> str:
+        await m.use("ask_home", **{"say": "On it.", "for": "work"})
+        return ""
+
+    async def works(w: World) -> None:
+        seen.append((w.d._turn_may_search, w.d.turn_runner.last_vault_context, w.d._may_see_notes()))
+        assert "Said to" in await w.use("hand_over", to="group", text="Half of it is done.")
+        assert await w.gate("mcp__alice__search_notes", query="boats") == ""
+        assert "They see it now" in await w.use("hand_over", to="group", text="And the rest.")
+
+    async def nothing(w: World) -> None:
+        return None
+
+    async def later(w: World) -> None:
+        assert w.d._turn_group is None and "Not sent" in await w.use("hand_over", to="group", text="x")
+
+    async def day() -> None:
+        w.public, w.home = [asks, asks], [works, nothing, later]
+        await w.says(OWNER, "Alice, finish the boats", GROUP)
+        await w.says(OWNER, "Alice, and the oars", GROUP)
+        await w.says(OWNER, "good night")
+    go(day())
+    assert seen == [(True, None, True)]
+    assert w.line.to(GROUP) == ["On it.", "Half of it is done.", "On it."]
+    assert "ended without an answer" in w.line.to(OWNER)[1]
