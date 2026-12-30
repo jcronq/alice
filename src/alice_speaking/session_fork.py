@@ -47,15 +47,15 @@ from claude_agent_sdk import HookMatcher
 
 from core import send_log
 from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent
-from core.note_fields import NOBODY_KNOWS, NoteFields
-from core.note_fields import read as read_note_fields
+from core.note_fields import NoteFields
 from prompts import load as load_prompt
 
 from . import context_rewind, note_owner, other_people, soul, text_talk
 from .call_answer import SAID
 from .call_private import JOB
 from .internal import activity as activity_module
-from .internal.background_task import BackgroundTaskCompleteEvent
+from .internal.background_task import BackgroundTaskCompleteEvent, job_from_json, job_to_json
+from .internal.open_jobs import CUT_OFF
 from .internal.surfaces import SurfaceEvent
 from .one_at_a_time import MAIN, Lock
 from .pipeline.compaction import CompactionTrigger
@@ -183,9 +183,7 @@ class Fork:
         doc = {f.name: getattr(self, f.name) for f in dataclasses.fields(self) if f.name != "event"}
         if isinstance(self.event, SurfaceEvent):
             return doc | {"surface": str(self.event.path)}
-        job = dataclasses.asdict(self.event)
-        if self.event.other is not None:
-            job["other"]["files"] = sorted(self.event.other.files)
+        job = job_to_json(self.event)
         if self.event.description in PRIVATE_JOBS:
             # Begun in a private conversation: nothing of it stands on the disk. After a restart its
             # own session still has it; if it had none yet, she knows that there was something.
@@ -199,18 +197,7 @@ class Fork:
         if "surface" in doc:
             event = SurfaceEvent(path=pathlib.Path(doc.pop("surface")))
         else:
-            job = doc.pop("job")
-            channel, audience, other = job.pop("channel"), job.pop("audience"), job.pop("other", None)
-            noted = read_note_fields(job.pop("noted", {}))
-            readers = job.pop("readers", None)
-            event = BackgroundTaskCompleteEvent(
-                **job,
-                channel=ChannelRef(**channel) if channel else None,
-                audience=soul.Audience(**audience) if audience else None,
-                other=other_people.OtherPerson(**{**other, "files": frozenset(other["files"])}) if other else None,
-                noted=noted or NOBODY_KNOWS,
-                readers=None if readers is None else tuple(readers),
-            )
+            event = job_from_json(doc.pop("job"))
         doc["sent"] = [tuple(x) for x in doc.get("sent", ())]
         return cls(event=event, **doc)
 
@@ -737,7 +724,7 @@ def is_unnoted(fork: Fork) -> bool:
 
 def _may_fork(event: Any) -> bool:
     if isinstance(event, BackgroundTaskCompleteEvent):
-        return True
+        return event.kind != CUT_OFF        # what a restart cut off she has to know herself
     if not isinstance(event, SurfaceEvent):
         return False
     try:

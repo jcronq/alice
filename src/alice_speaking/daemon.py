@@ -141,6 +141,7 @@ from .internal import bg_inbox as bg_inbox_module
 from .internal import bg_command as bg_command_module
 from alice_forge import job_tasks as job_tasks_module
 from .internal import job_journal as job_journal_module
+from .internal import open_jobs as open_jobs_module
 from .internal import worker_state as worker_state_module
 from .internal import chat_inject as chat_inject_module
 from .internal import steerable_dispatch as dispatch_row_module
@@ -570,7 +571,8 @@ class SpeakingDaemon:
         self._worker_state = worker_state_module.WorkerStateFile(
             cfg.mind_dir / "inner" / "state" / "workers.json"
         )
-        self._worker_state.mark_running_cancelled()
+        self._worker_state.mark_running_cut_off()
+        self._open_jobs = open_jobs_module.OpenJobs(cfg.state_dir / "open-jobs")
         self._close_job_tasks()
         # ``inner/state/activity.json``: the "what is Alice doing" line.
         # ``_activity_origin`` is set by handlers that know more about a
@@ -1575,6 +1577,7 @@ class SpeakingDaemon:
             # Work a fork was at when the previous process ended, and records.
             self.forks.recover()
             self.talks.look()
+            self._recover_cut_off_jobs()
 
             ctx = _dispatch_module.DaemonContext(self)
             self._calls.listen()
@@ -2855,10 +2858,33 @@ class SpeakingDaemon:
                 timeout_s=running.timeout,
             )
 
+            ended = BackgroundTaskCompleteEvent(
+                handle=handle,
+                description=description,
+                result_text="",
+                is_error=True,
+                channel=channel,
+                principal_name=principal,
+                kind="command",
+                may_look_up=may_look_up,
+                may_search=may_search,
+                asked_by=asked_by,
+                audience=audience,
+                other=other,
+                noted=noted,
+                unnoted=unnoted,
+                readers=readers,
+            )
+            self._open_jobs.began(ended, None if private else tool_input["command"],
+                                  output="" if private else str(running.log_path))
+
             async def _wait() -> None:
-                is_error, summary = True, "Stopped because the daemon shut down."
+                is_error, summary, cut_off = True, "Stopped because the daemon shut down.", False
                 try:
                     is_error, summary = await running.wait()
+                except asyncio.CancelledError:
+                    cut_off = True
+                    raise
                 finally:
                     self._subagent_tasks.pop(handle, None)
                     self._subagent_meta.pop(handle, None)
@@ -2868,30 +2894,21 @@ class SpeakingDaemon:
                         "background_command_complete",
                         handle=handle,
                         is_error=is_error,
+                        cut_off=cut_off,
                         duration_ms=int((time.monotonic() - started) * 1000),
                     )
-                    self._queue.put_nowait(
-                        BackgroundTaskCompleteEvent(
-                            handle=handle,
-                            description=description,
-                            result_text=(
-                                f"{summary} Full output: {running.log_path}\n\n"
-                                f"{running.output_tail()}"
-                            ),
-                            is_error=is_error,
-                            channel=channel,
-                            principal_name=principal,
-                            kind="command",
-                            may_look_up=may_look_up,
-                            may_search=may_search,
-                            asked_by=asked_by,
-                            audience=audience,
-                            other=other,
-                            noted=noted,
-                            unnoted=unnoted,
-                            readers=readers,
+                    if not cut_off:               # else she hears of it after the restart
+                        self._queue.put_nowait(
+                            dataclasses.replace(
+                                ended,
+                                result_text=(
+                                    f"{summary} Full output: {running.log_path}\n\n"
+                                    f"{running.output_tail()}"
+                                ),
+                                is_error=is_error,
+                            )
                         )
-                    )
+                        self._open_jobs.over([handle])
 
             self._subagent_tasks[handle] = asyncio.create_task(
                 _wait(), name=f"bg-command-{handle}"
@@ -3267,6 +3284,29 @@ class SpeakingDaemon:
                 )
             )
 
+        ended = BackgroundTaskCompleteEvent(
+            handle=handle,
+            description=description,
+            result_text="",
+            is_error=True,
+            channel=channel,
+            principal_name=principal,
+            item_slug=item_slug,
+            stage=stage,
+            started_at=started_at_iso,
+            may_look_up=may_look_up,
+            may_search=may_search,
+            asked_by=asked_by,
+            audience=audience,
+            other=other,
+            noted=noted,
+            unnoted=unnoted,
+            readers=readers,
+        )
+        open_jobs = getattr(self, "_open_jobs", None)
+        if open_jobs is not None:
+            open_jobs.began(ended, None if private else instructions)
+
         async def _run_subagent() -> None:
             result_text = ""
             is_error = False
@@ -3368,7 +3408,7 @@ class SpeakingDaemon:
                     worker_state.finish(
                         handle,
                         outcome=(
-                            worker_state_module.OUTCOME_CANCELLED if cancelled
+                            worker_state_module.OUTCOME_CUT_OFF if cancelled
                             else worker_state_module.OUTCOME_FAILED if is_error
                             else worker_state_module.OUTCOME_DONE
                         ),
@@ -3420,7 +3460,7 @@ class SpeakingDaemon:
                                             (time.monotonic() - started) * 1000
                                         ),
                                         "exit_status": (
-                                            "error" if is_error else "ok"
+                                            "cut_off" if cancelled else "error" if is_error else "ok"
                                         ),
                                         "reaped_reason": None,
                                         "handle": handle,
@@ -3437,31 +3477,16 @@ class SpeakingDaemon:
 
                 self._close_job_tasks()
 
-                # Push completion event onto the dispatcher queue —
-                # even on cancel, so a drained subagent still surfaces
-                # back as "didn't finish" rather than vanishing.
+                # Push completion event onto the dispatcher queue. Only the
+                # end of the daemon cancels a worker: then its file stays,
+                # and she hears of it after the restart (``_open_jobs``).
                 try:
-                    self._queue.put_nowait(
-                        BackgroundTaskCompleteEvent(
-                            handle=handle,
-                            description=description,
-                            result_text=result_text,
-                            is_error=is_error,
-                            channel=channel,
-                            principal_name=principal,
-                            item_slug=item_slug,
-                            stage=stage,
-                            started_at=started_at_iso,
-                            may_look_up=may_look_up,
-                            may_search=may_search,
-                            asked_by=asked_by,
-                            audience=audience,
-                            other=other,
-                            noted=noted,
-                            unnoted=unnoted,
-                            readers=readers,
+                    if not cancelled:
+                        self._queue.put_nowait(
+                            dataclasses.replace(ended, result_text=result_text, is_error=is_error)
                         )
-                    )
+                        if open_jobs is not None:
+                            open_jobs.over([handle])
                 except asyncio.QueueFull:
                     log.warning(
                         "queue full pushing completion for %s; "
@@ -3474,6 +3499,7 @@ class SpeakingDaemon:
                     description=description,
                     duration_ms=int((time.monotonic() - started) * 1000),
                     is_error=is_error,
+                    cut_off=cancelled,
                     result_chars=len(result_text or ""),
                 )
 
@@ -3671,6 +3697,8 @@ class SpeakingDaemon:
         worker_state = getattr(self, "_worker_state", None)
         if worker_state is not None:
             worker_state.steer(handle)
+        if (open_jobs := getattr(self, "_open_jobs", None)) is not None:
+            open_jobs.told(handle, message)
         self.events.emit(
             "bg_steer_posted",
             handle=handle,
@@ -3683,6 +3711,40 @@ class SpeakingDaemon:
             "message_id": res.get("id"),
             "note": "queued; the worker sees it after its next tool call",
         }
+
+    def _recover_cut_off_jobs(self) -> None:
+        """Startup: jobs that ended with the last daemon. Their books are closed, and she is told."""
+        try:
+            jobs = self._open_jobs.left()
+            for job in jobs:
+                self._close_books_of(job)
+            said = {str(w["handle"]): str((w.get("progress") or [{}])[-1].get("text") or "")
+                    for w in self._worker_state.read()["workers"]}
+            for event in self._open_jobs.news(jobs, said):
+                self._queue.put_nowait(event)
+            if jobs:
+                self.events.emit("background_jobs_cut_off", handles=[j.event.handle for j in jobs])
+        except Exception:  # noqa: BLE001 — never keeps her from starting
+            log.exception("jobs that the restart cut off can't be told")
+
+    def _close_books_of(self, job: open_jobs_module.Job) -> None:
+        """What the turn with a result does for a job that has one."""
+        event, why = job.event, "a restart cut it off"
+        if event.kind == "command":
+            return
+        try:
+            auto_fix_module.record_auto_fix_task_complete(event.handle, why, is_error=True)
+            worker_markers_module.write_done_marker(
+                self.cfg.mind_dir, bg_id=event.handle, outcome="cut_off", error=why,
+                noted=NoteFields() if job.brief is None else event.noted,
+            )
+            if event.item_slug and event.stage:
+                stage_run_client_module.post_stage_run(
+                    item_slug=event.item_slug, stage=event.stage, status="failed", task_id=event.handle,
+                    started_at=event.started_at, ended_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), summary=why,
+                )
+        except Exception:  # noqa: BLE001
+            log.exception("closing the books of %s failed", event.handle)
 
     def _list_workers(self) -> list[dict[str, Any]]:
         """Backing for ``mcp__alice__list_workers``: running bg workers."""

@@ -14,6 +14,7 @@ class scope changed.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import datetime
 import logging
@@ -44,6 +45,7 @@ from .call_private import SAID, real_words
 from .calls import spoken_name
 from .domain.turn_log import new_turn
 from .internal import activity as activity_module
+from .internal import open_jobs
 from .pipeline.quiet_hours import is_quiet_hours
 from . import other_people
 from . import soul
@@ -2207,7 +2209,10 @@ async def handle_background_task_complete(
     # imports from alice_forge which imports back here in tests.
     from . import auto_fix as _auto_fix
 
-    is_command = getattr(event, "kind", "agent") == "command"
+    kind = getattr(event, "kind", "agent")
+    cut_off = kind == open_jobs.CUT_OFF
+    # Neither owes a report, and the books of what was cut off are closed already.
+    is_command = kind == "command" or cut_off
     if not is_command:
         _auto_fix.record_auto_fix_task_complete(
             event.handle, event.result_text or "", is_error=event.is_error
@@ -2355,6 +2360,8 @@ async def handle_background_task_complete(
         f"this turn."
         f"{report_section}"
     )
+    if cut_off:
+        prompt = open_jobs.prompt(event)
 
     group_id = (
         signal_group.parse_group_address(event.channel.address)
@@ -2420,6 +2427,10 @@ async def handle_background_task_complete(
         )
         error = f"{type(exc).__name__}: {exc}"
     finally:
+        if cut_off and error is None and getattr(ctx.turn_runner, "clean_end", True) is not False:
+            ctx._open_jobs.over(event.handle.split(", "))
+        elif cut_off:
+            asyncio.get_running_loop().call_later(open_jobs.AGAIN_S, ctx._queue.put_nowait, event)
         ctx._activity_origin = prev_origin
         ctx._current_turn_kind = prev_kind
         if group_id is not None:
