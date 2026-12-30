@@ -37,6 +37,11 @@ out.echoPlaying = run([[-70, 40], [-50, 30]], {playing: true});       // quiet e
 out.echoIdle = run([[-70, 40], [-50, 30]]);
 out.bargeIn = run([[-70, 40], [-22, 30]], {playing: true});
 out.bargeBlip = run([[-70, 40], [-22, 6], [-70, 30]], {playing: true});   // 256 ms over TTS: not sustained
+// How a voice comes: syllables of 170 ms, one or two frames under the bar between them.
+const syllables = (db, n) => Array.from({length: n}, () => [[db, 4], [-60, 1], [db, 3], [-60, 2]]).flat();
+out.bargeSyllables = run([[-70, 40], ...syllables(-32, 4)], {playing: true});
+out.echoSyllables = run([[-70, 40], ...syllables(-44, 12)], {playing: true});
+out.taps = run([[-70, 40], ...Array.from({length: 12}, () => [[-22, 2], [-70, 5]]).flat()], {playing: true});
 out.echoLoud = run([[-70, 40], [-45, 60]], {playing: true});             // her own voice leaking at -45 dBFS
 out.maxLen = run([[-70, 10], [-25, 400]], {maxMs: 5000}).map(e => e[0]);
 out.db = [Math.round(ux.frameDb(new Float32Array(100).fill(0.1))), ux.frameDb(new Float32Array(10)) < -150];
@@ -259,6 +264,13 @@ def test_barge_in_needs_sustained_speech_and_is_fast(o):
     start = o["bargeIn"][0]
     assert start[0] == "start" and 300 <= (start[1] - 40 + 1) * 42.7 <= 500
     assert o["bargeBlip"] == [] and o["echoLoud"] == [] and o["echoPlaying"] == []
+
+
+def test_a_voice_with_its_gaps_is_heard_over_hers(o):
+    """Live 2026-12-30: he couldn't interrupt her. 300 ms without a single quiet frame is more than speech has."""
+    (kind, frame, speech_ms), *_ = o["bargeSyllables"]
+    assert kind == "start" and (frame - 40) * 42.7 <= 480 and speech_ms <= 500     # less than the pre-roll
+    assert o["echoSyllables"] == [] and o["taps"] == []
 
 
 def test_ios_detection_and_labels(o):

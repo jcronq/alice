@@ -2,7 +2,9 @@
 
 In the console's conversation mode the browser sends ``cut`` as soon as it hears him
 speak again, and what he says then goes out with the words that are still unanswered
-in it. So the first message needs no answer of its own. But that later message may
+in it. So the first message needs no answer of its own. If nothing came of it (a cough, an
+"okay"), her turn has been ended all the same, and it sends the same words once more as a new
+message: that one is answered, and the first needs nothing either. But that later message may
 never come: he ends the conversation, the page closes, it was the baby. Then the
 first one is still waiting for an answer, and nobody else will give it.
 """
@@ -16,8 +18,10 @@ from typing import Optional
 
 log = logging.getLogger(__name__)
 
-#: So long after he was heard again the next message may still be on its way.
-STILL_TALKING_S = 15.0
+#: So long after he was heard again the next message may still be on its way: it comes when he has finished,
+#: and the browser lets one sentence run for 30 s (``CONV_MAX_UTTER_MS``). With 15 s, whoever talked longer
+#: got an answer to the first half while still talking, and a second one after that (2026-12-30, three times).
+STILL_TALKING_S = 45.0
 #: How ``status_site.server.spoken_over_note`` begins what was said before.
 _BEFORE = "you haven't answered it yet"
 _AFTER = "\n\nAttachments"
@@ -45,9 +49,13 @@ def is_carried(surface: pathlib.Path, handled_dir: pathlib.Path, chat_log: Optio
     rows = _rows(chat_log)
     if any(r.get("from") == "alice" and r.get("in_reply_to") == at for r in rows):
         return True
-    said = {str(r.get("text") or "").strip() for r in rows if r.get("from") != "alice" and r.get("at") == at} - {""}
+    his = [(r.get("at"), str(r.get("text") or "").strip(), r.get("input")) for r in rows if r.get("from") != "alice"]
+    said = {text for when, text, _ in his if when == at} - {""}
     if not said:
         return False
+    after = max(i for i, (when, _, _) in enumerate(his) if when == at) + 1
+    if any(text in said and how == "voice" for _, text, how in his[after:]):
+        return True                        # the same words again
     days = sorted((d for d in handled_dir.glob("*") if d.is_dir()), reverse=True)[:2]
     for folder in (surface.parent, *days):
         for later in folder.glob("*status-chat*.md"):

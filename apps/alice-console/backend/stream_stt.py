@@ -370,6 +370,8 @@ async def voice_stream(ws: WebSocket) -> None:
             elif kind in ("final", "cancel") and cur is not None and cur.id == sid:
                 s, cur = cur, None
                 s.closed = True
+                if s.eager:            # so that "I couldn't interrupt you" can be looked up; no words
+                    log.info("stream: a sound over her voice, %s after %.1f s, %d words", kind, s.n / RATE, len(s.words))
                 if kind == "final":
                     spawn(run_final(s, d.get("meta")))
     except WebSocketDisconnect:
