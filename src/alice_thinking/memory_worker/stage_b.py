@@ -732,6 +732,7 @@ def _write_event(
     }
     if len(whose.of) > 1:
         record["of"] = list(whose.of)     # one of them; the note doesn't say which
+    record.update({k: v for k, v in whose.as_dict().items() if k in ("ring", "between_us", "confidential")})
     path = _events_jsonl_path(vault)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
@@ -928,6 +929,8 @@ def _write_concept(
     if kind == "same_folder_collision":
         assert existing_path is not None  # mypy / readability
         rename_slug = _pick_collision_rename_slug(target_dir, slug)
+        if rename_slug is None and not _may_join(existing_path, fm):
+            rename_slug = _free_slug(target_dir, slug)
         if rename_slug is None:
             # v2..v9 all taken — implausible. Fall back to the legacy
             # merge to avoid losing data, but warn loudly.
@@ -991,9 +994,14 @@ def _write_concept(
     # Fresh note — full template. Reached for kind == "none",
     # "same_folder_collision" (after rename), and
     # "cross_folder_collision" (after rename).
+    target.write_text(_new_note(fm, slug, folder, body), encoding="utf-8")
+
+
+def _new_note(fm: dict[str, Any], slug: str, folder: str, body: str) -> str:
+    today = _today().isoformat()
     title = str(fm.get("title") or slug)
     fm_tag = _frontmatter_tag(fm) or folder
-    header = (
+    return (
         "---\n"
         f"title: {title}\n"
         f"tags: [{fm_tag}]\n"
@@ -1008,7 +1016,29 @@ def _write_concept(
         "\n"
         f"{body.strip()}\n"
     )
-    target.write_text(header, encoding="utf-8")
+
+
+def _may_join(page: pathlib.Path, fm: dict[str, Any]) -> bool:
+    """Whether the note may become part of ``page``: nothing personal with somebody else's."""
+    there = note_fields.read(split_frontmatter(page.read_text(encoding="utf-8"))[0])
+    return there.may_join(note_fields.read(fm))
+
+
+def _free_slug(folder: pathlib.Path, slug: str) -> str:
+    n = 2
+    while (folder / f"{slug}-v{n}.md").exists():
+        n += 1
+    return f"{slug}-v{n}"
+
+
+def _write_beside(vault: pathlib.Path, fm: dict[str, Any], body: str, filename: str, page: pathlib.Path) -> str:
+    """The note was meant for ``page`` and may not go on it: a note of its own that names the page.
+    Returns its slug."""
+    slug = f"{page.stem}-{_slug_from_filename(filename)}"
+    if (page.parent / f"{slug}.md").exists():
+        slug = _free_slug(page.parent, slug)
+    _atomic_write_text(page.parent / f"{slug}.md", _new_note(fm, slug, page.parent.name, f"{body.strip()}\n\nAbout [[{page.stem}]]."))
+    return slug
 
 
 def _also_of(existing: str, fm: dict[str, Any]) -> str:
@@ -1090,8 +1120,10 @@ def _write_target(
     4. Atomic write via tmp+replace.
 
     The append is intentional — the memory worker is mechanical, not
-    semantic. Consolidation is thinking's job downstream. Returns the
-    target slug so the caller can write a ``became:`` trailer on the
+    semantic. Consolidation is thinking's job downstream. What is
+    personal doesn't go on a page that isn't of the same people: it
+    becomes a note beside it (:func:`_write_beside`). Returns the
+    target slug, or that note's, so the caller can write a ``became:`` trailer on the
     consumed inbox note.
     """
     target_slug = target_path.stem
@@ -1103,6 +1135,8 @@ def _write_target(
             raise RuntimeError(
                 f"stage_b _write_target: failed to read target {target_path}: {exc}"
             ) from exc
+        if not _may_join(target_path, fm):
+            return _write_beside(vault, fm, body, filename, target_path)
         bumped = _bump_updated_field(_also_of(raw, fm), today)
         if bumped and not bumped.endswith("\n"):
             bumped += "\n"
@@ -1114,7 +1148,7 @@ def _write_target(
     return target_slug
 
 
-def _append_became_trailer(note: pathlib.Path, target_slug: str) -> None:
+def _append_became_trailer(note: pathlib.Path, target_slug: str, how: str = "update appended") -> None:
     """Append a ``became:`` trailer to ``note`` in place.
 
     Mirrors thinking's consume convention: a trailing YAML-like block
@@ -1125,7 +1159,7 @@ def _append_became_trailer(note: pathlib.Path, target_slug: str) -> None:
     trailer = (
         f"\n---\n"
         f"processed_at: {_now_iso_tz()}\n"
-        f"became: [[{target_slug}]] (update appended)\n"
+        f"became: [[{target_slug}]] ({how})\n"
         f"route: memory-worker stage_b target\n"
     )
     try:
@@ -1427,7 +1461,8 @@ def _process_one(
     # tick and double-append.
     if target_slug_for_trailer is not None:
         try:
-            _append_became_trailer(note, target_slug_for_trailer)
+            on_page = target_slug_for_trailer == route.payload["target_path"].stem
+            _append_became_trailer(note, target_slug_for_trailer, "update appended" if on_page else "beside the page")
         except (OSError, RuntimeError) as exc:
             logger.warning(
                 "memory-worker stage_b: became-trailer append failed for %s: %s "

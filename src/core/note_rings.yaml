@@ -1,0 +1,30 @@
+# How far out a note may go, innermost ring first. Somebody in a ring may later see the notes of that
+# ring and of every ring further out. The order here is the only place it stands: a ring can be put in
+# anywhere without touching code. Notes hold the name, so don't rename one that is in use.
+#
+# The first ring is for whoever told it, alone. A note without a ring, or with one that isn't here,
+# belongs there.
+rings:
+  - name: personal
+    who: only the person who told it
+    examples: ["Pat is worried about a lump and hasn't told anybody", "Sam is thinking of quitting"]
+  - name: parents
+    who: "the two who run the house: money, plans, worries, presents"
+    examples: ["the roof will cost 9,000, and we pay it in two parts", "Robin gets a bicycle for the birthday"]
+  - name: home
+    who: "everybody who lives there, children too: meals, schedules, how things in the house work"
+    examples: ["pancakes on Sunday at nine", "the dryer only starts when the door is pushed hard"]
+  - name: family
+    who: relatives who live elsewhere
+    examples: ["we come to Grandma's on the 24th", "Robin has lost the first tooth"]
+  - name: friends
+    who: friends of the house
+    examples: ["the barbecue is moved to Saturday", "Sam is looking for a fourth player"]
+  - name: contributors
+    who: "people who work on Alice: how she is built"
+    examples: ["the memory worker drains the inbox every half hour", "the voice model was swapped for a smaller one"]
+  - name: public
+    who: anybody
+    examples: ["the game's web address", "the garden concert starts at six and is free"]
+# For what nobody told: ``of: system`` or ``unknown``, without a ring of its own.
+nobody_told: parents

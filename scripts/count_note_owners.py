@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""How many notes say whose they are (``of``) and where they were heard (``heard``).
+"""How many notes say whose they are (``of``), where they were heard (``heard``) and how far out
+they may go (``ring``).
 
 Reads only, and prints numbers: no names, no titles, no text.
 
@@ -63,6 +64,8 @@ def count(mind: pathlib.Path) -> dict[str, dict[str, int]]:
                 continue
             n[kind(f.of)] += 1
             n.update(f"heard {h}" for h in f.heard)
+            if f.ring:
+                n[f"ring {f.ring}"] += 1
         out[place] = dict(n)
     out["events"] = events(mind / "memory" / "events.jsonl")
     return out
@@ -97,7 +100,7 @@ def main() -> int:
         return 0
     for place, n in found.items():
         without = n.get("without", 0)
-        have = sum(v for k, v in n.items() if k not in ("without", "unreadable") and not k.startswith("heard "))
+        have = sum(v for k, v in n.items() if k not in ("without", "unreadable") and not k.startswith(("heard ", "ring ")))
         more = ", ".join(f"{v} {k}" for k, v in sorted(n.items()) if k != "without")
         print(f"{place}: {have} with, {without} without" + (f"  ({more})" if more else ""))
     return 0

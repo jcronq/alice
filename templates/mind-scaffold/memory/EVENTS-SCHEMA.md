@@ -24,6 +24,7 @@ Append-only structured event stream. One JSON object per line.
   the owner by default. `user` in older events is the owner.
 - `of` — only when the note was from several people: all of them. `subject` is
   then `unknown`.
+- `ring`, `between_us`, `confidential` — how far out it may go, as in the note.
 - `data` — type-specific object. Schema per type below.
 - `source` — where the event came from. Free-form; common values:
   `manual`, `signal-msg`, `apple_health`, `google_calendar`.

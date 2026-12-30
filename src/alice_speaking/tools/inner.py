@@ -16,7 +16,7 @@ from typing import Any, Callable, Optional
 from claude_agent_sdk import SdkMcpTool, tool
 
 from core.config.personae import Personae, placeholder as placeholder_personae
-from core.note_fields import NOBODY_KNOWS, NoteFields
+from core.note_fields import NOBODY_KNOWS, NoteFields, explained, rings
 
 from ..infra.config import Config
 
@@ -105,9 +105,26 @@ def build(
         description=(
             "Drop a fleeting note into inner/notes/ for thinking to consume on "
             "her next wake. For observations, questions, or things worth "
-            "remembering that don't yet belong in permanent memory."
+            "remembering that don't yet belong in permanent memory.\n\n"
+            "`ring`: how far out the note may go, from the inside:\n"
+            f"{explained()}\n"
+            "Somebody in a ring may later see the notes of it and of every ring further out. In doubt, "
+            f"take the inner one. Without a ring it is {rings()[0].name}, and it can't be moved out later "
+            "except by whoever told it. What belongs in different rings goes into different notes. "
+            "Something for a page of the vault (`Target:`) needs a ring too: what is "
+            f"{rings()[0].name} isn't put on a page others told, but beside it. "
+            "`between_us`: true if they said it is between you two, or meant that."
         ),
-        input_schema={"content": str, "tag": str},
+        input_schema={
+            "type": "object",
+            "properties": {
+                "content": {"type": "string"},
+                "tag": {"type": "string"},
+                "ring": {"type": "string", "enum": [r.name for r in rings()]},
+                "between_us": {"type": "boolean"},
+            },
+            "required": ["content", "tag"],
+        },
     )
     async def append_note(args: dict) -> dict:
         content = args.get("content", "")
@@ -129,7 +146,7 @@ def build(
         if principal:
             # JSON string == valid double-quoted YAML scalar.
             header += f"principal: {json.dumps(principal, ensure_ascii=False)}\n"
-        header += note_fields().lines()
+        header += note_fields().told(args.get("ring"), args.get("between_us")).lines()
         header += "note_type: fleeting\n"
         header += "---\n"
         path.write_text(header + "\n" + content.rstrip() + "\n")

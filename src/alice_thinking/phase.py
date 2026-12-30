@@ -964,9 +964,10 @@ class PromptFragmentLoader:
     def load_prelude(self) -> str:
         from importlib import resources
 
-        return (resources.files(self.PACKAGE) / "prelude.md").read_text(
-            encoding="utf-8"
-        )
+        from core.note_fields import explained
+
+        text = (resources.files(self.PACKAGE) / "prelude.md").read_text(encoding="utf-8")
+        return text.replace("{NOTE_RINGS}", explained())
 
     def load_phase(self, phase: Phase) -> str:
         from importlib import resources

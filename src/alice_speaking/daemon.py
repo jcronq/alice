@@ -2446,6 +2446,10 @@ class SpeakingDaemon:
         refusal = soul_module.refuse_edit(
             self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
         )
+        if not refusal:
+            refusal = note_owner_module.refuse_widening(
+                self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
+            )
         if not refusal and _private_call(self):
             refusal = self._calls.private.refuse(tool_name, input_data.get("tool_input"))
         if not refusal and getattr(self, "_text_talks", None) is not None:
@@ -3018,6 +3022,7 @@ class SpeakingDaemon:
                         sub_kernel.attach_steer(self._open_bg_pi_steer(handle))
                     else:
                         sub_hooks = {
+                            "PreToolUse": [HookMatcher(matcher=None, hooks=[self._job_pretooluse_hook])],
                             "PostToolUse": [
                                 HookMatcher(
                                     matcher=None,
@@ -3190,6 +3195,17 @@ class SpeakingDaemon:
 
     # ------------------------------------------------------------------
     # Background-worker steering (mcp__alice__steer_worker / list_workers)
+
+    async def _job_pretooluse_hook(self, input_data: dict[str, Any], _tool_use_id: Optional[str], _context: Any) -> dict[str, Any]:
+        """A job may not move a note further out either."""
+        why = note_owner_module.refuse_widening(
+            self, input_data.get("tool_name") or "", input_data.get("tool_input"), input_data.get("cwd")
+        )
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why,
+            }
+        } if why else {}
 
     def _make_bg_steer_hook(self, handle: str, noted: Any = note_owner_module.NOBODY_KNOWS):
         """PostToolUse hook for one sub-kernel: drain ``handle``'s inbox

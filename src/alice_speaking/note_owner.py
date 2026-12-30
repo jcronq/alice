@@ -13,7 +13,7 @@ import pathlib
 from typing import Any, Callable, Iterable, Optional
 
 from core.note_fields import BY_SYSTEM as BY_SYSTEM
-from core.note_fields import HEARD, NOBODY_KNOWS, UNKNOWN, NoteFields, stamped
+from core.note_fields import HEARD, NOBODY_KNOWS, UNKNOWN, NoteFields, chosen, stamped, widens
 
 from .internal.activity import _COZYHEM_MESSAGE, _front
 from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS
@@ -26,6 +26,7 @@ Channel = tuple[str, str]
 #: Voice ID couldn't tell whose voice it was.
 _NO_NAME = ("unknown", "short", "multiple")
 _WRITES = {"Write": "file_path", "mcp__alice__write_file": "path"}
+_EDITS = {"Edit": "file_path", "mcp__alice__edit_file": "path"}
 
 
 class NoteOwners:
@@ -173,9 +174,33 @@ def joined(ctx: Any, events: Iterable[Any]) -> None:
             owners.joins(_safely(_of_joined, ctx, event))
 
 
+def refuse_widening(ctx: Any, tool: str, given: Any, cwd: Optional[str] = None) -> str:
+    """Why this file edit may not go ahead: it would move a note further out (:func:`widens`). "" if
+    it may. It catches a slip; a shell command gets past it."""
+    key = {**_WRITES, **_EDITS}.get(tool)
+    raw = given.get(key) if key and isinstance(given, dict) else None
+    if not raw or not str(raw).endswith(".md"):
+        return ""
+    try:
+        path = pathlib.Path(cwd or "", str(raw)).expanduser().resolve()
+        mind = pathlib.Path(ctx.cfg.mind_dir).resolve()
+        if not any(path.is_relative_to(mind / d) for d in ("cortex-memory", "inner/notes")) or not path.is_file():
+            return ""
+        before = path.read_text(encoding="utf-8")
+        if tool in _WRITES:
+            after = str(given.get("content") or "")
+        else:
+            after = before.replace(str(given.get("old_string") or ""), str(given.get("new_string") or ""),
+                                   -1 if given.get("replace_all") else 1)
+        why = widens(before, after)
+    except (OSError, ValueError):
+        return ""
+    return f"Blocked: {why}. Only whoever told it may do that. Keep the lines `of`, `ring` and `between_us` as they are." if why else ""
+
+
 def stamp_written(ctx: Any, hook_input: dict[str, Any], fields: Optional[NoteFields] = None) -> None:
-    """She, or a job of hers, has written a note as a file: it gets the fields too, and what it says
-    about them itself doesn't count. ``fields``: the job's."""
+    """She, or a job of hers, has written a note as a file: it gets the fields too. What it says itself
+    counts only for the ring. ``fields``: the job's."""
     key = _WRITES.get(hook_input.get("tool_name") or "")
     raw = (hook_input.get("tool_input") or {}).get(key) if key else None
     if not raw:
@@ -184,6 +209,7 @@ def stamp_written(ctx: Any, hook_input: dict[str, Any], fields: Optional[NoteFie
         path = pathlib.Path(hook_input.get("cwd") or "", str(raw)).expanduser().resolve()
         inbox = (pathlib.Path(ctx.cfg.mind_dir) / "inner" / "notes").resolve()
         if path.parent == inbox and path.suffix == ".md" and path.is_file():
-            path.write_text(stamped(path.read_text(encoding="utf-8"), fields or now(ctx)), encoding="utf-8")
+            text = path.read_text(encoding="utf-8")
+            path.write_text(stamped(text, (fields or now(ctx)).told(*chosen(text))), encoding="utf-8")
     except (OSError, ValueError):
         log.warning("a note written as a file stays without a name", exc_info=True)
