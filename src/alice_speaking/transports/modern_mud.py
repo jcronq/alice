@@ -366,7 +366,7 @@ class ModernMudTransport:
             _vault_snapshot,
         )
         from ..domain.turn_log import new_turn
-        from .. import note_owner, other_people, soul
+        from .. import home_box, note_owner, other_people, soul
         from ..retrieval import cue_query
         from ..tools.messaging import forget_self_sends
 
@@ -426,6 +426,7 @@ class ModernMudTransport:
                 **other_people.kwargs(
                     other_people.for_message(ctx, transport=TRANSPORT_NAME, native_id=account)
                 ),
+                **home_box.kwargs(ctx, home_box.for_message, transport=TRANSPORT_NAME, native_id=account),
             )
         except Exception as exc:  # noqa: BLE001
             log.exception("modern-mud turn failed")

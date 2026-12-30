@@ -37,6 +37,9 @@ features, and the first one when an update needs real work from you.
   See `docs/components/subject_agents.md`.
 - **Prepared, and off:** Public Alice. Guests and groups get sessions of their own that know nothing of your home, and the one you talk with can write to nobody but
   home admins. What you ask for in a group is still done, and answered there. See `docs/components/public_alice.md`.
+- **Prepared, and off:** a closed room for the turns of a home admin who isn't the owner. Alice keeps her commands and files there, but not your keys, your
+  machines, her settings or her code; for lights, heating, calendar, lists and reminders there is a hatch, and what needs the server becomes a proposal that you
+  say yes to. It takes things away from such turns, so read the list in `docs/components/home_admin_box.md` before you switch it on.
 
 ### What's new
 

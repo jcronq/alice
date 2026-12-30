@@ -103,7 +103,9 @@ two tools are in its list then already, and say that they aren't switched on.
 - Whoever can change this code can change the wall, and `admin` can. The wall is against slips and against being talked into something, not against a takeover.
 - Pages and mail read in `admin` can still carry instructions (step 8).
 
-## Next, not built: the box for a home admin who isn't the owner
+## The box for a home admin who isn't the owner
+
+Built, and off: [`../components/home_admin_box.md`](../components/home_admin_box.md). What came out differently, and why, is at the end.
 
 The shell is how she looks, searches, counts and verifies, not only how she acts. So in the turns of a home admin who isn't the owner it stays, in a wider
 version of the box the public sessions have. There are then four profiles of one box (`alice_subject/box.py`):
@@ -143,3 +145,14 @@ like a draft: his yes starts it as his.
 **What it takes**, in this order, each by itself and off: (1) the box chosen for each turn, with the inner one for commands, on both harnesses; (2) every tool of hers with a permission; (3) the
 hatch, and moving over the ordinary things that go through SSH and `gog` today; (4) the view of the notes; (5) the proxy; (6) jobs, timers and copies; (7) `compare`: such a turn runs as today, and what
 the box would have refused is written down. What exists already: the launcher, Landlock and seccomp, the transcript apart, `may`, `Sight`, and the switch with its three positions.
+
+**What came out differently**
+
+- *The transcript stays where it is.* If the admin session got a folder of its own, the owner's turns would change too. Instead the harness of a boxed turn has a settings folder of its own with a link to the sessions
+  of this working folder, and the kernel lets it into that and nothing else of the real one. What stands at the beginning of the prompt is the same byte for byte (tested with two versions of Claude Code,
+  and Pi), so a change of person doesn't cost the prompt cache.
+- *No hook rewrites commands.* The harness is given a shell of ours (`CLAUDE_CODE_SHELL`, Pi's `shellPath`), which locks itself in before it runs anything. So it doesn't hang on a hook that could break.
+- *The file tools don't run in the harness.* It can open more than the turn may, and between a look at a path and its use somebody could put a link there. A program in the inner box opens the file.
+- *A tool without permission is still on the list* and says no. A shorter list would change the first bytes of the prompt, and 600,000 tokens would be read anew at every change of person.
+- *The notes are copies*, not links: Landlock doesn't look at who changes the mode of a file, and in a daily only some of the lines are for somebody.
+- *Reminders are the hatch's.* The harness's own timers belong to the shared session and would go off in the owner's turn.

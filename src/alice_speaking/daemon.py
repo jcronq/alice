@@ -75,6 +75,7 @@ from . import session_fork as session_fork_module
 from . import talk_session as talk_session_module
 from . import signal_group as signal_group_module
 from . import subject_agents as subject_agents_module
+from . import home_box as home_box_module
 from . import wall as wall_module
 from .infra.signal_door import take_key as take_door_key
 from . import signal_outbound as signal_outbound_module
@@ -519,6 +520,11 @@ class SpeakingDaemon:
                               if switched_on(cfg.speaking) else None)
         #: Public Alice, and what keeps her apart. Off, it only says so.
         self.wall = wall_module.Wall(self)
+        #: The closed room for the turns of a home admin who isn't the owner. Off, it only says so.
+        self.home_box = home_box_module.HomeBox(self)
+        #: Whose the running turn is, and the room it is in; and whose the last one was.
+        self._turn_whose = self._last_whose = home_box_module.FREE
+        self._turn_room: Any = None
         if self.signal is not None and self.signal_transport is not None:
             self.signal.wall = self.wall.refuses
             self.signal.door_key = take_door_key()
@@ -987,6 +993,7 @@ class SpeakingDaemon:
             wall=self.wall.check,
         )
         self._registry.register_internal(self.wall)
+        self._registry.register_internal(home_box_module.TheirTurns(self.home_box))
         self._queue.divert = self.wall.takes
         # Phase 2a of plan 01 introduced a second consumer (Signal's
         # per-transport batch loop runs alongside the main consumer).
@@ -1111,10 +1118,12 @@ class SpeakingDaemon:
             private_note=self._private_note,
             current_acl=lambda: self._current_group_acl,
             reply_to=lambda: self._current_reply_channel,
+            open_files=self._files_to_send,
             may_see_notes=self._may_see_notes,
             is_private=lambda: self._calls.wordless_turn,
             notes_found=lambda paths: self.privacy.notes_found(paths),
             sight=self._sight,
+            held=lambda: self._box_on and not self._turn_whose.free,
             place_call=self._place_call if self._calls_on else None,
             hang_up=self._calls.hang_up if self._calls_on else None,
             learn_voice=self._calls.learn_voice if self._calls_on else None,
@@ -1211,6 +1220,7 @@ class SpeakingDaemon:
                 sender=self._send_message,
                 current_acl=lambda: self._current_group_acl,
                 reply_to=lambda: self._current_reply_channel,
+                open_files=self._files_to_send,
             ),
             # Plan-pi Phase C: kernel cwd swaps to the per-hemisphere
             # rendered skills dir; the agent retains read access to
@@ -1266,8 +1276,12 @@ class SpeakingDaemon:
         audience: Optional[soul_module.Audience] = None,
         on_call: Optional[CallAnswer] = None,
         other: Optional[other_people_module.OtherPerson] = None,
+        whose: Optional[home_box_module.Whose] = None,
     ) -> str:
         """Facade so handlers / tests can keep calling ``ctx._run_turn``.
+
+        ``whose``: whose turn it is, for the closed room (:mod:`.home_box`). Left out
+        while that is on, nothing but words is possible in the turn.
 
         ``other``: whose turn it is, when that is somebody who may not see
         the owner's things (see :mod:`.other_people`).
@@ -1294,6 +1308,11 @@ class SpeakingDaemon:
         self._turn_began_with = self._turn_audience = audience
         self._turn_voice = voice_mode
         self._turn_other = other
+        box = getattr(self, "home_box", None)
+        box_is = box.mode if box is not None else home_box_module.OFF
+        self._turn_whose = home_box_module.FREE if box_is == home_box_module.OFF else whose or home_box_module.NOBODY_KNOWN
+        self._turn_room = None
+        held = box_is == home_box_module.ON and not self._turn_whose.free and not self._turn_whose.words_only
         self._turn_looked = getattr(self, "_turn_looked_before", False)
         if other is not None and other.held and self._others_locked:
             name = getattr(getattr(getattr(self, "_personae", None), "user", None), "name", "")
@@ -1317,6 +1336,8 @@ class SpeakingDaemon:
         calls = getattr(self, "_calls", None)
         if calls is not None:
             calls.new_turn(turn_id)
+            if held:
+                calls.held_by(self._turn_whose.person)       # one answer to "whose turn is it", also for what asks elsewhere
         if forks is not None and not silent:
             brief, preface = forks.brief(voice=bool(voice_mode)), self._turn_preface
             self._turn_preface = ""
@@ -1324,6 +1345,8 @@ class SpeakingDaemon:
         owners = getattr(self, "noted", None)
         if owners is not None:
             owners.begin(turn_id)
+        if held and owners is not None:
+            owners.held_by(self._turn_whose.person)
         if cue_query:
             cue_query = dataclasses.replace(cue_query, sight=self._sight())
         private_notes_module.began(self)
@@ -1353,6 +1376,9 @@ class SpeakingDaemon:
         went_through = False
         group = getattr(self, "_turn_group", None)      # one may join in the middle
         try:
+            if held:
+                self._turn_room = self.turn_runner.room = await box.begin(self, self._turn_whose, turn_id)
+                prompt = self._turn_room.notice + prompt
             text = await self.turn_runner.run_turn(
                 prompt,
                 turn_id=turn_id,
@@ -1367,6 +1393,11 @@ class SpeakingDaemon:
             went_through = getattr(self.turn_runner, "clean_end", True) is not False
             return text
         finally:
+            if self._turn_room is not None:
+                self._turn_room.over()
+                self.turn_runner.room = self._turn_room = None
+            # A call that comes too late belongs to nobody, not to the owner.
+            self._last_whose, self._turn_whose = self._turn_whose, home_box_module.NOBODY_KNOWN if box_is == home_box_module.ON else home_box_module.FREE
             if forks is not None:
                 forks.turn_over(went_through)
                 forks.lock.release(one_at_a_time_module.MAIN)
@@ -1674,6 +1705,7 @@ class SpeakingDaemon:
             if self._subject_desk is not None:
                 producers.append(asyncio.create_task(self._subject_desk.watch(), name="subject-agents"))
             producers.append(asyncio.create_task(self.wall.watch(), name="public-alice"))
+            producers.append(asyncio.create_task(self.home_box.watch(), name="home-box"))
             for source in self._registry.all_event_sources():
                 # Transports that need a network-level handshake
                 # (Discord, A2A) expose ``start()`` on the channel-
@@ -2188,6 +2220,12 @@ class SpeakingDaemon:
         new_key = self._channel_key(channel)
         if cur_key != new_key:
             return False
+        whose = None
+        if (box := getattr(self, "home_box", None)) is not None and box.mode != home_box_module.OFF:
+            whose = home_box_module.for_event(self, original_event)
+            if not self._turn_whose.same(whose) and box.on:
+                return False                 # one turn, one person: else it would do for one what only the other may
+            box.sent_too(self._turn_room, whose)
         if isinstance(original_event, CLIEvent) and original_event.message.metadata.get(
             "voice_mode"
         ):
@@ -2215,6 +2253,7 @@ class SpeakingDaemon:
                     # shows, and what the recovery age filter checks.
                     "msg_ts": event_ts(original_event),
                     "delivered": False,
+                    **({"whose": home_box_module.to_json(whose)} if whose is not None else {}),
                 },
             )
         steered = self._push_pi_steer(entry_id, text, event=original_event)
@@ -2506,6 +2545,9 @@ class SpeakingDaemon:
         elif getattr(self, "_others_locked", False) and getattr(getattr(self, "_turn_other", None), "held", False):
             # In somebody else's turn what the owner asks for would be refused.
             reason = "other-person"
+        elif getattr(getattr(self, "_turn_whose", None), "free", True) is False and self.home_box.on:
+            # What the owner types never joins a turn that isn't his.
+            reason = "other-person"
         elif self._current_turn_replied:
             # Same window rule as ``divert_to_mid_turn``.
             steer = getattr(self, "_pi_steer", None)
@@ -2682,6 +2724,8 @@ class SpeakingDaemon:
         try:
             if (wall := getattr(self, "wall", None)) is not None:
                 wall.clean_journal(self._inbound_journal)
+            if (box := getattr(self, "home_box", None)) is not None:
+                box.take_from_journal(self._inbound_journal)
             recovered = recover_inbound(
                 self._inbound_journal,
                 self._append_interrupted_turn,
@@ -2727,6 +2771,8 @@ class SpeakingDaemon:
         store = self._mid_turn_store
         if store is None:
             return
+        if (box := getattr(self, "home_box", None)) is not None:
+            box.take_from_mid_turn(store)
         try:
             n = recover_mid_turn(
                 store,
@@ -2850,6 +2896,10 @@ class SpeakingDaemon:
                     "permissionDecisionReason": refusal,
                 }
             }
+        if (whose := getattr(self, "_turn_whose", None)) is not None and not whose.free:
+            answer = await self._in_their_turn(whose, tool_name, input_data.get("tool_input"))
+            if answer is not None:
+                return answer
         if tool_name == "Bash" and not input_data.get("agent_id"):
             bash_input = input_data.get("tool_input") or {}
             if bash_input.get("run_in_background") and bash_input.get("command"):
@@ -2868,7 +2918,8 @@ class SpeakingDaemon:
             return {}
 
         tool_input = input_data.get("tool_input") or {}
-        description = (tool_input.get("description") or "").strip() or "background task"
+        # One line: it goes into the headers of notes.
+        description = " ".join((tool_input.get("description") or "").split()) or "background task"
         prompt = (tool_input.get("prompt") or "").strip()
         if not prompt:
             log.warning(
@@ -2914,6 +2965,37 @@ class SpeakingDaemon:
             }
         }
 
+    async def _in_their_turn(self, whose: home_box_module.Whose, tool: str, given: Any) -> Optional[dict[str, Any]]:
+        """A tool call in a turn that isn't the owner's. ``None``: it goes on as in any turn."""
+        box, room = self.home_box, self._turn_room
+        if room is not None:
+            return await room.judge(tool, given)
+        if box.on:
+            box.told("tool", whose, tool=tool)
+            return home_box_module.said("Not done: only words are wanted in this turn.")
+        box.compare(whose, tool, given, self)
+        return None
+
+    async def _files_to_send(self, paths: list[str]) -> list[str]:
+        """What she attaches in a turn that isn't the owner's has to be in the closed room."""
+        whose = getattr(self, "_turn_whose", None)
+        if whose is None or whose.free or not self._box_on:
+            return paths
+        if self._turn_room is None:
+            raise PermissionError("no file can be sent from this turn")
+        return await self.home_box.out_of(self._turn_room, paths)
+
+    async def _room_for_job(self, handle: str, noted: Any) -> Any:
+        """A job may do what the turn may that began it, in a room of its own. ``None``: it was begun in one of the owner's, or in nobody's."""
+        whose = getattr(self, "_turn_whose", None)
+        if whose is None or whose.free or not self.home_box.on:
+            return None
+        room = await self.home_box.begin(self, whose, handle, job=True, noted=noted)
+        if room.turn is None:
+            room.over()
+            raise RuntimeError("the closed room for it can't be built on this machine at the moment")
+        return room
+
     @property
     def _marked(self) -> dict[str, str]:
         """The environment of what this turn starts: a fork's says that it is one."""
@@ -2941,7 +3023,7 @@ class SpeakingDaemon:
         :mod:`.internal.bg_command`. Returns the hook output whose reason
         is what the model sees as the tool result."""
         handle = f"bg-{uuid.uuid4().hex[:12]}"
-        description = (tool_input.get("description") or "").strip() or (
+        description = " ".join((tool_input.get("description") or "").split()) or (
             "background command"
         )
         channel = self._current_reply_channel
@@ -2958,15 +3040,20 @@ class SpeakingDaemon:
         readers = readers_module.with_reader(self._readers(), readers_module.ANYBODY) if private else self._readers()
         principal = self._current_principal_display_name or "?"
         other = getattr(self, "_turn_other", None)
+        whose, room = getattr(self, "_turn_whose", None), None
         try:
+            room = await self._room_for_job(handle, noted)
             running = await bg_command_module.BackgroundCommand.start(
                 tool_input["command"],
-                log_path=self.cfg.state_dir / "bg-commands" / f"{handle}.log",
+                log_path=self.cfg.state_dir / "bg-commands" / f"{handle}.log" if room is None else room.place.out / f"{handle}.log",
                 cwd=cwd,
+                **({"shell": room.turn.shell} if room is not None else {}),
                 timeout=bg_command_module.timeout_seconds(tool_input.get("timeout")),
                 **({"env": self._marked} if self._marked else {}),
             )
         except Exception as exc:  # noqa: BLE001
+            if room is not None:
+                room.over()
             log.exception("background command failed to start")
             reason = (
                 f"The daemon could not start this background command: "
@@ -2982,6 +3069,7 @@ class SpeakingDaemon:
                 "started_at": time.time(),
                 "steerable": False,
                 "by": self._who,
+                "whose": whose,
             }
             forks = getattr(self, "forks", None)
             if forks is not None and one_at_a_time_module.what_is_it("Bash", tool_input):
@@ -3011,6 +3099,7 @@ class SpeakingDaemon:
                 readers=readers,
                 from_group=getattr(self, "_turn_group", None),
                 looked=getattr(self, "_turn_looked", False),
+                whose=whose if self._box_on else None,
             )
             self._open_jobs.began(ended, None if private else tool_input["command"],
                                   output="" if private else str(running.log_path))
@@ -3023,8 +3112,12 @@ class SpeakingDaemon:
                     cut_off = True
                     raise
                 finally:
+                    if room is not None:
+                        room.over()
                     self._subagent_tasks.pop(handle, None)
-                    self._subagent_meta.pop(handle, None)
+                    stopped = (self._subagent_meta.pop(handle, None) or {}).get("stopped")
+                    if cut_off and stopped:           # by whom it is for, not by the end of the daemon
+                        cut_off, summary = False, "Stopped, as they asked."
                     if forks is not None:
                         forks.lock.release(handle)
                     self.events.emit(
@@ -3058,7 +3151,7 @@ class SpeakingDaemon:
                 f"ends, or when it is stopped after "
                 f"{running.timeout / 60:g} minutes. Output so far: "
                 f"{running.log_path}. To stop it early: "
-                f"kill -- -{running.pid}. End this turn normally; don't wait."
+                f"{f'kill -- -{running.pid}' if room is None else f'hatch stop-job {handle}'}. End this turn normally; don't wait."
             )
         return {
             "hookSpecificOutput": {
@@ -3258,7 +3351,11 @@ class SpeakingDaemon:
         # branch. Non-auto-fix dispatches are a no-op. See
         # cortex-memory/research/2026-05-19-dispatched-inflight-speaking-wiring.md
         # and PR #262 (write path).
-        auto_fix_module.record_auto_fix_inflight(instructions, handle)
+        whose = getattr(self, "_turn_whose", None)
+        room = await self._room_for_job(handle, noted)
+        # Texts of that shape set things in motion that are the owner's.
+        instructions_of_his = instructions if room is None else ""
+        auto_fix_module.record_auto_fix_inflight(instructions_of_his, handle)
 
         # Issue #789 PR 1: persistent worker-dispatch marker so the
         # memory worker's derive pass can materialise a row in
@@ -3280,7 +3377,7 @@ class SpeakingDaemon:
         # building; the completion handler in _dispatch transitions
         # building → done (PR URL) or building → blocked (error).
         auto_fix_task_id = auto_fix_module.record_auto_fix_task_intake(
-            instructions, handle, title=description
+            instructions_of_his, handle, title=description
         )
 
         # Design §7.4 / PR #2 punchlist item 8 — write a dispatch-log
@@ -3331,6 +3428,7 @@ class SpeakingDaemon:
                 "steerable": steerable,
                 "by": self._who,
                 "other": other.person if other is not None else None,
+                "whose": whose,
             }
         worker_state = getattr(self, "_worker_state", None)
         if worker_state is not None:
@@ -3378,7 +3476,7 @@ class SpeakingDaemon:
         stage = stage_run_client_module.infer_stage(description, instructions)
         item_slug = stage_run_client_module.infer_item_slug(
             description, instructions, task_id=auto_fix_task_id
-        )
+        ) if room is None else None
         started_at_iso = ""
         if item_slug:
             started_at_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z")
@@ -3442,6 +3540,7 @@ class SpeakingDaemon:
             readers=readers,
             from_group=getattr(self, "_turn_group", None),
             looked=getattr(self, "_turn_looked", False),
+            whose=whose if self._box_on else None,
         )
         open_jobs = getattr(self, "_open_jobs", None)
         if open_jobs is not None:
@@ -3456,7 +3555,7 @@ class SpeakingDaemon:
                 # Build a fresh kernel — same backend as Alice (so
                 # auth env is shared) but with no resume, no MCP,
                 # and no persona system prompt.
-                sub_kernel = make_kernel(
+                sub_kernel = (room.kernel if room is not None else make_kernel)(
                     self.turn_runner._backend,
                     self.events,
                     correlation_id=handle,
@@ -3501,6 +3600,12 @@ class SpeakingDaemon:
                         "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
                                        HookMatcher(matcher=None, hooks=[self._job_of_a_fork_gate])],
                     }
+                if room is not None:
+                    sub_hooks = {
+                        **(sub_hooks or {}),
+                        "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
+                                       HookMatcher(matcher=None, hooks=[room.job_hook])],
+                    }
                 if unnoted:
                     sub_hooks = {
                         **(sub_hooks or {}),
@@ -3532,7 +3637,7 @@ class SpeakingDaemon:
                     **({"env": marked} if marked else {}),
                 )
                 result = await sub_kernel.run(
-                    wrapped_instructions, sub_spec, handlers=journal
+                    (room.notice if room is not None else "") + wrapped_instructions, sub_spec, handlers=journal
                 )
                 result_text = (result.text or "").strip()
                 is_error = bool(result.is_error or result.error)
@@ -3553,6 +3658,11 @@ class SpeakingDaemon:
                 )
                 is_error = True
             finally:
+                if room is not None:
+                    room.over()
+                if cancelled and (self._subagent_meta.get(handle) or {}).get("stopped"):
+                    # By whom it is for, not by the end of the daemon.
+                    cancelled, is_error, result_text = False, True, "Stopped, as they asked."
                 self._subagent_tasks.pop(handle, None)
                 if heartbeat_task is not None:
                     heartbeat_task.cancel()
@@ -3749,9 +3859,19 @@ class SpeakingDaemon:
 
         return _hook
 
+    @property
+    def _box_on(self) -> bool:
+        box = getattr(self, "home_box", None)
+        return box is not None and box.on
+
     def _theirs(self, handle: str) -> bool:
         """May this turn know of that job? In a turn for somebody else only
-        the ones they started, once that is switched on."""
+        the ones they started, once that is switched on. The same in the closed room:
+        what is said to a job of the owner's would be done with his rights."""
+        whose = getattr(self, "_turn_whose", None)
+        if whose is not None and not whose.free and self._box_on:
+            theirs = (self._subagent_meta.get(handle) or {}).get("whose")
+            return isinstance(theirs, home_box_module.Whose) and not theirs.free and bool(whose.person) and theirs.person == whose.person
         other = getattr(self, "_turn_other", None)
         if other is None or not other.held or not getattr(self, "_others_locked", False):
             return True

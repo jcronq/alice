@@ -78,7 +78,11 @@ export default async function aliceBridgeExtension(pi) {
 				tool_input: event.input,
 				tool_use_id: event.toolCallId,
 			});
-			if (verdict && verdict.allow === true) return undefined;
+			if (verdict && verdict.allow === true) {
+				// pi runs the tool with what stands in event.input after this.
+				if (verdict.input) Object.assign(event.input, verdict.input);
+				return undefined;
+			}
 			return { block: true, reason: (verdict && verdict.reason) || "Blocked by the permission rules." };
 		} catch (err) {
 			return { block: true, reason: `Blocked: the permission check could not run (${err.message}).` };

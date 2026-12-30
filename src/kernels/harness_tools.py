@@ -23,6 +23,7 @@ import re
 import shutil
 import tempfile
 import urllib.parse
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
@@ -33,6 +34,11 @@ from .tool_bridge import HARNESS_SERVER, run_pre_tool_hooks
 
 
 __all__ = ["HarnessServer", "harness_server", "html_to_text", "parse_search_results"]
+
+#: For the run that is being started: pages are fetched through this proxy, and files are only read below this folder.
+#: These tools run in the daemon, so a harness in a box would get around it with them.
+FETCH_THROUGH: ContextVar[Optional[str]] = ContextVar("alice_fetch_through", default=None)
+READ_BELOW: ContextVar[Optional[str]] = ContextVar("alice_read_below", default=None)
 
 _UA = "Mozilla/5.0 (compatible; personal-assistant)"
 _FETCH_TIMEOUT_S = 30.0
@@ -114,9 +120,11 @@ async def _fetch(args: dict) -> dict:
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
         return _error("error: only http and https addresses can be fetched")
     start = max(0, int(args.get("start") or 0))
+    through = FETCH_THROUGH.get()
     try:
         async with httpx.AsyncClient(
-            follow_redirects=True, timeout=_FETCH_TIMEOUT_S, headers={"User-Agent": _UA}
+            follow_redirects=True, timeout=_FETCH_TIMEOUT_S, headers={"User-Agent": _UA},
+            **({"proxy": through, "trust_env": False} if through else {}),
         ) as client:
             async with client.stream("GET", url) as resp:
                 body = bytearray()
@@ -133,7 +141,7 @@ async def _fetch(args: dict) -> dict:
         with tempfile.TemporaryDirectory(prefix="alice-pdf-") as tmp:
             path = pathlib.Path(tmp) / "page.pdf"
             path.write_bytes(bytes(body))
-            return await _read_pdf({"path": str(path)})
+            return await _read_pdf({"path": str(path)}, fetched=True)
     if kind and not re.match(r"text/|application/(json|xml|xhtml|javascript|.*\+(json|xml))", kind):
         return _error(f"error: {url} is {kind}, not text; download it with a command instead")
     text = bytes(body).decode(resp.encoding or "utf-8", errors="replace")
@@ -228,12 +236,15 @@ def _page_range(spec: str) -> tuple[int, int]:
     return first, min(last, first + _PDF_MAX_PAGES - 1)
 
 
-async def _read_pdf(args: dict, cwd: Optional[str] = None) -> dict:
+async def _read_pdf(args: dict, cwd: Optional[str] = None, *, fetched: bool = False) -> dict:
     path = pathlib.Path(os.path.expanduser(str(args.get("path") or "")))
     if cwd and not path.is_absolute():
         path = pathlib.Path(cwd) / path
     # Without following "..", as the permission check reads it.
     path = pathlib.Path(os.path.normpath(path))
+    below = READ_BELOW.get()
+    if below and not fetched and not os.path.realpath(path).startswith(os.path.realpath(below) + os.sep):
+        return _error("error: this file can't be read here")
     if not path.is_file():
         return _error(f"error: no such file: {path}")
     if shutil.which("pdftotext") is None:

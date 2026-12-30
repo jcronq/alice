@@ -105,11 +105,13 @@ async def run_pre_tool_hooks(
     *,
     tool_use_id: Optional[str] = None,
     cwd: Optional[str] = None,
+    changed: Optional[dict[str, Any]] = None,
 ) -> Optional[str]:
     """Run the spec's ``PreToolUse`` hooks for one call.
 
     Returns the refusal text, or ``None`` when every hook lets it through.
-    A hook that raises refuses the call.
+    A hook that raises refuses the call. ``changed``: gets what a hook wants
+    the tool to be called with instead (``updatedInput``).
     """
     payload = {
         "hook_event_name": "PreToolUse",
@@ -132,6 +134,8 @@ async def run_pre_tool_hooks(
             out = out if isinstance(out, dict) else {}
             specific = out.get("hookSpecificOutput") or {}
             decision = specific.get("permissionDecision")
+            if changed is not None and isinstance(specific.get("updatedInput"), dict):
+                changed.update(specific["updatedInput"])
             # Nobody is at the keyboard to answer an "ask".
             if decision in ("deny", "ask") or out.get("decision") == "block":
                 return str(
@@ -232,6 +236,7 @@ class ToolBridge:
                 access_log=False,
                 lifespan="off",
                 timeout_graceful_shutdown=1,
+                timeout_keep_alive=3600,        # else a pause in a turn costs the next call its connection
             )
         )
         self._task = asyncio.create_task(
@@ -290,12 +295,17 @@ class ToolBridge:
             self._passed.add(str(call_id))
             return JSONResponse({"allow": True})
         name, args = claude_tool_call(raw_name, raw_input)
+        changed: dict[str, Any] = {}
         reason = await run_pre_tool_hooks(
-            self._hooks, name, args, tool_use_id=call_id, cwd=self._cwd
+            self._hooks, name, args, tool_use_id=call_id, cwd=self._cwd, changed=changed
         )
         if reason is None:
             self._passed.add(str(call_id))
-        return JSONResponse({"allow": reason is None, "reason": reason or ""})
+        answer: dict[str, Any] = {"allow": reason is None, "reason": reason or ""}
+        if reason is None and changed.get("file_path") and name in ("Read", "Write", "Edit"):
+            # The harness knows it by its own name (see :func:`claude_tool_call`).
+            answer["input"] = {"path": changed["file_path"]}
+        return JSONResponse(answer)
 
     async def _mcp(self, request: Request) -> Response:
         if not self._authorized(request):

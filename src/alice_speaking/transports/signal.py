@@ -1462,6 +1462,9 @@ class SignalTransport:
     ) -> bool:
         """The owner's 👍 or "send it" to a notice about a stopped message, in
         his own chat: plain code deals with it, there is no turn."""
+        box = getattr(ctx, "home_box", None)
+        if box is not None and await box.answers(env):
+            return True
         wall = getattr(ctx, "wall", None)
         if wall is not None and await wall.answers(env, lambda: self._last_message_to(ctx, env.source)):
             return True

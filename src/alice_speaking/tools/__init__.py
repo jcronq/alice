@@ -130,10 +130,12 @@ def build(
     private_note: Callable[[dict[str, Any]], Optional[str]] = lambda given: None,
     current_acl: Optional[messaging.CurrentACL] = None,
     reply_to: Optional[messaging.ReplyTo] = None,
+    open_files: Optional[messaging.OpenFiles] = None,
     may_see_notes: Optional[search_notes.MaySeeNotes] = None,
     is_private: search_notes.IsPrivate = lambda: False,
     notes_found: Callable[[Iterable[str]], None] = lambda paths: None,
     sight: Callable[[], Sight] = closed,
+    held: Callable[[], bool] = lambda: False,
     place_call: Optional[calls.PlaceCall] = None,
     hang_up: Optional[calls.HangUp] = None,
     learn_voice: Optional[calls.LearnVoice] = None,
@@ -174,7 +176,7 @@ def build(
     tool_list: list[Any] = [
         *inner.build(cfg, personae=personae, note_principal=note_principal, note_fields=note_fields,
                      private_note=private_note),
-        *memory.build(cfg, personae=personae, is_private=is_private, sight=sight),
+        *memory.build(cfg, personae=personae, is_private=is_private, sight=sight, held=held),
         *config_tools.build(cfg, personae=personae),
         *fs.build(cfg, personae=personae),
         *deploy.build(cfg, personae=personae),
@@ -192,6 +194,7 @@ def build(
                 reactor=reactor,
                 current_acl=current_acl,
                 reply_to=reply_to,
+                open_files=open_files,
             )
         )
     if worker_steer is not None and worker_lister is not None:

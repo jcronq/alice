@@ -71,6 +71,12 @@ class NoteOwners:
     def now(self) -> NoteFields:
         return self._now or NOBODY_KNOWS
 
+    def held_by(self, person: str) -> None:
+        """The running turn is ``person``'s, in a closed room (:mod:`.home_box`), whatever its handler took it for. ``""``: nobody knows whose."""
+        if person not in self.now().of:
+            self._now = of_person(person or UNKNOWN, "alone")
+        self.readers = with_reader(self.readers, person or ANYBODY)
+
     def joins(self, fields: NoteFields, readers: Optional[Readers] = None) -> None:
         """Somebody's message has come into the running turn."""
         if self._now is not None:
@@ -81,6 +87,10 @@ class NoteOwners:
     def _remember(self, fields: NoteFields) -> None:
         if self._channel is not None:
             self._spoke[self._channel] = self._spoke.get(self._channel, NoteFields()).plus(fields)
+
+    def spoke(self, channel: Channel) -> tuple[str, ...]:
+        """Who has, since the last flush, as far as it is known."""
+        return self._spoke.get(channel, NoteFields()).people
 
     def flushed(self, channel: Channel) -> NoteFields:
         return self._spoke.pop(channel, NOBODY_KNOWS)

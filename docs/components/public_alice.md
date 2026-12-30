@@ -16,7 +16,7 @@ else gets "Not right now.". Anything written there that isn't one of the three c
 
 ## Who gets what
 
-- **Home admins, alone with her:** the session there has always been.
+- **Home admins, alone with her:** the session there has always been. The turns of one who isn't the owner can have a room of their own in it: [`home_admin_box.md`](home_admin_box.md).
 - **A guest:** a session of their own. **A group:** one for all in it, home admins too.
 - In a public session she has `reply`, `react`, web search, `Read` for files that were sent to it, `ask_subject_agent` if the person's roles allow anything there,
   and in groups `ask_home`, which works only in a home admin's own turn.

@@ -239,6 +239,9 @@ SendCallable = Callable[[ResolvedRecipient, str, Optional[list[str]]], Awaitable
 CurrentACL = Callable[[], Optional[GroupTurnACL]]
 # The channel ``self`` stands for in the turn in flight.
 ReplyTo = Callable[[], Optional[ChannelRef]]
+# The files the turn in flight may send, for these paths: in a closed room
+# (:mod:`..home_box`) copies of what can be opened there. Raises ``PermissionError``.
+OpenFiles = Callable[[list[str]], Awaitable[list[str]]]
 
 
 async def send_message_from_args(
@@ -249,6 +252,7 @@ async def send_message_from_args(
     outbox_dir: Optional[pathlib.Path] = None,
     current_acl: Optional[CurrentACL] = None,
     reply_to: Optional[ReplyTo] = None,
+    open_files: Optional[OpenFiles] = None,
 ) -> dict:
     """Execute a ``send_message`` call from a backend-native tool payload.
 
@@ -293,6 +297,8 @@ async def send_message_from_args(
     if requested:
         acl = current_acl() if current_acl is not None else None
         try:
+            if open_files is not None:
+                requested = await open_files(requested)
             if acl is not None and not acl.actionable:
                 staged = acl.stage_posted(requested, spool_dir)
                 cleanups = list(staged)
@@ -410,6 +416,7 @@ def build(
     reactor: Optional[ReactCallable] = None,
     current_acl: Optional[CurrentACL] = None,
     reply_to: Optional[ReplyTo] = None,
+    open_files: Optional[OpenFiles] = None,
 ) -> list[SdkMcpTool[Any]]:
     """Build the messaging tool list.
 
@@ -479,6 +486,7 @@ def build(
             outbox_dir=outbox_dir,
             current_acl=current_acl,
             reply_to=reply_to,
+            open_files=open_files,
         )
 
     if reactor is None:

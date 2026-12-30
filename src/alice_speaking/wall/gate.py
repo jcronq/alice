@@ -19,7 +19,7 @@ from core import people as people_file
 from core.people.record import PUBLIC as PUBLIC_RING
 from core.people.record import RINGS, outer
 
-from .. import note_owner, other_people, signal_group, soul
+from .. import home_box, note_owner, other_people, signal_group, soul
 from ..infra.signal_rpc import DEFAULT_ATTACHMENTS_DIR
 from ..outbound_privacy import OutboundRefused, OutboundStopped
 from ..pipeline.quiet_hours import is_quiet_hours
@@ -554,6 +554,7 @@ class Wall:
             await ctx._run_turn(
                 f"[{event.sender_name}]\n{self.request_text(r)}", turn_id=turn_id, outbound_recipient=address,
                 **_dispatch._cue_kw(ask),
+                **home_box.kwargs(ctx, home_box.for_person, r.asked_by, r.way),
                 **soul.kwargs(ctx, soul.for_message, ctx, transport=way, native_id=address))
             if not d._turn_did_send and not set(d._subagent_meta) - jobs and not getattr(d.turn_runner, "last_silence_deliberate", False):
                 await d._send_message("__SELF__", f"What you asked for in “{r.label}” ended without an answer. Say it again, please.")

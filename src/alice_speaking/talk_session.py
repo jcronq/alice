@@ -35,7 +35,7 @@ from claude_agent_sdk import HookMatcher
 
 from prompts import load as load_prompt
 
-from . import _dispatch, note_owner, other_people, soul
+from . import _dispatch, home_box, note_owner, other_people, soul
 from .call_answer import SAID, CallAnswer
 from .call_director import Direction, private_texts
 from .call_minutes import CallMinutesEvent, _call_turns_left
@@ -338,6 +338,7 @@ class Talks:
                     "person", talk.person, cue_query.may_see_chat(
                         ctx, None if talk.person == d._calls.owner_id else talk.person))),
                 **other_people.kwargs(d.forks.other(talk)),
+                **home_box.kwargs(ctx, home_box.for_person, talk.person, "calls"),
             )
         except Exception as exc:  # noqa: BLE001 — they are talking already; the next turn may work
             log.exception("the first page of a conversation")
@@ -390,6 +391,8 @@ class Talks:
             return ""
         if not set(note_owner.chat_readers(ctx, body, thread, alone=a.private)) <= set(view.noted.readers):
             return ""                            # somebody else would hear what she has looked up
+        if view.home_box.on and not view._turn_whose.same(home_box.for_chat(ctx, body=body, thread=thread)):
+            return ""                            # one turn, one person
         b = await calls.hear(at, thread, calls._chat_dir(), quick.group(1))
         if not b.taken or (b.private, b.wordless) != (a.private, a.wordless) or a.private_over:
             return ""                            # ``b`` is kept, and its own turn goes on with it
@@ -445,6 +448,7 @@ class Talks:
                 load_prompt("speaking.talk_record", name=talk.name), turn_id=turn_id,
                 outbound_recipient=None, silent=True, **soul.kwargs(ctx, soul.NOBODY),
                 **other_people.kwargs(self._d.forks.other(talk)),
+                **home_box.kwargs(ctx, home_box.for_person, talk.person, "calls"),
             )
         finally:
             calls.answering(None)

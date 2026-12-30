@@ -53,7 +53,7 @@ from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent
 from core.note_fields import NoteFields
 from prompts import load as load_prompt
 
-from . import context_rewind, note_owner, only_informs, other_people, soul, text_talk
+from . import context_rewind, home_box, note_owner, only_informs, other_people, soul, text_talk
 from .call_answer import SAID
 from .call_private import JOB
 from .internal import activity as activity_module
@@ -117,6 +117,9 @@ def idle_turn_state() -> dict[str, Any]:
         "_turn_began_with": None,
         "_turn_audience": None,
         "_turn_other": None,
+        "_turn_whose": home_box.FREE,
+        "_last_whose": home_box.FREE,
+        "_turn_room": None,
         "_turn_group": None,
         "_turn_looked": False,
         "_turn_looked_before": False,
@@ -330,6 +333,13 @@ class Forks:
         """Does this run in a fork? No: it has its turn in the main session, as always."""
         if not self.on or not _may_fork(event):
             return False
+        if isinstance(event, SurfaceEvent) and self._d.home_box.on:
+            # Its record comes when the file is gone and nothing says any more whose words were in it.
+            try:
+                if not home_box.for_surface(self._d, event.path.read_text(encoding="utf-8")).free:
+                    return False
+            except (OSError, ValueError):
+                return False
         left = self._left.get(Fork("", event).key)
         if left is not None and (left.problem or left.runs >= MAX_RUNS):
             return False
@@ -460,10 +470,10 @@ class Forks:
         reader = self._reader(voice)
         if reader:
             # Not into an answer she is speaking: it waits for a pause.
-            mine = [] if voice else [f for f in self._records if self._person(f) == reader]
+            mine = [] if voice else [f for f in self._records if self._person(f) == reader and self._same_room(f)]
             out += [self._take(f) for f in mine]
             fork = self.running
-            if fork is not None and fork.handle not in self._told_of and self._person(fork) == reader:
+            if fork is not None and fork.handle not in self._told_of and self._person(fork) == reader and self._same_room(fork):
                 self._told_of.add(fork.handle)
                 out.append(f"[A copy of you is at work beside you: `{fork.handle}`, on {fork.about}. It talks to nobody. You get its "
                            "record when it is through, and what is to be said is up to you. If a message changes what it should do, tell it with steer_worker; "
@@ -478,6 +488,13 @@ class Forks:
         if to and (news := self.said.news(MAIN, to)):
             out.append("[The copy of you has just told the same person:\n" + "\n".join(f"- {x}" for x in news) + "]")
         return "\n\n".join(out)
+
+    def _same_room(self, fork: Fork) -> bool:
+        """What came of a job in a closed room (:mod:`.home_box`) isn't put into a turn that has none, or somebody else's."""
+        d = self._d
+        if not d.home_box.on or not isinstance(fork.event, BackgroundTaskCompleteEvent):
+            return True
+        return home_box.for_job(d, fork.event).same(d._turn_whose)
 
     def _reader(self, voice: bool) -> str:
         """Principal id if this main turn is read by one person and nobody else."""
@@ -625,7 +642,8 @@ class Forks:
         turn_id = uuid.uuid4().hex[:12]
         note_owner.expect(ctx, turn_id, functools.reduce(note_owner.together, map(self.noted, self._records)),
                           unnoted=any(map(is_unnoted, self._records)))
-        text = "\n\n".join(self._take(f) for f in list(self._records))
+        told = list(self._records)
+        text = "\n\n".join(map(self._take, told))
         kind, ctx._current_turn_kind = ctx._current_turn_kind, "fork_record"
         try:
             await ctx._run_turn(
@@ -636,6 +654,7 @@ class Forks:
                 silent=ctx.session_id is not None,
                 **soul.kwargs(ctx, soul.NOBODY),
                 **other_people.kwargs(other),
+                **home_box.kwargs(ctx, lambda c: home_box.together(home_box.for_job(c, f.event) if isinstance(f.event, BackgroundTaskCompleteEvent) else home_box.FREE for f in told)),
             )
         finally:
             ctx._current_turn_kind = kind
@@ -658,6 +677,7 @@ class Forks:
                 self._take(fork), turn_id=turn_id,
                 outbound_recipient=channel.address if (channel := getattr(event, "channel", None)) else None,
                 **audience, **other_people.kwargs(self.other(fork)),
+                **home_box.kwargs(ctx, home_box.FREE if isinstance(event, SurfaceEvent) else home_box.for_job, *(() if isinstance(event, SurfaceEvent) else (event,))),
             )
 
     # -- who is who --------------------------------------------------------------------
