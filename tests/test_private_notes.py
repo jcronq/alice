@@ -16,8 +16,6 @@ from alice_speaking import _dispatch, call_private, daemon as daemon_module, not
 from alice_speaking.call_answer import SAID
 from alice_speaking.internal.background_task import BackgroundTaskCompleteEvent
 from alice_speaking.internal.idle import IdleEvent
-from alice_speaking.internal.surfaces import SurfaceEvent
-from alice_speaking.transports.base import DaemonContext
 from core.kernel import KernelResult
 from indexer.yaml_lite import split_frontmatter
 from tests import test_talk_session
