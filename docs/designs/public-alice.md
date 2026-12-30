@@ -102,3 +102,44 @@ two tools are in its list then already, and say that they aren't switched on.
 - `admin` and the home admins share one context, as decided. What it read in an earlier turn is still there: for that there is only the outgoing check, which reads the text.
 - Whoever can change this code can change the wall, and `admin` can. The wall is against slips and against being talked into something, not against a takeover.
 - Pages and mail read in `admin` can still carry instructions (step 8).
+
+## Next, not built: the box for a home admin who isn't the owner
+
+The shell is how she looks, searches, counts and verifies, not only how she acts. So in the turns of a home admin who isn't the owner it stays, in a wider
+version of the box the public sessions have. There are then four profiles of one box (`alice_subject/box.py`):
+
+| Profile | Shell and file tools | Reads | Writes | Network | Acts through |
+|---|---|---|---|---|---|
+| **owner** | all | everything | everything | everything | the shell itself; no box |
+| **home admin** | all | the system's programs, her skills and tools, files sent in this conversation, a view of the notes by ring | a work folder of that person | the web through a filter; nothing at home, no SSH, no docker | the hatch |
+| **subject agent** (there) | all | her own vault, the copy of her repository | her own folder; the repository if the request allows it | port 443, and what her settings name | her own four tools |
+| **public** (there) | none, only `Read` | files sent to that conversation | nothing but the harness's transcript | the model | reply, react, ask |
+
+In no box: keys, sign-ins, the people record, settings, code, the daemon's state, other sessions, unix sockets (docker is one).
+
+**Some turns inside, some outside, one session.** Each turn already starts the harness anew and resumes the session by its id. So the box is chosen for each turn,
+by code, from who began it (`Who.is_owner`), as `cli_path` is for the public sessions. Four things follow:
+
+- *The transcript* has to be there for both. The admin session gets a folder of its own for it, without the account's sign-in beside it; the token goes in by environment, as in the public box.
+- *Two boxes, one in the other.* The harness must write the transcript, but a command must not, or a boxed turn could put words into the owner's next one. Landlock can be
+  stacked: a hook rewrites each command so that it runs in a tighter box, without transcript and token.
+- *What is in the context stays in the context.* They share the session, as decided. The box limits what a turn can look up and do, not what was said there before.
+- *A turn never gets wider.* The owner's message never joins a boxed turn, and nobody else's joins his. Either gets a turn of its own.
+
+**Her own tools run in the daemon, outside of any box.** `write_file`, `edit_file`, `write_config`, `request_host_claude`, `Agent` and the like would be the way out, so in such a turn each asks
+`may`, and one that has no permission isn't there. That is also **the hatch**: a server of single steps (lights, heating, lists, calendar, books, messages), each with one permission from
+`roles.yaml` (`home.change`, `books.ask`, …; calendar and lists are new ones), looked up anew at each call and logged. The shell gets it too, as a small program with a token that is good for
+this turn only. It carries the turn's rights and no others, so it does no harm if a command reads it.
+
+**Notes by ring.** The kernel knows folders, not what stands in a note. So the box gets a folder of links to the notes that person may see (`retrieval/readers.Sight`), kept up to date from the index;
+`grep` and `wc` work on it as on the vault. A note whose ring can't be told isn't in it.
+
+**The web.** Landlock lets ports through, not places, and doesn't see UDP. So the only port is that of a small proxy that resolves names itself and refuses private addresses, and UDP is closed.
+
+**Background jobs** inherit the person and the profile, stored with the job, also over a restart: the same box, a work folder of their own, and the turn with the result is that person's, in the box again.
+So do timers, copies of the session for a finished job, and a conversation by voice. A job without a profile gets the narrowest. What needs more (code, the server) becomes a request to the owner, shown to him
+like a draft: his yes starts it as his.
+
+**What it takes**, in this order, each by itself and off: (1) the box chosen for each turn, with the inner one for commands, on both harnesses; (2) every tool of hers with a permission; (3) the
+hatch, and moving over the ordinary things that go through SSH and `gog` today; (4) the view of the notes; (5) the proxy; (6) jobs, timers and copies; (7) `compare`: such a turn runs as today, and what
+the box would have refused is written down. What exists already: the launcher, Landlock and seccomp, the transcript apart, `may`, `Sight`, and the switch with its three positions.
