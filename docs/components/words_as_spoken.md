@@ -47,5 +47,5 @@ If the count isn't the number of words, or there is none (an older console), all
 | `backend/word_times.py`, `calls/answer.py` | the times; which part of the answer goes with which sound |
 | `scripts/verify_words_as_spoken.py` | a browser with sound that is really played: the offset between each word and its tone, being stopped, failing, stuck |
 
-Measured there on 2026-12-30 (Chromium, 31 words, one tone each): a word comes within 26 ms of its tone, half of them within 10.
+Measured there on 2026-12-30 (Chromium, 31 words, one tone each): a word comes at most 28 ms before or after its tone, as a phone-sized page and as a large one.
 How exact Kokoro's lengths are against its own sound wasn't measured, and neither was a phone: with AirPods the app takes off what iOS says about the way to the ear.
