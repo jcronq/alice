@@ -153,6 +153,7 @@ packages = [
     "src/alice_speaking",
     "src/alice_mam",
     "src/alice_state_db",
+    "src/alice_subject",
     "src/alice_thinking",
     "src/hooks",
     "src/status_site",

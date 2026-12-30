@@ -110,7 +110,7 @@ Who the owner is can't be changed there.
 **Not moved:**
 
 - `speaking.other_people.lock` is still a switch of its own: the roles only stop somebody if it is on.
-  `speaking.other_people.allow` counts while the record isn't `on`; then a role with `notes.add` or `send.request` takes its place.
+  `speaking.other_people.allow` counts while the record isn't `on`; then the role `messenger` takes its place.
   Another Alice who is let in isn't held by the lock; what she may do stands in `a2a-peers.yaml`.
 - A home admin's turn isn't somebody else's turn, so nothing stops a command in it, though `server.run` isn't theirs by the
   record. She needs the shell for ordinary things in the house. To be decided before `on`.

@@ -39,5 +39,6 @@ roles:
   game player:    {may: [game.look, game.report]}
   game writer:    {may: [game.look, game.report, game.dialogue]}
   game keeper:    {may: [game.look, game.report, game.dialogue, game.change]}
+  messenger:      {may: [send.request, notes.add]}
   house:          {may: [home.look, home.change], home_admins_only: true}
   notes and files: {may: [notes.look, files.private, messages.send], home_admins_only: true}

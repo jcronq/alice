@@ -73,7 +73,7 @@ def _hers(*names: str) -> frozenset[str]:
 #: Talking. ``search_notes`` isn't here: it would refuse by itself.
 _TALK = _hers("react", "answer_in_chat", "end_call", "learn_voice", "conversation_audio") | {
     "WebSearch", "ToolSearch",
-}
+} | _hers("ask_subject_agent", "subject_agent_status", "read_subject_notes")   # these ask by themselves who it is for
 _SEND_MESSAGE = "mcp__alice__send_message"
 _JUDGED = {
     **dict.fromkeys(("Bash", "Monitor", *_hers("request_host_claude", "request_worker_reload", "request_cozylobe_reload")), SERVER),
