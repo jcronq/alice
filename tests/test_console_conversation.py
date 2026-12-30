@@ -293,7 +293,7 @@ def test_listening_sounds(house, enrolled, monkeypatch, where, on, voice_, are):
 
             await they_speak()
             assert not played                                    # nobody has been recognised yet
-            for _ in range(4):
+            for _ in range(12 if are else 4):                    # every other time, by chance, she makes none
                 await until(lambda: not talk._turns.hearing)
                 await d.h.speaks("It is locked, and it was locked all night long, as far as I can tell. " * 4)
                 await until(lambda: talk._speaking)              # the echo canceller has to hear her
