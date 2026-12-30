@@ -356,6 +356,7 @@
       clearTimeout(pause);
       bad.hidden = true;
       playing = i;
+      if (!sent && !inRow.dataset.on) { mine(i).plays = (mine(i).plays || 0) + 1; save(state); }   // how often he needed it says something, too
       player.src = urls.get(i.id);
       player.play().catch(e => { if (e.name === "NotAllowedError") quiet(); });
       paintPlaying();
@@ -485,7 +486,8 @@
     const done = data.items.filter(i => of(i).verdict).length;
     return [`${done} of ${data.items.length} judged.`, ...data.items.map(i => {
       const remark = (of(i).remark || "").replace(/\s+/g, " ").trim();
-      return `${i.name}: ${of(i).verdict || "not judged"}${remark ? `. Remark: ${remark}` : ""}`;
+      const plays = of(i).plays > 1 ? ` (played ${of(i).plays} times)` : "";
+      return `${i.name}: ${of(i).verdict || "not judged"}${plays}${remark ? `. Remark: ${remark}` : ""}`;
     })].join("\n");
   }
   function mainLink() {
