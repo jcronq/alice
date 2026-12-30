@@ -19,13 +19,14 @@ from urllib.parse import urlsplit
 from .settings import Subject
 
 _LAUNCH = pathlib.Path(__file__).with_name("box_launch.py")
-_ETC = ("alternatives", "bash.bashrc", "ca-certificates", "ca-certificates.conf", "fonts", "gai.conf", "group", "host.conf", "hosts", "ld.so.cache",
+_ETC = ("alternatives", "bash.bashrc", "ca-certificates", "ca-certificates.conf", "debian_version", "fonts", "gai.conf", "group", "host.conf", "hosts", "ld.so.cache",
         "ld.so.conf", "ld.so.conf.d", "localtime", "mime.types", "nsswitch.conf", "os-release", "passwd", "protocols",
         "resolv.conf", "services", "ssl", "timezone")
 _SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt", *(f"/etc/{n}" for n in _ETC),
            # Not /proc as a whole: the command lines of the others are in it, with what they say to whom.
            *(f"/proc/{n}" for n in ("cpuinfo", "filesystems", "loadavg", "meminfo", "stat", "uptime", "version", "sys")),
            "/sys/devices/system/cpu", "/sys/fs/cgroup", "/dev/urandom", "/dev/random", "/dev/zero")
+_FROM_HOME = ("uv", "uvx")
 #: What the model's side needs from outside, by the beginning of the name. Nothing else of the environment gets in.
 _KEEP = ("ANTHROPIC_", "CLAUDE_AGENT_SDK_", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SDK_",
          "LANG", "LC_", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
@@ -54,6 +55,8 @@ class Box:
         #: Copy of the repository on the server. Only code outside the box writes there.
         self.mirror = subject.kept / "mirror.git"
         self._run_dir = subject.kept / "run"
+        #: Programs from somebody's home folder, which itself stays closed.
+        self._bin = subject.kept / "bin"
 
     @property
     def config_dir(self) -> pathlib.Path:
@@ -62,8 +65,13 @@ class Box:
 
     def make(self) -> None:
         for folder in (self.subject.vault, self.repo, self.root / "home", self.root / "tmp", self.root / "scratch",
-                       self.config_dir, self._run_dir):
+                       self.config_dir, self._run_dir, self._bin):
             folder.mkdir(parents=True, exist_ok=True)
+        for name in _FROM_HOME:
+            link = self._bin / name
+            link.unlink(missing_ok=True)
+            if found := shutil.which(name):
+                link.symlink_to(os.path.realpath(found))
         for folder in (self.subject.folder, self.root, self.subject.kept):
             folder.chmod(0o700)
 
@@ -73,11 +81,12 @@ class Box:
         if base := os.environ.get("ANTHROPIC_BASE_URL"):
             url = urlsplit(base)
             ports.add(url.port or (443 if url.scheme == "https" else 80))
-        path = [p for p in (str(pathlib.Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin")]
+        path = [str(self._bin), str(pathlib.Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]
         return {
             "command": list(command),
             "write": [str(p) for p in (*write, *([self.repo] if changes else []))],
-            "read": [*_SYSTEM, sys.base_prefix, sys.prefix, str(self.root), str(self.mirror)],
+            "read": [*_SYSTEM, sys.base_prefix, sys.prefix, str(self.root), str(self.mirror), str(self._bin),
+                     *(os.path.realpath(p) for p in self._bin.glob("*"))],
             "ports": sorted(ports),
             "keep": list(_KEEP),
             "env": {

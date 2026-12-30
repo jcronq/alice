@@ -65,6 +65,8 @@ person may.
 - She runs as the same user as the rest. She can't read or write their files, but the kernel can't keep her from changing the mode of one. A user of her own needs a
   new image; it is the next step if that is wanted.
 - She can reach what listens on 443 in the house's network. She has no login for any of it.
+- Programs that need shared memory (a browser, locks between Python processes) don't work in the box, nor does a database outside it. The
+  tests that need them are run by the household's workers before a merge.
 - Claude Code on x86-64 Linux 6.12 or newer only. Anywhere else she doesn't start.
 - The result comes to the household's Alice in a turn of nobody's. Before guests get requests of their own, that turn has to be the Public Alice's.
 - A running request can't be steered or taken back; a second one waits for its end.
