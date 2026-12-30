@@ -20,12 +20,12 @@ websockets = pytest.importorskip("websockets")
 uvicorn = pytest.importorskip("uvicorn")
 
 from tests.test_alice_console_calls import (  # noqa: E402,F401
-    KATES, ROBIN, ROBINS, House, enrolled, hears, house, no_fillers, run, session, tone, until, voice,
-    words)
+    KATES, ROBIN, ROBINS, House, enrolled, hears, house, in_real_time, no_fillers, run, session, spoken, tone, until,
+    voice, words)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apps" / "alice-console" / "scripts"))
 from backend import listening  # noqa: E402
-from backend.calls import audio  # noqa: E402
+from backend.calls import audio, phrases  # noqa: E402
 from backend.conversation import door, sound  # noqa: E402
 from conversation_client import Client  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
@@ -42,10 +42,11 @@ class Desk:
 
     def __init__(self, h: House, says="All right.", quick=False, on=("robin", "sam"), wait=0.0) -> None:
         self.h, self.says, self.quick, self.on = h, says, quick, on
-        self.asked, self.wait, self.clients = [], wait, []
+        self.asked, self.wait, self.clients, self.system = [], wait, [], []
 
-    async def model(self, _name, _system, messages):
+    async def model(self, _name, system, messages):
         self.asked.append(messages[-1]["content"])
+        self.system.append(system)
         await asyncio.sleep(self.wait)
         for word in self.says.split():
             yield word + " "
@@ -91,14 +92,141 @@ class Desk:
         return self.h.bridge.talks.get(who)
 
 
+async def greeted(d, c, who="robin"):
+    """She has said hello, and it is over."""
+    await until(lambda: "sound" in c.first)
+    await until(lambda: not c.loud and not d.talk(who)._speaking and c.states[-1] in ("listening", "waiting"))
+    c.mark()
+
+
+def hellos(spoken):
+    return [text for _, kind, text in spoken if kind == "greeting"]
+
+
+@pytest.mark.parametrize("run", [run, in_real_time])
+def test_he_begins_and_she_says_hello(house, spoken, monkeypatch, run):
+    """At once, from sound made beforehand, however slow the voice is. It is no message and no answer."""
+    async def go():
+        async with Desk(house) as d:
+            every = {h for hour in range(24) for h in phrases.hellos(hour)}
+            await until(lambda: all(d.h.bridge._phrases.sound(h) is not None for h in every))
+            monkeypatch.setattr(voice.FakeTTS, "synth", lambda *_a: time.sleep(30))
+            for n in range(1, 5):
+                pressed = time.monotonic()
+                c = await d.client()
+                stands = time.monotonic()
+                await until(lambda: "sound" in c.first, 3)
+                print(f"greeting: {c.first['sound'] - pressed:.3f} s after connecting, {c.first['sound'] - stands:.3f} s after ready")
+                assert c.first["sound"] - stands < 0.6
+                await greeted(d, c)
+                assert len(hellos(spoken)) == n
+            await asyncio.sleep(1)
+            said = hellos(spoken)
+            assert len(spoken) == 4 and set(said) <= every and all(a != b for a, b in zip(said, said[1:]))
+            assert not d.h.posts and not d.talk()._owed and not d.talk()._answers and not d.h.log(None).exists()
+
+    run(go())
+
+
+def test_hellos_are_short_and_name_nobody():
+    for hour in range(24):
+        some = phrases.hellos(hour)
+        assert len(set(some)) == len(some) >= 4 and all(2 <= len(h.split()) <= 5 for h in some)
+    assert "Good morning." in phrases.hellos(8) and "Good morning." not in phrases.hellos(20)
+
+
+@pytest.mark.parametrize("quick", [False, True])
+def test_she_knows_that_she_said_hello(house, hears, no_fillers, spoken, quick):
+    async def go():
+        house.reply = "" if quick else "All good here."
+        async with Desk(house, quick=quick) as d:
+            c = await d.client()
+            await greeted(d, c)
+            [hello] = hellos(spoken)
+            for n, text in enumerate(("hello alice how are you", "and the garage door"), 1):
+                hears(text)
+                c.say(words(text)[::3].tobytes())
+                await until(lambda: len(d.h.posts) == n)
+                await until(lambda: sum(kind == "answer" for _, kind, _ in spoken) >= n)
+                await until(lambda: c.states[-1] == "listening")
+            if quick:
+                assert d.h.about[0]["quick"]["lines"] == [{"by": "quick", "text": hello, "owed": False}]
+                assert d.system[0].count("Don't greet Robin a second time") == 1
+            else:
+                assert d.h.greeted == [hello, ""]                    # until she has answered
+
+    run(go())
+
+
+@pytest.mark.parametrize("early", [0.0, 0.5])
+def test_he_speaks_at_once(house, hears, no_fillers, spoken, early, monkeypatch):
+    """She leaves it out, or stops."""
+    if early:
+        monkeypatch.setattr(phrases, "hellos", lambda _hour: ("x" * 200, "y" * 200))      # 1.5 s of beep
+
+    async def go():
+        async with Desk(house) as d:
+            c = await d.client()
+            await asyncio.sleep(early)
+            hears("what about the garage door")
+            c.say(words("what about the garage door")[::3].tobytes())
+            if early:
+                await until(lambda: "stop" in c.first, 3)
+            await until(lambda: d.h.posts)
+            await until(lambda: any(kind == "answer" for _, kind, _ in spoken))
+            await asyncio.sleep(2)
+            assert d.h.posts == [("what about the garage door", None)]
+            assert len(hellos(spoken)) == (1 if early else 0) and not any(sp.kind == "greeting" for sp in d.talk()._speech)
+            assert d.h.greeted == hellos(spoken) + [""] * (not early)
+
+    run(go())
+
+
+def test_her_hello_comes_back_from_the_loudspeaker(house, hears, no_fillers, monkeypatch):
+    monkeypatch.setattr(phrases, "hellos", lambda _hour: ("Hey, what's up?", "Hey what's up?"))
+
+    async def go():
+        async with Desk(house) as d:
+            c = await d.client()
+            await until(lambda: "sound" in c.first)
+            hears("hey what's up")
+            c.say(words("hey what's up")[::3].tobytes())
+            await asyncio.sleep(4)
+            assert not d.h.posts and not d.talk()._owed
+            hears("is the door locked")                              # and he is heard as ever
+            c.say(words("is the door locked")[::3].tobytes())
+            await until(lambda: d.h.posts == [("is the door locked", None)])
+
+    run(go())
+
+
+def test_no_second_hello_when_the_line_comes_back(house, spoken):
+    async def go():
+        async with Desk(house) as d:
+            c = await d.client()
+            await greeted(d, c)
+            await c.drop()
+            await asyncio.sleep(1)
+            again = await d.client(resume=c.id)
+            await asyncio.sleep(2)
+            assert len(hellos(spoken)) == 1 and "sound" not in again.first
+            new = await d.client(again=True)                         # too late for that: the client began anew by itself
+            await asyncio.sleep(2)
+            assert new.id != c.id and len(hellos(spoken)) == 1 and "sound" not in new.first
+            await d.client()                                         # and he has pressed the button
+            await until(lambda: len(hellos(spoken)) == 2)
+
+    run(go())
+
+
 def test_a_question_and_an_answer(house, tmp_path, caplog):
     caplog.set_level(logging.DEBUG)
 
     async def go():
         async with Desk(house) as d:
             c = await d.client()
-            await asyncio.sleep(0.5)
-            assert not c.loud and c.states == ["listening"]           # nobody is greeted
+            await greeted(d, c)
+            c.states[:] = ["listening"]
             c.say(mic(1.6))
             await until(lambda: c.loud)
             assert d.h.posts == [(SAYS, None)] and d.h.about[0]["place"] == "console"
@@ -148,6 +276,7 @@ def test_talking_over_her_and_tapping_stop(house, hears, no_fillers):
         house.reply = " ".join(["This is one of many long sentences that she has to say today."] * 12)
         async with Desk(house) as d:
             c = await d.client()
+            await greeted(d, c)
 
             def say(text):
                 hears(text)
@@ -176,6 +305,7 @@ def test_the_line_drops_and_comes_back(house, monkeypatch):
         house.reply = " ".join(["This is one of many long sentences that she has to say today."] * 6)
         async with Desk(house) as d:
             c = await d.client()
+            await greeted(d, c)
             c.say(mic(1.6))
             await until(lambda: c.loud)
             talk = d.talk()
@@ -315,6 +445,7 @@ def test_something_else_takes_the_sound(house, hears, no_fillers):
         house.reply = " ".join(["This is one of many long sentences that she has to say today."] * 5)
         async with Desk(house) as d:
             c = await d.client()
+            await greeted(d, c)
             hears("how was your day")
             c.say(words("how was your day")[::3].tobytes())
             await until(lambda: c.loud)

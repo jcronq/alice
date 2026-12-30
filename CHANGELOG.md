@@ -80,6 +80,9 @@ features, and the first one when an update needs real work from you.
   their own there, and only they can list, hear or delete what is in it. Never Fireside, table mode, calls
   with others, or what wasn't meant for her while she waits for her name (`docs/components/kept_audio.md`).
 - **Table mode's audio isn't kept any more**, not even for finding out why something was misheard.
+- **Whoever answers says hello first.** Begin a conversation with her, by phone or through the conversation engine,
+  and she opens it with two to four words, "Hey, what's up?" or "Good morning."; no longer with your name and two sentences. When she
+  rings you, she waits for your hello, and asks whether you are there if none comes (`docs/components/conversation.md#who-says-hello`).
 - **An Alice who helps in somebody else's house** can change the pages of its Home Assistant, go through setup screens and
   start repairs, when somebody there asks: `tools/household-ha`. Everything is shown first, written down and, except for
   repairs, can be taken back. Passwords stay with the people. Nothing is installed by itself.

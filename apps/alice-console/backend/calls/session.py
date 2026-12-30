@@ -31,7 +31,7 @@ from .keep import Keep
 from .kept import Kept
 from .live import Draft
 from .names import her_name
-from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting, is_goodbye, is_hello
+from .phrases import CHECKS, ELSEWHERE, FILLERS, THERE, Phrases, is_goodbye, is_hello
 from .private import NEUTRAL, SAID, Texts, said, somebody_else, surely_not
 from .turns import Turns, now_ms
 from .quick import model as quick_model
@@ -46,7 +46,7 @@ PATH_CHECK_S = 2.0           # signal-call-tunnel says how the sound may go, or 
 CONNECT_S = 8.0              # they called and we accepted: the line is up within a second, or not at all
 GREET_AFTER_S = 0.2          # their phone needs a moment too, and would swallow the first word
 HELLO_PAUSE_S = 0.4          # she has called: so long after their "Hello?" she says why
-HELLO_WAIT_S = 2.5           # …and so long after they picked up if they say nothing
+HELLO_WAIT_S = 2.5           # …they say nothing: so long after they picked up she asks whether they are there, and after that says why
 FILL_AFTER_S = (3.5, 9.0)    # no answer this long after their turn: say something short, twice at most
 ONSET_HOLD_S = 1.5           # an answer waits this long at most for a sound that may be the caller
 IDLE_S = 300.0               # nobody has said anything for this long: hang up
@@ -177,7 +177,7 @@ class Call:
         self.who, self.call_id = who, call_id
         self._max_s = max_s
         self._warned = False
-        self.outgoing = call_id is None
+        self.outgoing = call_id is None        # she has begun it. Whoever answers says hello first (_first_words)
         self._deps, self._folder, self._signal = deps, folder, signal
         self._opening = opening
         self._answer_s = answer_s
@@ -222,6 +222,9 @@ class Call:
         self._to_make: asyncio.Queue[Speech] = asyncio.Queue()
         self._speech: deque[Speech] = deque()    # what she still has to say, in order
         self._first: Speech | None = None        # why she calls, until they have said hello
+        self._there: tuple[float, Speech] | None = None      # …when she asked whether they are there
+        self._hello_said = ""                    # her greeting, once it was heard, until she has answered something
+        self._over_hello: set[str] = set()       # streams that began while she said it
         self._now: Speech | None = None          # what she is saying
         self._ahead: dict[str, asyncio.Task] = {}    # sentences she may say: their sound
         self._began_to = 0.0           # when she began to speak
@@ -348,12 +351,10 @@ class Call:
             await self._start_turns()
             self._spawn(self._prepare())
             # Ready by the time they can hear it.
-            first = self._opening or greeting(self.who.name)
-            if self.outgoing:                  # who is called speaks first
-                self._first = self._make(Speech(first, "answer"))
+            self._first_words()
+            if self.outgoing:
                 self._spawn(self._check_path())
             else:
-                self.say(first, "greeting")
                 self._keep.announce(self.say)
                 if not await self._check_path():
                     return
@@ -380,7 +381,7 @@ class Call:
             for part in (self._speak(), self._mind(), self.player.begin()):
                 self._spawn(part)
             if self.duo is not None:
-                self.duo.start("" if self.outgoing else first)
+                self.duo.start()
                 self._spawn(self._remember())
             await over
         except Exception as e:  # noqa: BLE001 — whatever it was, hang up below
@@ -392,6 +393,14 @@ class Call:
         finally:
             # "signal:…": Signal ended it, so there is nothing left to hang up.
             await asyncio.shield(self._clean_up(hang_up=not self.reason.startswith("signal:")))
+
+    def _first_words(self) -> None:
+        """Whoever answers says hello first. If they have begun it, that is she. If she has, she
+        waits for theirs, and then says why (:meth:`_open`)."""
+        if self.outgoing:
+            self._first = self._make(Speech(self._opening or self._phrases.hello(self.who.id), "answer"))
+        else:
+            self.say(self._phrases.hello(self.who.id), "greeting")
 
     async def _start_turns(self) -> None:
         self._turns = await Turns.start(self._interrupt, self._wait_ms, self._listening_sounds())
@@ -803,6 +812,8 @@ class Call:
                 self._stream = stream_stt.StreamSession(e["id"], voice.engines()[0], vad.vad())
                 self._stream.keep = self._keep.from_here()
                 self._stream_from = self._samples - len(x)
+                if self._now is not None and self._now.kind == "greeting":
+                    self._over_hello.add(e["id"])
                 # The first word stops her, or is their hello.
                 self._stream.eager = (self._speaking or bool(self._owed) or self._answering
                                       or self._first is not None)
@@ -825,6 +836,8 @@ class Call:
                     continue                   # "pause": done, and she has said so
                 if self.duo is not None and self._first is None:     # else she says first why she calls
                     self.duo.ahead(e["text"], self._likely)
+            elif do == "send" and self._own_hello(e):
+                await self._turns.ask("unsaid", turn=e["turn"])
             elif self.ended and do in ("send", "check"):       # nobody is there to be told that she hears them
                 if do == "send":
                     await self._said_last(e["text"], e["turn"], e.get("tokens") or [], bool(e.get("open")))
@@ -833,6 +846,7 @@ class Call:
                     self._unwritten.add(e["turn"])
                 self._begun_private = self._heard_some = False
                 self._over_her = False
+                self._too_late_for_hello()
                 self.player.they_said(e["turn"])
                 if self._end_at is not None and _BYE.fullmatch(e["text"].strip()):
                     self._active_at = time.monotonic()     # and she hangs up
@@ -854,6 +868,7 @@ class Call:
                         self._open(asked=True)
             elif do == "check":                    # "can you hear me?"
                 self._over_her = False
+                self._too_late_for_hello()
                 if self._first is not None:
                     await self._begin(self._heard_text[1])
                 elif not self._answering:          # else they can hear her
@@ -916,6 +931,19 @@ class Call:
         if not self._audio.rolling:
             await self._audio.aside(pcm)
 
+    # ── they have begun, and she says hello ──
+
+    def _too_late_for_hello(self) -> None:
+        """They were quicker."""
+        for sp in self._speech:
+            sp.dropped |= sp.kind == "greeting" and not sp.begun
+
+    def _own_hello(self, e: dict[str, Any]) -> bool:
+        """Is that only her greeting, come back from their loudspeaker? It is the first sound there is,
+        and an echo canceller has yet to learn."""
+        return (bool(self._over_hello.intersection(e.get("ids") or ()))
+                and not without_hers([[w] for w in e["text"].split()], self._hello_said))
+
     # ── she has called, and they speak first ──
 
     async def _hello(self, s: stream_stt.StreamSession, out: dict[str, Any]) -> bool:
@@ -937,6 +965,8 @@ class Call:
         """She says why she calls. Like an answer: a noise only holds it up, and if
         they talk over it, it is known how much they heard."""
         first, self._first = self._first, None
+        for sp in self._speech:                # she needn't ask any more whether they are there
+            sp.dropped |= sp.kind == "filler" and not sp.begun
         a = self._answers[0] = Answer(0, uuid.uuid4().hex, self._turns.split, lambda _raw: first)
         a.text, a.open = first.text, False
         a.parts.append(first)
@@ -965,6 +995,8 @@ class Call:
         times = self._taken(text, turn, who)
         answers = about.pop("answers", ())
         waits = [asyncio.create_task(a.noted.wait()) for a in answers]
+        if self._hello_said and self.duo is None:      # else it is in the call so far
+            about["greeted"] = self._hello_said
         real = self._on_paper(text, turn, about, [a for a in answers if self.unwritten(a)])
         if waits:                                  # first in the chat, what was said first
             _, late = await asyncio.wait(waits, timeout=NOTED_S)
@@ -1035,8 +1067,6 @@ class Call:
         self._owed.add(turn)
         self._words[turn], self._said_by[turn] = text, who
         self._quiet_since, self._filled = time.monotonic(), 0
-        for sp in self._speech:                    # too late to say hello
-            sp.dropped |= sp.kind == "greeting" and not sp.begun
         times = self._times[turn] = {"end": self._heard_until, "cut": self._cut_at, "send": now_ms()}
         return times
 
@@ -1256,8 +1286,8 @@ class Call:
         return (any(a.parts and not a.settled and not a.said for a in self._answers.values())
                 or any(sp.kind == "answer" and not sp.dropped and not sp.said for sp in self._speech))
 
-    def _fill(self, phrases: tuple[str, ...]) -> None:
-        self.say(self._phrases.pick(phrases), "filler")
+    def _fill(self, phrases: tuple[str, ...]) -> Speech:
+        return self.say(self._phrases.pick(phrases), "filler")
 
     def _hush(self) -> None:
         """They talk over her: she is quiet. An answer is kept until it is clear
@@ -1347,9 +1377,11 @@ class Call:
         if not self._turns.can_speak:
             return False
         # A sound that has just begun may be them. If she started now, they would
-        # stop her and never hear it. Any noise will do for that, so not for long.
-        return (not self._onset or sp.kind == "greeting"
-                or time.monotonic() - sp.ready_at > ONSET_HOLD_S)
+        # stop her and never hear it. Any noise will do for that, so not for long. Her
+        # greeting waits only for a voice: a line often opens with a noise.
+        begins = self._ear is not None and self._ear.lately if sp.kind == "greeting" else self._onset
+        return (not begins
+                or time.monotonic() - max(sp.ready_at, self._began_at) > ONSET_HOLD_S)
 
     async def _speak(self) -> None:
         await asyncio.sleep(GREET_AFTER_S)
@@ -1408,11 +1440,15 @@ class Call:
             return
         sp.begun = True
         if sp.kind == "answer":
+            self._hello_said = ""
             self._words = {t: w for t, w in self._words.items() if t > sp.turn}
             if sp.turn:
                 self._voices.answered()
         if sp.kind == "greeting":
             log.info("calls: greeting %d ms after connecting", (time.monotonic() - self._began_at) * 1000)
+            self._hello_said = sp.text
+            if self.duo is not None:
+                self.duo.greeted(sp.text)
         elif sp.kind == "filler" and self._times:
             self._times[max(self._times)].setdefault("filler", now_ms())
         elif sp.kind == "answer" and sp.turn in self._times:
@@ -1458,6 +1494,11 @@ class Call:
         """Is a sentence of hers under way?"""
         return any(a.writing for a in self._answers.values())
 
+    @property
+    def _quiet_from(self) -> float:
+        """She has called: since when has she been waiting for a word of theirs?"""
+        return self._began_at if self._there is None else self._there[0] + self._there[1].length / RATE
+
     async def _mind(self) -> None:
         while True:
             await asyncio.sleep(0.1)
@@ -1469,8 +1510,11 @@ class Call:
                 if not a.settled and a.said:
                     self._settle(a, "said")
             if (self._first is not None and self._turns.can_speak and not (self._stream and self._stream.words)
-                    and now - self._began_at > HELLO_WAIT_S + (ONSET_HOLD_S if self._turns.onset else 0)):
-                self._open()                       # nobody says anything
+                    and now - self._quiet_from > HELLO_WAIT_S + (ONSET_HOLD_S if self._turns.onset else 0)):
+                if self._there is None:            # nobody says anything
+                    self._there = now, self._fill(THERE)
+                else:
+                    self._open()
             busy = self._busy
             left = self._began_at + self._max_s - now
             if self._end_at is not None:

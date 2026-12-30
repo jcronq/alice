@@ -29,12 +29,14 @@ class _NoMinutes:
 
 
 class Conversation(Waits):
-    def __init__(self, *a: Any, person: str = "", client: str = "app", **kw: Any) -> None:
-        """``person``: as they sign in to the console. ``client``: "app" or "web"."""
-        self.person = person
+    def __init__(self, *a: Any, person: str = "", client: str = "app", again: bool = False, **kw: Any) -> None:
+        """``person``: as they sign in to the console. ``client``: "app" or "web". ``again``: nobody has
+        begun anything, the client goes on after its line was gone for too long."""
+        self.person, self._again = person, again
         super().__init__(*a, max_s=float("inf"), **kw)
         self._keep = Keep(person, own=True, client=client, call=self.words.id, whose=self.words.person)
         self._talk = _NoMinutes()              # type: ignore[assignment]
+        self.outgoing = False                  # they have begun it
         self.id = uuid.uuid4().hex
         self._audio: ClientAudio = ClientAudio()      # type: ignore[assignment]
         self.state = ""
@@ -53,10 +55,12 @@ class Conversation(Waits):
                 self.go_private()
             self._listening = self._spawn(self._listen(), self._ears)
             self._spawn(self._read_chat(), self._ears)
+            if not self._again:
+                self._first_words()
             for part in (self._prepare(), self._speak(), self._mind(), self._show(), self.player.begin()):
                 self._spawn(part)
             if self.duo is not None:
-                self.duo.start("")             # they speak first
+                self.duo.start()
                 self._spawn(self._remember())
             self.sound.tell(type="ready", v=1, id=self.id, resume_s=self._resume_s, still=True)
             await self._over.wait()
