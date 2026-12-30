@@ -42,6 +42,11 @@ _OLD_S = 2 * 86400.0
 _OLD_LOGS_S = 30 * 86400.0
 
 
+#: What of the owner's settings counts here too: how the shared session is kept, and what stands in its prompt.
+_SETTINGS = ("enabledPlugins", "extraKnownMarketplaces", "outputStyle", "language", "cleanupPeriodDays", "autoCompactEnabled", "autoCompactWindow", "autoMemoryEnabled",
+             "alwaysThinkingEnabled", "effortLevel", "includeCoAuthoredBy", "attribution")
+
+
 def claude_home() -> pathlib.Path:
     return pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude")
 
@@ -186,7 +191,7 @@ class Turn:
             settings = {}
         # Not the hooks: they are programs that belong outside.
         _private(own / "settings.json", json.dumps({
-            **{k: v for k, v in settings.items() if k in ("enabledPlugins", "extraKnownMarketplaces", "outputStyle", "language")},
+            **{k: v for k, v in settings.items() if k in _SETTINGS},
             "autoMemoryDirectory": str(sessions / "memory")}))
         instructions = [str(f) for d in (pathlib.Path(cwd).resolve(), *pathlib.Path(cwd).resolve().parents)
                         for f in (d / "CLAUDE.md", d / "CLAUDE.local.md", d / ".claude" / "CLAUDE.md", d / ".claude" / "rules") if f.exists()]

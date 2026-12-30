@@ -60,6 +60,9 @@ def asker(daemon: Any) -> Asker:
         raise CantAsk("an agent only works for somebody, and this turn isn't of one person. Do it when one of them asks for it")
     person = now.people[0]
     way = next((w for h, w in (("voice", "voice"), ("call", "calls")) if h in now.heard), "") or _WAYS.get(daemon._current_turn_kind or "", "")
+    whose = getattr(daemon, "_turn_whose", None)
+    if getattr(whose, "free", True) is False and whose.way:
+        way = whose.way                  # a reminder set by voice is no message on Signal
     if not way:
         raise CantAsk("it can't be told how they reached you. They should ask on Signal or in the app")
     where = "group " + hashlib.sha256(now.group[0].encode()).hexdigest()[:8] if now.group else f"with {person}"

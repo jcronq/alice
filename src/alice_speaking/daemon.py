@@ -1312,6 +1312,7 @@ class SpeakingDaemon:
         box_is = box.mode if box is not None else home_box_module.OFF
         self._turn_whose = home_box_module.FREE if box_is == home_box_module.OFF else whose or home_box_module.NOBODY_KNOWN
         self._turn_room = None
+        held = box_is == home_box_module.ON and not self._turn_whose.free and not self._turn_whose.words_only
         self._turn_looked = getattr(self, "_turn_looked_before", False)
         if other is not None and other.held and self._others_locked:
             name = getattr(getattr(getattr(self, "_personae", None), "user", None), "name", "")
@@ -1335,6 +1336,8 @@ class SpeakingDaemon:
         calls = getattr(self, "_calls", None)
         if calls is not None:
             calls.new_turn(turn_id)
+            if held:
+                calls.held_by(self._turn_whose.person)       # one answer to "whose turn is it", also for what asks elsewhere
         if forks is not None and not silent:
             brief, preface = forks.brief(voice=bool(voice_mode)), self._turn_preface
             self._turn_preface = ""
@@ -1342,6 +1345,8 @@ class SpeakingDaemon:
         owners = getattr(self, "noted", None)
         if owners is not None:
             owners.begin(turn_id)
+        if held and owners is not None:
+            owners.held_by(self._turn_whose.person)
         if cue_query:
             cue_query = dataclasses.replace(cue_query, sight=self._sight())
         private_notes_module.began(self)
@@ -1371,7 +1376,7 @@ class SpeakingDaemon:
         went_through = False
         group = getattr(self, "_turn_group", None)      # one may join in the middle
         try:
-            if box_is == home_box_module.ON and not self._turn_whose.free and not self._turn_whose.words_only:
+            if held:
                 self._turn_room = self.turn_runner.room = await box.begin(self, self._turn_whose, turn_id)
                 prompt = self._turn_room.notice + prompt
             text = await self.turn_runner.run_turn(
@@ -1391,7 +1396,8 @@ class SpeakingDaemon:
             if self._turn_room is not None:
                 self._turn_room.over()
                 self.turn_runner.room = self._turn_room = None
-            self._last_whose, self._turn_whose = self._turn_whose, home_box_module.FREE
+            # A call that comes too late belongs to nobody, not to the owner.
+            self._last_whose, self._turn_whose = self._turn_whose, home_box_module.NOBODY_KNOWN if box_is == home_box_module.ON else home_box_module.FREE
             if forks is not None:
                 forks.turn_over(went_through)
                 forks.lock.release(one_at_a_time_module.MAIN)
@@ -2912,7 +2918,8 @@ class SpeakingDaemon:
             return {}
 
         tool_input = input_data.get("tool_input") or {}
-        description = (tool_input.get("description") or "").strip() or "background task"
+        # One line: it goes into the headers of notes.
+        description = " ".join((tool_input.get("description") or "").split()) or "background task"
         prompt = (tool_input.get("prompt") or "").strip()
         if not prompt:
             log.warning(
@@ -2963,7 +2970,7 @@ class SpeakingDaemon:
         box, room = self.home_box, self._turn_room
         if room is not None:
             return await room.judge(tool, given)
-        if whose.words_only or box.on:
+        if box.on:
             box.told("tool", whose, tool=tool)
             return home_box_module.said("Not done: only words are wanted in this turn.")
         box.compare(whose, tool, given, self)
@@ -3016,7 +3023,7 @@ class SpeakingDaemon:
         :mod:`.internal.bg_command`. Returns the hook output whose reason
         is what the model sees as the tool result."""
         handle = f"bg-{uuid.uuid4().hex[:12]}"
-        description = (tool_input.get("description") or "").strip() or (
+        description = " ".join((tool_input.get("description") or "").split()) or (
             "background command"
         )
         channel = self._current_reply_channel

@@ -46,7 +46,7 @@ log = logging.getLogger(__name__)
 
 LOOK_S = 15.0
 #: Signal folds longer messages.
-MOST_ASKED = 1500
+MOST_ASKED, MOST_LINES = 1500, 15
 _PUBLIC_CODE = "origin/master"
 
 NOTICE = (
@@ -516,7 +516,7 @@ class HomeBox:
         owner = people.record.owner if people is not None else ""
         name = self._name_of(grant.whose)
         # He says yes to what he sees. So all of it has to be there to see, on one screen, and nothing in it that shows as something else.
-        if len(text) > MOST_ASKED or re.search(r"\n\s*\n\s*\n", text) or any(not (c.isprintable() or c == "\n") for c in title + text):
+        if len(text) > MOST_ASKED or re.search(r"\n\s*\n\s*\n", text) or text.count("\n") > MOST_LINES or any(map(_looks_like_nothing, title + text)):
             raise No(f"it has to be plain text of at most {MOST_ASKED} characters, without empty stretches, so that he sees all of it")
         waiting = [w for w in self.asked.all if w.over.asked_by == grant.whose.person]
         if len(waiting) >= 10:
@@ -696,6 +696,11 @@ class TheirTurns:
 _NEEDS_MORE = frozenset(("ssh scp sftp rsync docker podman sudo su systemctl s6-svc s6-rc gh gog gcal signal-cli notify status-chat status-reply status-review cozyhem cozyhem-curl "
                          "theater event-log task canvas-publish grand-alice mosquitto_pub mosquitto_sub crontab at nc ncat ping dig nslookup claude pi kill pkill killall ps").split())
 _AT_HOME = re.compile(r"\b(?:localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|[\w-]+\.(?:local|lan|home|internal))\b", re.I)
+
+
+def _looks_like_nothing(c: str) -> bool:
+    """A character that doesn't show, or shows as a gap, beside the ordinary space and the end of a line."""
+    return c not in " \n" and (not c.isprintable() or c.isspace() or c in "\u2800\u3164\u115f\u1160\uffa0\u034f" or 0xFE00 <= ord(c) <= 0xFE0E)
 
 
 def _name(tool: str) -> str:

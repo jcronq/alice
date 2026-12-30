@@ -46,7 +46,7 @@ import pathlib
 import re
 import socket
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Optional
 
 from core.config.model_aliases import resolve_model
@@ -649,6 +649,11 @@ class Calls:
     def new_turn(self, turn_id: str) -> None:
         expected, self._expected = self._expected, None
         self._turn = expected if expected is not None and expected.turn_id == turn_id else None
+
+    def held_by(self, person: str) -> None:
+        """The running turn is ``person``'s, in a closed room (:mod:`.home_box`): it can ring for nobody else."""
+        if self._turn is not None and self._turn.person != person:
+            self._turn = replace(self._turn, person=person) if person else None
 
     def end_turn(self) -> None:
         self._turn = None

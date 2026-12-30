@@ -111,7 +111,7 @@ def _interrupted_snapshot(
         return None
     runner.last_interrupted = None
     whose = getattr(ctx, "_last_whose", None)
-    if isinstance(whose, home_box.Whose) and not whose.free:
+    if isinstance(whose, home_box.Whose) and not whose.free and ctx.home_box.on:
         ctx.home_box.was_interrupted(whose, inbound)         # for their next turn, not for whoever writes next
         return reason
     note = getattr(runner, "note_interrupted", None)
@@ -2719,6 +2719,7 @@ async def handle_idle(ctx: DaemonContext, event: "IdleEvent") -> None:
     calls = getattr(ctx, "_calls", None)
     unnoted = calls is not None and calls.private.went_quiet(
         calls.person(event.transport, event.address), (event.transport, event.address))
+    whose = home_box.kwargs(ctx, home_box.for_flush, event)          # before the next line, which takes away who has spoken
     note_owner.expect(ctx, turn_id, note_owner.of_flush, event, unnoted=unnoted)
     try:
         await ctx._run_turn(
@@ -2727,7 +2728,7 @@ async def handle_idle(ctx: DaemonContext, event: "IdleEvent") -> None:
             outbound_recipient=None,
             silent=True,
             **soul.kwargs(ctx, soul.NOBODY),  # it sends nothing
-            **home_box.kwargs(ctx, home_box.for_message, transport=event.transport, native_id=event.address),
+            **whose,
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("idle flush failed for %s", event.sender_name)

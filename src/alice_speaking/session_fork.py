@@ -470,10 +470,10 @@ class Forks:
         reader = self._reader(voice)
         if reader:
             # Not into an answer she is speaking: it waits for a pause.
-            mine = [] if voice else [f for f in self._records if self._person(f) == reader]
+            mine = [] if voice else [f for f in self._records if self._person(f) == reader and self._same_room(f)]
             out += [self._take(f) for f in mine]
             fork = self.running
-            if fork is not None and fork.handle not in self._told_of and self._person(fork) == reader:
+            if fork is not None and fork.handle not in self._told_of and self._person(fork) == reader and self._same_room(fork):
                 self._told_of.add(fork.handle)
                 out.append(f"[A copy of you is at work beside you: `{fork.handle}`, on {fork.about}. It talks to nobody. You get its "
                            "record when it is through, and what is to be said is up to you. If a message changes what it should do, tell it with steer_worker; "
@@ -488,6 +488,13 @@ class Forks:
         if to and (news := self.said.news(MAIN, to)):
             out.append("[The copy of you has just told the same person:\n" + "\n".join(f"- {x}" for x in news) + "]")
         return "\n\n".join(out)
+
+    def _same_room(self, fork: Fork) -> bool:
+        """What came of a job in a closed room (:mod:`.home_box`) isn't put into a turn that has none, or somebody else's."""
+        d = self._d
+        if not d.home_box.on or not isinstance(fork.event, BackgroundTaskCompleteEvent):
+            return True
+        return home_box.for_job(d, fork.event).same(d._turn_whose)
 
     def _reader(self, voice: bool) -> str:
         """Principal id if this main turn is read by one person and nobody else."""

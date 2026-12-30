@@ -82,6 +82,9 @@ def build(
         if not pattern:
             return _err("pattern required")
 
+        if held() and (".." in pattern.split("/") or pattern.startswith("/")):
+            return _ok(f"(no match for {pattern} under cortex-memory/ or memory/)")      # before anything is walked through
+
         matches: list[Path] = []
         for root_name in _ROOTS:
             root = mind_dir / root_name

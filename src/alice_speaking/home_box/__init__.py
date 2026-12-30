@@ -7,8 +7,8 @@ daemon. See ``docs/components/home_admin_box.md``.
 """
 
 from .gate import HomeBox, TheirTurnEvent, TheirTurns, said
-from .whose import (COMPARE, FREE, NOBODY_KNOWN, OFF, ON, WORDS_ONLY, Whose, for_chat, for_event, for_job, for_message, for_person, for_surface, kwargs, mode_of,
+from .whose import (COMPARE, FREE, NOBODY_KNOWN, OFF, ON, WORDS_ONLY, Whose, for_chat, for_event, for_flush, for_job, for_message, for_person, for_surface, kwargs, mode_of,
                     to_json, together)
 
-__all__ = ["COMPARE", "FREE", "HomeBox", "NOBODY_KNOWN", "OFF", "ON", "TheirTurnEvent", "TheirTurns", "WORDS_ONLY", "Whose", "for_chat", "for_event",
+__all__ = ["COMPARE", "FREE", "HomeBox", "NOBODY_KNOWN", "OFF", "ON", "TheirTurnEvent", "TheirTurns", "WORDS_ONLY", "Whose", "for_chat", "for_event", "for_flush",
            "for_job", "for_message", "for_person", "for_surface", "kwargs", "mode_of", "said", "to_json", "together"]

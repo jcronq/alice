@@ -165,6 +165,14 @@ def for_job(ctx: Any, event: Any) -> Whose:
     return for_person(ctx, asked_by, "voice") if asked_by else FREE
 
 
+def for_flush(ctx: Any, event: Any) -> Whose:
+    """A conversation has gone quiet. The address may be a group's or a thread's, so it goes by who has spoken in it."""
+    spoke = ctx.noted.spoke((event.transport, event.address))
+    if not spoke:
+        return for_message(ctx, transport=event.transport, native_id=event.address)
+    return together(for_person(ctx, p, event.transport) for p in spoke)
+
+
 def for_event(ctx: Any, event: Any) -> Whose:
     """Whose message this is that wants to join a running turn."""
     try:
@@ -197,5 +205,5 @@ def from_json(doc: Any) -> Optional[Whose]:
     return Whose(**doc) if isinstance(doc, dict) else None
 
 
-__all__ = ["COMPARE", "FREE", "NOBODY_KNOWN", "OFF", "ON", "WORDS_ONLY", "Whose", "for_chat", "for_event", "for_job", "for_message", "for_person",
+__all__ = ["COMPARE", "FREE", "NOBODY_KNOWN", "OFF", "ON", "WORDS_ONLY", "Whose", "for_chat", "for_event", "for_flush", "for_job", "for_message", "for_person",
            "for_surface", "from_json", "kwargs", "mode", "mode_of", "to_json", "together"]
