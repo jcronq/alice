@@ -86,7 +86,8 @@ def test_what_only_looks_really_runs(garden) -> None:
 
 
 def test_git_looks_and_changes_nothing(garden) -> None:
-    git = ["git", "-C", str(garden), "-c", "user.name=x", "-c", "user.email=x@x"]
+    # A newer git tidies up in the background after a commit, and that is a change too.
+    git = ["git", "-C", str(garden), "-c", "user.name=x", "-c", "user.email=x@x", "-c", "maintenance.auto=false"]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "add", "beds.txt"], check=True)
     subprocess.run([*git, "commit", "-qm", "beds"], check=True)
