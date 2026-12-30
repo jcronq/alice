@@ -43,6 +43,7 @@ from . import kept_audio as _kept
 from . import vad as _vad
 from . import speaker as _speaker
 from . import speakable as _speakable
+from . import by_context as _by_context
 from . import say_as as _say_as
 
 log = logging.getLogger("alice-console.voice")
@@ -548,7 +549,7 @@ class KokoroTTS:
         words = _say_as.words(SETTINGS_FILE.with_name("say-as.json"))
         how = {"voice": voice or self._voice or current_voice(), "speed": 1.0, "lang": "en-us"}
         text_, own = words.respelt(text)
-        if not own:
+        if not own and not _by_context.any_in(text_):
             with self._run:
                 samples, rate = k.create(text_, **how)
             return wav_bytes(samples, rate)
