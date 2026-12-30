@@ -1,7 +1,7 @@
 """Signal voice calls, the console's part (apps/alice-console/backend/calls).
 
 No Signal, no network, no speech model: a stand-in for signal-cli and one for
-signal-call-tunnel, on real Unix sockets and in real time, with the console's
+signal-call-tunnel, on real Unix sockets and in simulated time (simulated_time.py), with the console's
 fake speech engines (a word per 300 ms of sound, a beep per sentence). The turn
 taking is the real thing, in Node. People and numbers are made up.
 """
@@ -26,6 +26,8 @@ import types
 from pathlib import Path
 
 import pytest
+
+from tests import simulated_time
 
 np = pytest.importorskip("numpy")
 
@@ -317,6 +319,8 @@ def house(monkeypatch, tmp_path):
     for store in ("_EMB", "_tokens"):
         monkeypatch.setattr(speaker, store, {})
     monkeypatch.setattr(bridge, "POLICY_EVERY_S", 0.1)
+    # Simulated time runs ahead: no moment of it stays behind for the tests after this.
+    monkeypatch.setattr(voice, "_LAST_ACTIVITY", list(voice._LAST_ACTIVITY))
     # Clips would be kept here, if a call kept any.
     monkeypatch.setenv("ALICE_CONSOLE_VOICE_CLIPS_DIR", str(tmp_path / "clips"))
     monkeypatch.setattr(voice._clips, "CLIPS_DIR", tmp_path / "clips")
@@ -325,14 +329,18 @@ def house(monkeypatch, tmp_path):
     shutil.rmtree(folder, ignore_errors=True)
 
 
-def run(coro):
-    return asyncio.run(asyncio.wait_for(coro, 60))
+run = simulated_time.run
 
 
 # -- a conversation ---------------------------------------------------------
 
 
-def test_a_whole_call(house, tmp_path, caplog):
+def in_real_time(coro):
+    return asyncio.run(asyncio.wait_for(coro, 60))
+
+
+@pytest.mark.parametrize("run", [run, in_real_time])          # as computers are, too
+def test_a_whole_call(house, tmp_path, caplog, run):
     caplog.set_level(logging.DEBUG)
 
     async def go():
@@ -389,7 +397,8 @@ def test_a_noise_is_not_a_message(house):
     run(go())
 
 
-def test_she_answers_the_phone(house, monkeypatch, caplog):
+@pytest.mark.parametrize("run", [run, in_real_time])
+def test_she_answers_the_phone(house, monkeypatch, caplog, run):
     """A greeting made beforehand, half a second after connecting at most, however slow the voice is."""
     caplog.set_level(logging.INFO)
     make = voice.FakeTTS.synth

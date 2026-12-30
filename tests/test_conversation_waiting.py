@@ -9,6 +9,7 @@ import pytest
 
 pytest.importorskip("numpy")
 
+from tests import simulated_time  # noqa: E402
 from tests.test_alice_console_calls import KATES, ROBINS, enrolled, house, run, session, tone, until, voice  # noqa: E402,F401
 from tests.test_console_conversation import Desk  # noqa: E402
 from backend import speaker  # noqa: E402
@@ -91,7 +92,7 @@ def test_waiting_for_her_name(house, enrolled, monkeypatch, tmp_path, caplog):
             await c.tell(type="wake")
             await until(lambda: not talk.waiting)
 
-    asyncio.run(asyncio.wait_for(go(), 150))
+    simulated_time.run(go(), 150)
     assert "birthday" not in caplog.text and not (tmp_path / "clips").exists()
 
 
