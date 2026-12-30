@@ -88,7 +88,7 @@ def there(folder):
 
 
 def records(root=None):
-    return [json.loads(p.read_text()) for p in sorted((root or kept.BUFFER).glob("*/*.json"))]
+    return sorted((json.loads(p.read_text()) for p in (root or kept.BUFFER).glob("*/*.json")), key=lambda r: r["ts"])
 
 
 def samples(path):
@@ -446,6 +446,7 @@ def test_with_a_notice_first(nas, house, monkeypatch, calls):  # noqa: F811
     real = session.Call.say
     monkeypatch.setattr(session.Call, "say", lambda self, t, *a: (spoken.append(t), real(self, t, *a))[1])
     monkeypatch.setattr(keep, "HEARD_S", 0.5)
+    monkeypatch.setattr(session, "greeting", lambda _n: "x" * 200)    # long: they talk over this, not over the notice
     during = tone(1.8, ROBINS)
 
     async def go():
