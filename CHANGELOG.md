@@ -28,8 +28,8 @@ features, and the first one when an update needs real work from you.
   everybody can listen to and delete their own, and nobody else's. Older ones stay where they are, in yours:
   `apps/alice-console/scripts/count_foreign_clips.py` counts how many of them came from somebody else's sign-in.
 - **An ask for somebody else** (`waiting-ask "…" --for katie`) is on that person's list and yours. The mark got lost.
-- **Prepared, and off:** keeping your notes, private files and commands out of turns for other people.
-  See `docs/components/other_people.md`.
+- **Prepared, and off:** a lock for direct messages. With it on, everybody but you and the people in `private_principals`
+  can only talk with Alice: no commands, files, notes, jobs, house or messages to others. See `docs/components/other_people.md`.
 
 ### What's new
 
