@@ -36,6 +36,8 @@ COMMANDS = {"signal-cli", "notify", "s6-svc", "s6-rc"}
 OPENS = {"open", "os.listdir", "os.scandir", "os.mkdir", "os.remove", "os.rename", "os.link", "os.symlink", "os.truncate",
          "os.utime", "os.chmod", "os.rmdir", "shutil.rmtree", "shutil.copyfile", "shutil.move", "sqlite3.connect"}
 _WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT
+# Asked now: later the process may have shut itself in.
+_TMP = os.path.realpath(tempfile.gettempdir())
 _READS = {"os.listdir", "os.scandir"}
 _IN_A_COMMAND = re.compile(r"(?<![\w.])(?:%s)/[^\s'\";|&<>()]+" % "|".join(STATE))
 _RUNS = re.compile(r"(?:^|[;&|(\n]\s*|\bexec\s+)(?:signal-cli|s6-svc)\s")
@@ -129,7 +131,7 @@ def refuse(what: str) -> None:
 def there(program: str, env: object) -> bool:
     """Is it a real one? A test may have put its own in place of it, or a name that doesn't exist."""
     at = shutil.which(program, path=(env if env is not None else os.environ).get("PATH", os.defpath))
-    return at is not None and not under(os.path.realpath(at), (os.path.realpath(tempfile.gettempdir()),))
+    return at is not None and not under(os.path.realpath(at), (_TMP,))
 
 
 def keep_out(event: str, args: tuple) -> None:
