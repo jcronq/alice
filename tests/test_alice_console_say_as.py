@@ -176,8 +176,8 @@ class Kokoro:
         self.got = []
 
     def create(self, text, voice, speed, lang, is_phonemes=False):
-        assert is_phonemes
         self.got.append(text)
+        text = text if is_phonemes else espeak(text)
         out = []
         for part in re.findall(r".{1,60}(?:\s|$)", text):          # in batches, as the real one does
             tokens = [VOCAB[c] for c in part if c in VOCAB]
@@ -252,8 +252,8 @@ def test_the_vowel_that_helps_is_left_out(tts):
 
 def test_a_text_without_such_words_is_as_it_was(tts):
     sound(tts, "Dinner is at seven.")
-    [r] = tts._k.sess._s.runs
-    assert tts._k.got == ["dinner is at seven."] and r["speed"].shape == (1,)
+    [r] = tts._k.sess._s.runs                                       # as a text, for Kokoro to do as always
+    assert tts._k.got == ["Dinner is at seven."] and r["speed"].shape == (1,)
 
 
 def test_a_model_file_it_doesnt_know(tts):

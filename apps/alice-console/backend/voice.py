@@ -543,8 +543,14 @@ class KokoroTTS:
 
     def synth(self, text: str, voice: str | None = None) -> bytes:
         k = self._load()
-        phonemes, sounds = _say_as.words(SETTINGS_FILE.with_name("say-as.json")).phonemes(
-            text, lambda t: k.tokenizer.phonemize(t, "en-us"))
+        words = _say_as.words(SETTINGS_FILE.with_name("say-as.json"))
+        how = {"voice": voice or self._voice or current_voice(), "speed": 1.0, "lang": "en-us"}
+        text_, own = words.respelt(text)
+        if not own:
+            with self._run:
+                samples, rate = k.create(text_, **how)
+            return wav_bytes(samples, rate)
+        phonemes, sounds = words.phonemes(text, lambda t: k.tokenizer.phonemize(t, "en-us"))
         with self._run:
             if self._own is None:
                 phonemes = phonemes.replace(_say_as.MARK, "")
@@ -552,8 +558,7 @@ class KokoroTTS:
                 self._own.sounds, self._own.cut = sounds, _say_as.only_hums(phonemes, sounds)
                 if self._own.cut:
                     phonemes = phonemes.rstrip(" " + _say_as.MARKS) + _say_as.AFTER
-            samples, rate = k.create(phonemes, voice=voice or self._voice or current_voice(),
-                                     speed=1.0, lang="en-us", is_phonemes=True)
+            samples, rate = k.create(phonemes, is_phonemes=True, **how)
         return wav_bytes(samples, rate)
 
 
