@@ -19,7 +19,8 @@
 #   - $ALICE_STATE/thinking-alive mtime within the last 600s. Thinking
 #     touches this at the start of each wake (5-min cadence) before any
 #     model call, so a wedged wake or stuck claude CLI subprocess is caught
-#     within ~10 min.
+#     within ~10 min. With thinking switched off, alice-thinker's loop touches
+#     it each minute instead: off is healthy, a dead loop isn't.
 #
 # `2>/dev/null || echo 0` makes the staleness test FAIL (not error) when the
 # liveness file doesn't exist yet — we want a stuck mtime to trip the probe,

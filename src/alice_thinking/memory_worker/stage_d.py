@@ -96,6 +96,8 @@ from alice_thinking._frontmatter import (
 )
 
 from . import journal as journal_mod
+from . import tidying
+from . import today as today_mod
 
 
 logger = logging.getLogger(__name__)
@@ -197,6 +199,8 @@ class StageDConfig:
     recent_window_days: int = DEFAULT_RECENT_WINDOW_DAYS
     pairs_dedup_lookback_days: int = DEFAULT_PAIRS_DEDUP_LOOKBACK_DAYS
     model_tier: str = DEFAULT_MODEL_TIER
+    #: Ask the model at all (``memory_worker.tidying: "full"``). The rest of Stage D needs none.
+    combine: bool = False
 
 
 # ---------- path helpers ----------
@@ -1468,6 +1472,7 @@ def _load_stage_d_config(mind: pathlib.Path) -> StageDConfig:
         blob = json.loads(cfg_path.read_text())
     except (OSError, json.JSONDecodeError):
         return cfg
+    cfg.combine = tidying.is_full((blob or {}).get("memory_worker"))
     section = ((blob or {}).get("memory_worker") or {}).get("stage_d") or {}
     if not isinstance(section, dict):
         return cfg
@@ -1532,6 +1537,9 @@ def run(
     report.decay_pairing = run_decay_prepass(
         mind, journal_path=journal_path, today=today
     )
+    if not cfg.combine:
+        report.skipped_reason = "combining notes is off"
+        return report
 
     candidates = _recently_touched_research(
         vault, today, window_days=cfg.recent_window_days
@@ -1551,6 +1559,10 @@ def run(
         # We still count the candidates inspected so the heartbeat
         # surfaces a quiet-cycle reason instead of looking like a no-op.
         report.pairs_considered = max(0, len(candidates) * (len(candidates) - 1) // 2)
+        return report
+
+    if not today_mod.take(mind, "model_calls", today_mod.MODEL_CALLS, today=today):
+        report.skipped_reason = "as often as allowed today"
         return report
 
     note_a, note_b = pair

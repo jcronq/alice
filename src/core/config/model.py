@@ -108,10 +108,11 @@ class BackendSpec:
     and empty when the hemisphere doesn't use them.
 
     ``enabled`` is a bool gate honored by each hemisphere's daemon at
-    (re)start. Missing in model.yml defaults True — existing minds
-    that predate the flag stay running. Operators flip it via the
-    alice-console Config tab; the daemon logs one line and exits
-    cleanly when it reads ``enabled: false``.
+    (re)start. Missing in model.yml means True for speaking and the
+    viewer, and **False for thinking**: it uses the owner's subscription
+    around the clock, so it runs only for who has switched it on
+    (console, Config → Background, or ``bin/alice-parts``). Installs from
+    before 0.43.1 have it written down by migration 0003.
     """
 
     backend: BackendName = "subscription"
@@ -126,7 +127,7 @@ class BackendSpec:
 @dataclass(frozen=True)
 class ModelConfig:
     speaking: BackendSpec = field(default_factory=BackendSpec)
-    thinking: BackendSpec = field(default_factory=BackendSpec)
+    thinking: BackendSpec = field(default_factory=lambda: BackendSpec(enabled=False))
     viewer: BackendSpec = field(default_factory=BackendSpec)
     backends: Mapping[str, BackendDefaults] = field(default_factory=dict)
     stages: Mapping[tuple[str, str], BackendSpec] = field(default_factory=dict)
@@ -141,7 +142,7 @@ class ModelConfig:
         creds the operator actually wired (see issue #427)."""
         return cls(
             speaking=BackendSpec(backend="subscription", harness="claude-code"),
-            thinking=BackendSpec(backend="subscription", harness="claude-code"),
+            thinking=BackendSpec(backend="subscription", harness="claude-code", enabled=False),
             viewer=BackendSpec(backend="subscription", harness="claude-code"),
             backends={},
         )
@@ -153,7 +154,7 @@ class ModelConfig:
         present in the process env. See issue #427."""
         return cls(
             speaking=BackendSpec(backend="api", harness="claude-code"),
-            thinking=BackendSpec(backend="api", harness="claude-code"),
+            thinking=BackendSpec(backend="api", harness="claude-code", enabled=False),
             viewer=BackendSpec(backend="api", harness="claude-code"),
             backends={},
         )
@@ -260,7 +261,7 @@ def _hemisphere_spec(
     ``backends.<name>`` defaults for any field the hemisphere didn't
     set itself."""
     if data is None:
-        return BackendSpec(backend="subscription", harness="claude-code")
+        return BackendSpec(backend="subscription", harness="claude-code", enabled=name != "thinking")
     if not isinstance(data, Mapping):
         raise ModelConfigError(
             f"{name!r} must be a mapping (got {type(data).__name__})"
@@ -291,7 +292,7 @@ def _hemisphere_spec(
 
     defaults = backends.get(backend, BackendDefaults())
 
-    enabled_raw = data.get("enabled", True)
+    enabled_raw = data.get("enabled", name != "thinking")
     if not isinstance(enabled_raw, bool):
         raise ModelConfigError(
             f"{name}.enabled = {enabled_raw!r}; expected bool (true/false)"

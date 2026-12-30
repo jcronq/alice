@@ -111,6 +111,7 @@ case "$choice" in
         fi
         git clone "$url" "$target"
         TARGET="$target"
+        python3 "$ALICE_ROOT/src/core/config/parts.py" --mind "$TARGET" --as-before
         ;;
     2)
         path=$(ask "existing mind path" "$TARGET")
@@ -124,6 +125,7 @@ case "$choice" in
                 ( cd "$TARGET" && git init -q -b master )
             fi
         fi
+        python3 "$ALICE_ROOT/src/core/config/parts.py" --mind "$TARGET" --as-before
         ;;
     3|*)
         target=$(ask "scaffold target path" "$TARGET")

@@ -12,6 +12,10 @@ harness=claude-code speaking=opus-latest thinking=sonnet-latest viewer=haiku-lat
 if [ "$backend" = pi ]; then
     harness=pi-mono speaking=gpt-6.1-sol thinking=gpt-6.1-sol viewer=gpt-6.1-sol
 fi
+# Thinking uses the subscription around the clock, so a new Alice comes without.
+# It stays on in a mind where it has run, brought from another computer.
+think=false
+if find "$2/inner/thoughts" -name '*.md' -print 2>/dev/null | grep -q .; then think=true; fi
 mkdir -p "$(dirname "$file")"
 cat > "$file" <<YAML
 # Which model each part of Alice uses. opus-latest, sonnet-latest and
@@ -22,6 +26,9 @@ speaking:
   backend: $backend
   model: $speaking
 thinking:
+  # Thinking by herself, also when you aren't talking to her, which uses your
+  # subscription. Switch: the console, Config > Background, or alice-parts.
+  enabled: $think
   harness: $harness
   backend: $backend
   model: $thinking

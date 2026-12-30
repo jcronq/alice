@@ -21,7 +21,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 FAKE_DOCKER = Path(__file__).parent / "fixtures" / "alice_update"
-SHIPPED = ("bin", "config", "migrations", "sandbox", "templates")
+SHIPPED = ("bin", "config", "migrations", "sandbox", "templates", "src/core/config")
 
 CHANGELOG = """# What's new
 
@@ -192,7 +192,7 @@ def test_update_leaves_soul_pages_to_their_owner(world: World, has_pages: bool) 
     world.publish("0.43.0")
     ok(world.update_from_outside("--yes", "--switch-to-releases"))
 
-    assert not (world.mind / "config/alice.config.json").exists()
+    assert "speaking" not in json.loads((world.mind / "config/alice.config.json").read_text())
     pages = {p.name: p.read_text() for p in (world.mind / "soul").rglob("*.md*")}
     expected = {"core.md": "my own\n", "sam.md": "Sam likes puns.\n"}
     assert pages == (expected if has_pages else {})

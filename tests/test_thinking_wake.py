@@ -273,6 +273,7 @@ def test_stage_override_applies_when_configured(monkeypatch, tmp_path) -> None:
         tmp_path,
         """
         thinking:
+          enabled: true
           harness: pi-mono
           backend: pi
           model: openai-local/Qwen3.6-35B
@@ -327,6 +328,7 @@ def test_stage_override_absent_leaves_thinking_spec_unchanged(
         tmp_path,
         """
         thinking:
+          enabled: true
           harness: pi-mono
           backend: pi
           model: openai-local/Qwen3.6-35B
@@ -375,6 +377,7 @@ def test_cli_backend_flag_wins_over_stage_override(monkeypatch, tmp_path) -> Non
         tmp_path,
         """
         thinking:
+          enabled: true
           harness: pi-mono
           backend: pi
           model: openai-local/Qwen3.6-35B

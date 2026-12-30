@@ -1,5 +1,9 @@
 {
   "speaking": {
     "soul_pages": true
+  },
+  "memory_worker": {
+    "enabled": true,
+    "tidying": "light"
   }
 }

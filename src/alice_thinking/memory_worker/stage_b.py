@@ -39,7 +39,12 @@ Routing chain (first match wins)
    write to ``cortex-memory/conflicts/``.
 6. **Noise** — `tag == "noise"` or `route == "noise"` — append a
    one-liner to today's daily.
-7. **Unclassified** — no rule matched — write a
+7. **Her own note, of no kind known here** — ``note_type: fleeting``
+   (what ``append_note`` writes) with a tag like ``decision`` or
+   ``garden`` — an atomic vault note under ``reference/`` that keeps
+   its tag. About a third of her notes are like that. Asking her
+   about each cost a full turn, and until then nobody could find it.
+8. **Unclassified** — no rule matched, and a program wrote it — write a
    ``conflict-candidate`` surface to ``inner/surface/`` AND move
    the note to ``.failed/`` so the surface doesn't re-emit on the
    next tick.
@@ -65,9 +70,11 @@ import logging
 import os
 import pathlib
 import re
+import time
 from typing import Any, Callable, Optional
 
 from alice_thinking import vault_lock
+from core.config import parts
 from indexer.yaml_lite import split_frontmatter
 
 
@@ -515,6 +522,17 @@ def _route_conflict(fm: dict[str, Any], _body: str, filename: str) -> Optional[R
     return None
 
 
+def _route_own(fm: dict[str, Any], filename: str) -> Optional[Route]:
+    """Whatever else she noted down herself → a note under ``reference/``.
+
+    Not ``pending-verify``: a program writes that one in her name, and it is a question to her.
+    """
+    if fm.get("note_type") != "fleeting" or "pending-verify" in _frontmatter_tag_set(fm):
+        return None
+    return Route("concept", {"concept_tag": _frontmatter_tag(fm) or "note", "folder": "reference",
+                             "slug": _slug_from_filename(filename)})
+
+
 def _route_noise(fm: dict[str, Any], _body: str) -> Optional[Route]:
     """Noise → daily one-liner.
 
@@ -560,6 +578,7 @@ def _classify(
         lambda: _route_concept(fm, body, filename),
         lambda: _route_conflict(fm, body, filename),
         lambda: _route_noise(fm, body),
+        lambda: _route_own(fm, filename),
     ):
         result = fn()
         if result is not None:
@@ -674,6 +693,14 @@ def _failed_dir(vault: pathlib.Path, day: datetime.date) -> pathlib.Path:
 # ---------- per-route writers ----------
 
 
+def _noted_on(fm: dict[str, Any]) -> datetime.date:
+    """The day she noted it, which may be long ago if memory was switched off meanwhile."""
+    try:
+        return min(datetime.date.fromisoformat(str(fm.get("created") or "")[:10]), _today())
+    except ValueError:
+        return _today()
+
+
 def _write_activity(
     vault: pathlib.Path, fm: dict[str, Any], body: str, filename: str
 ) -> None:
@@ -684,12 +711,14 @@ def _write_activity(
     notes already format that way. Otherwise we prepend the local
     time so the daily stays scannable.
     """
-    first = _first_body_line(body) or _slug_from_filename(filename)
+    first, day = _first_body_line(body) or _slug_from_filename(filename), _noted_on(fm)
     if _ACTIVITY_BODY_RE.match(first):
+        line = f"- {first}"
+    elif day < _today():
         line = f"- {first}"
     else:
         line = f"- **{_local_hhmm()} {_abbrev_tz()}** — {first}"
-    _append_to_daily(vault, _today(), line)
+    _append_to_daily(vault, day, line)
 
 
 def _write_event(
@@ -977,7 +1006,7 @@ def _write_concept(
         "---\n"
         f"title: {title}\n"
         f"tags: [{fm_tag}]\n"
-        f"created: {today}\n"
+        f"created: {_noted_on(fm).isoformat()}\n"
         f"updated: {today}\n"
         f"last_accessed: {today}\n"
         "access_count: 0\n"
@@ -1267,6 +1296,18 @@ def _scan_inbox(vault: pathlib.Path) -> list[pathlib.Path]:
     return out
 
 
+def _put_job_records_away(vault: pathlib.Path) -> None:
+    """The records of background jobs (``worker-*.json``) go to ``.consumed/`` after a day. Thinking does
+    that otherwise. Whoever looks for them looks there too (:mod:`alice_state_db.derive`)."""
+    old = time.time() - 24 * 3600
+    try:
+        for record in _inbox_dir(vault).glob("[!.]*.json"):
+            if record.is_file() and record.stat().st_mtime < old:
+                _consume(record, vault)
+    except OSError as exc:
+        logger.warning("memory-worker stage_b: job records not put away: %s", exc)
+
+
 def _process_one(
     note: pathlib.Path,
     vault: pathlib.Path,
@@ -1458,6 +1499,8 @@ def run(
     Empty inbox → no-op, returns a zeroed report.
     """
     report = DrainReport()
+    if not parts.is_on(vault, "thinking"):
+        _put_job_records_away(vault)
     for note in _scan_inbox(vault):
         report.scanned += 1
         _process_one(note, vault, journal_path, report, on_route=on_route)
