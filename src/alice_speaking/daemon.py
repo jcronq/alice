@@ -282,6 +282,23 @@ def _from_a_fork(daemon: Any, what: str, to: str = "", text: str = "") -> Option
     return only_informs_module.OnlyInforms(what)
 
 
+def _refuse_exit(daemon: Any, tool: str, given: Any) -> str:
+    """In a fork: why this tool call may not go ahead, because it ends at a person. Else ``""``."""
+    fork = getattr(daemon, "_fork", None)
+    if fork is None or fork.talks or not (what := only_informs_module.exit_of(tool, given)):
+        return ""
+    to = text = ""
+    if tool == "Bash" and isinstance(given, dict):
+        thread, text = said_module.in_command(str(given.get("command") or "")) or (None, "")
+        to = daemon.forks.in_console(thread) if text else ""
+        text = text if text != said_module.UNREADABLE else ""
+        text = text or f"({what}, by the command: {' '.join(str(given.get('command')).split())[:600]})"
+    elif isinstance(given, dict):
+        to, text = str(given.get("person") or ""), str(given.get("opening") or given.get("text") or "")
+    refused = _from_a_fork(daemon, what, to, text)
+    return refused.for_alice if refused is not None else ""
+
+
 def _about_to_say(daemon: Any, to: str, text: str) -> Optional[said_module.Line]:
     """Every message of hers passes here first. Raises if the other one of her has told
     ``to`` something she has to know before; else notes hers and returns it."""
@@ -2706,7 +2723,7 @@ class SpeakingDaemon:
                     "permissionDecisionReason": acl.deny_reason(tool_name),
                 }
             }
-        refusal = self._refuse_exit(tool_name, input_data.get("tool_input"))
+        refusal = _refuse_exit(self, tool_name, input_data.get("tool_input"))
         if not refusal:
             refusal = soul_module.refuse_edit(
                 self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
@@ -2823,22 +2840,6 @@ class SpeakingDaemon:
                 ),
             }
         }
-
-    def _refuse_exit(self, tool: str, given: Any) -> str:
-        """In a fork: why this tool call may not go ahead, because it ends at a person. Else ``""``."""
-        fork = getattr(self, "_fork", None)
-        if fork is None or fork.talks or not (what := only_informs_module.exit_of(tool, given)):
-            return ""
-        to = text = ""
-        if tool == "Bash" and isinstance(given, dict):
-            thread, text = said_module.in_command(str(given.get("command") or "")) or (None, "")
-            to = self.forks.in_console(thread) if text else ""
-            text = text if text != said_module.UNREADABLE else ""
-            text = text or f"({what}, by the command: {' '.join(str(given.get('command')).split())[:600]})"
-        elif isinstance(given, dict):
-            to, text = str(given.get("person") or ""), str(given.get("opening") or given.get("text") or "")
-        refused = _from_a_fork(self, what, to, text)
-        return refused.for_alice if refused is not None else ""
 
     @property
     def _marked(self) -> dict[str, str]:
@@ -3869,10 +3870,11 @@ class SpeakingDaemon:
         CLI sends never queue: the user is at a terminal waiting; quiet
         hours don't apply.
         """
-        to = self._current_reply_channel if recipient == SELF_RECIPIENT else recipient
-        if refused := _from_a_fork(self, "a message", self.forks.who(to) if isinstance(to, ChannelRef) else "",
-                                   text + "".join(f"\n(with the file {a})" for a in attachments or [])):
-            raise refused
+        if getattr(self, "_fork", None) is not None:
+            to = self._current_reply_channel if recipient == SELF_RECIPIENT else recipient
+            if refused := _from_a_fork(self, "a message", self.forks.who(to) if isinstance(to, ChannelRef) else "",
+                                       text + "".join(f"\n(with the file {a})" for a in attachments or [])):
+                raise refused
         calls = getattr(self, "_calls", None)
         if calls is not None and calls.minutes.writing is not None:
             await calls.minutes.send(self, recipient, text, attachments)
