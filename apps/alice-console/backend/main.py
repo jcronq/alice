@@ -3056,6 +3056,7 @@ def _recent_requests_view(now: float) -> dict[str, Any]:
 # ─────────────────────────────────────────────────────────────────────
 
 
+from .secrets_page import MAX_BODY as _SECRETS_MAX_BODY  # noqa: E402
 from .voice import MAX_AUDIO_BYTES as _VOICE_MAX_AUDIO  # noqa: E402
 
 # One clip plus multipart framing.
@@ -3083,7 +3084,7 @@ app.add_middleware(
     too_large_detail=f"upload too large (limit {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB per file)",
     # Voice clips: the 20 MB cap in voice.py only runs after the whole
     # multipart body is on disk, so refuse bigger bodies up front.
-    prefix_caps=(("/api/voice/", _VOICE_MAX_BODY),),
+    prefix_caps=(("/api/voice/", _VOICE_MAX_BODY), ("/api/secrets", _SECRETS_MAX_BODY)),
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -6589,6 +6590,11 @@ _security.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 from . import setup_links as _setup_links  # noqa: E402
 
 _setup_links.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+
+# ---------- secrets on the server (backend/secrets_page.py) ----------
+from . import secrets_page as _secrets_page  # noqa: E402
+
+_secrets_page.register(app, _sys_ic.modules[__name__])
 
 # ---------- account: profile picture (backend/avatar.py) ----------
 from . import avatar as _avatar  # noqa: E402

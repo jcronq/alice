@@ -104,7 +104,7 @@ elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
 
 Top bar = daily use: **Chat · Tasks · Activity · Alice's published pages**. Everything
 else sits behind the avatar menu (`#profileBtn`): Claude plan usage, Profile & sign-in,
-What Alice knows about you, then **System** → Config / Services / Inference / Models /
+Secrets, What Alice knows about you, then **System** → Config / Services / Inference / Models /
 Credentials, then Sign out. Phones (≤720px): slim title bar + bottom tab bar
 (Chat / Tasks / Activity / Pages sheet), hidden while the keyboard is up.
 Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`).
@@ -202,6 +202,16 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
 - Browser pass (desktop + phone, full page, every view): fakes —
   `python3 apps/alice-console/scripts/verify_nav_redesign.py --out /tmp/nav-shots`; real
   data (read-only) — add `--live-status http://10.20.30.177:8095`.
+
+## Secrets
+
+Avatar menu → **Secrets** (`/#secrets`, owner only): keys and passwords for the server, one locked file
+each in `~/.alice-secrets` (`ALICE_SECRETS_DIR`). Values go in and never out. `backend/secrets_page.py`
+(routes), `backend/secret_store.py` (files, and `bin/alice-secret`), `frontend/secrets.js`. Never let a
+value into a log line, an error, a variable that lives on, or FastAPI's own body check, which quotes it.
+A renewed sign-in without signing out: `alicePasskey.fresh()` / `POST /api/account/fresh/password`.
+How it all works: `docs/components/secrets.md`. Test:
+`python3 apps/alice-console/scripts/verify_secrets_page.py --out /tmp/secrets-shots`.
 
 ## Model notes
 

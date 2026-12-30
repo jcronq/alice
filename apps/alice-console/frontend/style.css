@@ -1939,3 +1939,25 @@ body.role-limited #notifySection { display: none !important; }
 .mn-body dl { display: grid; grid-template-columns: 7rem 1fr; gap: 0.2rem 0.8rem; margin: 0; }
 .mn-body dt { color: var(--text-muted); }
 .mn-body dd { margin: 0; overflow-wrap: anywhere; }
+
+/* ─── Secrets (secrets.js) ─── */
+.sec-page { max-width: 640px; }
+.sec-form { display: flex; flex-direction: column; gap: 0.35rem; }
+.sec-form label { color: var(--text-muted); font-size: 0.85rem; }
+.sec-form input, .sec-form textarea, .sec-ask input {
+  width: 100%; padding: 0.55rem 0.7rem; font-family: var(--mono);
+  background: var(--bg-elev-2); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.sec-form textarea { resize: vertical; min-height: 6rem; overflow-wrap: anywhere; }
+.sec-hidden { -webkit-text-security: disc; }
+.sec-row { display: flex; justify-content: space-between; align-items: center; margin-top: 0.4rem; }
+.sec-tools { display: flex; gap: 0.2rem; }
+.sec-tools button, .sec-list button { min-height: 44px; min-width: 44px; }
+.sec-form .btn-primary, .sec-ask button { min-height: 44px; }
+.sec-form .btn-primary { margin-top: 0.5rem; }
+.sec-ask { margin: 0.8rem 0; padding: 0.8rem 1rem; border: 1px solid var(--accent-dim); border-radius: var(--radius); background: var(--bg-elev); }
+.sec-ask[hidden] { display: none; }
+.sec-list { list-style: none; margin: 0; padding: 0; }
+.sec-list li { display: flex; align-items: center; gap: 0.5rem; border-bottom: 1px solid var(--border-soft); }
+.sec-list .sec-what { flex: 1; min-width: 0; padding: 0.4rem 0; }
+.sec-list .sec-name { display: block; font-family: var(--mono); overflow-wrap: anywhere; }

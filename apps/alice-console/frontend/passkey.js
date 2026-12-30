@@ -78,15 +78,19 @@
     return post("/setup/passkey/verify", { token, credential: credToJSON(cred), label });
   }
 
-  async function login() {
-    const o = await post("/login/passkey/options");
+  const login = () => prove("/login/passkey");
+  // The same, while signed in: for what needs a sign-in from the last minutes.
+  const fresh = () => prove("/api/account/fresh");
+
+  async function prove(at) {
+    const o = await post(`${at}/options`);
     const publicKey = {
       ...o,
       challenge: b64uToBuf(o.challenge),
       allowCredentials: (o.allowCredentials || []).map((c) => ({ ...c, id: b64uToBuf(c.id) })),
     };
     const cred = await navigator.credentials.get({ publicKey });
-    return post("/login/passkey/verify", credToJSON(cred));
+    return post(`${at}/verify`, credToJSON(cred));
   }
 
   window.alicePasskey = {
@@ -94,5 +98,6 @@
     register,
     setup,
     login,
+    fresh,
   };
 })();
