@@ -120,6 +120,8 @@ class Deps:
     #: what is said in private, word for word (calls/kept.py), and under whose name: thread → person
     kept: Kept = field(default_factory=lambda: Kept(None))
     whose: Callable[["str | None"], str] = lambda thread: thread or "owner"
+    #: the pages of the console that can be read to them (playing/pages.py)
+    pages: "Callable[[Caller], Any]" = lambda _who: None
     #: their chat looks different now: thread
     changed: Callable[["str | None"], None] = lambda _thread: None
 
@@ -274,7 +276,7 @@ class Call:
         self._heard_some = False               # …and part of it is written down already
         self._ended_private = False            # …and so are the last words
         #: Books, music and other files, if that is on for them.
-        self.player = Player(self, library if who.audio else None)
+        self.player = Player(self, library if who.audio else None, deps.pages(who) if who.audio else None)
         #: Answers at once, while Alice herself thinks (``quick``: with which model).
         self.duo: Duo | None = Duo(self, quick) if quick else None
 

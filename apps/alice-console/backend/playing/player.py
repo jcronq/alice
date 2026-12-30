@@ -17,6 +17,7 @@
 * Rows can stand ready (``next_up``), decoded and with their announcement made. Then "go" or "next" starts
   one at once, without a turn of hers.
 * Of a book she has the words that were read out, and only up to where they have come.
+* A page of the console is played like a book (:mod:`.pages`). One she has called to read to them stands ready, and "go" starts it.
 
 How the sound gets there is the line's business (:meth:`..calls.audio.CallAudio.file_play`).
 """
@@ -41,9 +42,10 @@ from ..calls.answer import Speech, sentences
 from ..calls.audio import RATE, to_stt
 from ..calls.phrases import PAUSED
 from .library import MOST, Item, Library, _words
+from .pages import KIND, PageItem, Reading, Shelf
 from .places import Places, Said
 from .tape import BEHIND_S, Short, Tape
-from .words import Wish, again, next_one, nearly, understand
+from .words import Wish, again, go, next_one, nearly, to_section, understand
 
 if TYPE_CHECKING:
     from ..calls.session import Call
@@ -73,6 +75,7 @@ ACKED_S = 6.0                # "Paused." is said once for one wish
 WAIT_S = 20.0                # so long Alice's tool waits until it was heard
 
 _KINDS = {"books": "An audiobook", "music": "Music", "sounds": "A recording"}
+CALLED_FOR_S = 300.0         # so long after they picked up "go" means the page she has called to read
 #: Another machine's disk can hang. Then these hang, and not the threads that hear.
 _disk = ThreadPoolExecutor(3, "playing-disk")
 #: One thread, so what is written is written in order.
@@ -132,9 +135,11 @@ class Row:
 
 
 class Player:
-    def __init__(self, call: "Call", library: Library | None) -> None:
-        """``library``: None, it isn't on for them."""
-        self._call, self._library = call, library
+    def __init__(self, call: "Call", library: Library | None, pages: Shelf | None = None) -> None:
+        """``library``: None, it isn't on for them. ``pages``: those of the console they may open."""
+        self._call, self._library, self._pages = call, library, pages if library is not None else None
+        self._read: Reading | None = None      # the page they listen to; ``item`` is a PageItem then
+        self._called_for = False               # she has called to read it, and it hasn't begun
         self._places = Places(folder(), call.who.id)
         self.item: Item | None = None
         self.n = 0                             # which of its files
@@ -181,12 +186,34 @@ class Player:
             return
         try:
             last = await asyncio.wrap_future(_notes.submit(lambda: self._places.last))
-            item = await from_disk(self._library.get, last) if last else None
+            if self.item is not None:          # she has called for something else
+                last = ""
+            if last.startswith(f"{KIND}/"):
+                item = (await self._pages.pick(last))[0] if self._pages is not None else None
+            else:
+                item = await from_disk(self._library.get, last) if last else None
             if item is not None and self.item is None:
                 await self._take(item)
         except Exception as e:  # noqa: BLE001 — then they have to say what
             log.info("playing: what was on last isn't there: %s", type(e).__name__)
         await self._write_down()
+
+    async def ready(self, what: str) -> dict[str, Any]:
+        """She is about to call them to read this page: it is made before they pick up, and begins when they say so.
+        Returns why not: ``error``, and perhaps ``items``, which it could be."""
+        if self._pages is None:
+            return {"error": "off"}
+        try:
+            got = await self._which(what, KIND)
+            if isinstance(got, dict):
+                return got
+            await self._take(got)
+            await self._open()
+        except Exception as e:  # noqa: BLE001
+            log.warning("playing: a page can't be made ready: %s", type(e).__name__)
+            return {"error": "no_text" if isinstance(e, ValueError) else "unreadable"}
+        self._called_for = True
+        return {}
 
     def he_speaks(self) -> None:
         # Before it has begun she may be announcing it, and that may be her own voice coming back.
@@ -337,6 +364,8 @@ class Player:
     def understand(self, text: str, she_said: str, busy: bool) -> Wish | None:
         """``busy``: she is in the middle of an answer, so "go on" is for her, unless something has only just stopped."""
         now, asked, self._asked_go = time.monotonic(), self._asked_go, False
+        if self._called_for and she_said and not self.playing and now - self._call._began_at < CALLED_FOR_S and go(text):
+            return Wish("resume")
         if self.next_up and now - self._ready_at < READY_NEAR_S:
             if (wish := next_one(text, she_said=she_said, first=not self._ready_heard, asked=asked)) is not None:
                 return wish
@@ -346,6 +375,8 @@ class Player:
             return None
         ago = 0.0 if self.playing or self._held is not None else now - self._stopped_at
         near = self._here and self._row is None and ago < (RECENT_S if busy else NEAR_S)
+        if self._read is not None and (near or self._called_for) and (wish := to_section(text, self._read.finds)) is not None:
+            return wish
         if (wish := understand(text, near=near, she_said=she_said)) is None and near and ago < CLOSE_S:
             wish = nearly(text)
         return wish
@@ -392,10 +423,12 @@ class Player:
         try:
             async with self._busy:
                 if wish.do == "seek":
-                    await self._seek(by_s=wish.by_s, chapter=wish.chapter)
+                    await self._seek(by_s=wish.by_s, to_s=wish.to_s, chapter=wish.chapter)
                 why = self._start(voices, now=True)
             if why == "echo":
                 self._call.say("I can't play that here. This device doesn't cancel its echo, so I wouldn't hear you over it.")
+            elif why == "company":
+                self._call.say("Not now. Tell me when it's just us.")
         except Exception as e:  # noqa: BLE001
             self._failed(e)
 
@@ -464,8 +497,18 @@ class Player:
             return {"ok": False, "error": "unreadable"}
 
     async def _find(self, what: str, kind: str) -> dict[str, Any]:
-        found = ([i.id for i in await from_disk(self._library.find, what, kind)] if what.strip()
-                 else await from_disk(self._library.names, kind))
+        found = [] if kind == KIND else ([i.id for i in await from_disk(self._library.find, what, kind)] if what.strip()
+                                         else await from_disk(self._library.names, kind))
+        if self._pages is not None and (kind == KIND or not kind and what.strip()):
+            try:
+                found += [f"{i.id} ({i.title})" for i in await self._pages.find(what)]
+            except PermissionError:
+                if kind == KIND:
+                    return {"ok": False, "error": "not_allowed"}
+            except Exception as e:  # noqa: BLE001 — the books are there all the same
+                if kind == KIND:
+                    raise
+                log.info("playing: the pages can't be listed: %s", type(e).__name__)
         return {"ok": True, "items": found[:60], "more": max(0, len(found) - 60)}
 
     async def _play(self, req: dict[str, Any], voices: int) -> dict[str, Any]:
@@ -474,10 +517,16 @@ class Player:
         if req.get("next_up") and (wrong := await self._prepare(req)):
             return wrong
         several = req.get("sounds")
-        items, wrong = await self._items(several or [req.get("what")], "sounds" if several else str(req.get("kind") or ""))
-        if wrong:
-            return wrong
-        item = items[0]
+        if several:
+            items, wrong = await self._items(several, "sounds")
+            if wrong:
+                return wrong
+            item: Any = items[0]
+        else:
+            item = await self._which(str(req.get("what") or ""), str(req.get("kind") or ""))
+            if isinstance(item, dict):
+                return item
+            items = [item]
         if several or item.kind == "sounds" and len(item.files) == 1:
             try:
                 row = await self._load(items, req)
@@ -488,14 +537,39 @@ class Player:
                 if self.next_up and self.next_up[0].items == items:      # they have asked for it in other words
                     self._take_next()
                 return self._queue(row)
+        if isinstance(item, PageItem) and item.private and not self._alone_with_them:
+            return {"ok": False, "error": "company"}
         self._pause()
         self._shut()
-        await self._take(item)
+        try:
+            await self._take(item)
+        except ValueError:
+            if isinstance(item, PageItem):
+                return {"ok": False, "error": "no_text"}
+            raise
         if req.get("from_start") is True:
-            self.n, self._at, self._ended = 0, 0, False
+            self._to_the_start()
+        elif req.get("chapter") not in (None, "") and self._read is not None:
+            self._read.go(section=req["chapter"])
         await self._open()
         why = self._start(voices, announce=_line(req.get("announce")))
         return {"ok": False, "error": why, "now": self.line()} if why else {"ok": True, "wait": self._cue}
+
+    async def _which(self, what: str, kind: str) -> "Item | PageItem | dict[str, Any]":
+        """What they mean, or what to tell Alice about it. Without a kind, books and the like come first."""
+        item, found, pages = None, [], []
+        if kind != KIND and not what.strip().startswith(f"{KIND}/"):
+            item, found = await from_disk(self._library.pick, what, kind)
+        if item is None and self._pages is not None and kind in ("", KIND):
+            try:
+                item, pages = await self._pages.pick(what)
+            except PermissionError:
+                if kind == KIND:
+                    return {"ok": False, "error": "not_allowed"}
+        if item is not None:
+            return item
+        return {"ok": False, "error": "which" if found or pages else "not_found",
+                "items": [*(i.id for i in found[:MOST]), *(f"{i.id} ({i.title})" for i in pages[:MOST])]}
 
     # ── short sounds ──
 
@@ -640,14 +714,26 @@ class Player:
     def _now(self) -> int:
         return self._audio.file_at if self._rolling else self._at
 
-    async def _take(self, item: Item) -> None:
+    @property
+    def _alone_with_them(self) -> bool:
+        return self._call.private is True
+
+    async def _take(self, item: "Item | PageItem") -> None:
         """This one, where they were."""
+        if isinstance(item, PageItem):         # as it is now: it may have changed
+            read = await self._pages.read(item)
+            self._shut()
+            self.item, self._read, self._said = PageItem(item.name, read.script.page.title or item.title), read, None
+            self.n, self._at, self._ended, self._about = 0, read.at, False, {}
+            return
         place = await asyncio.wrap_future(_notes.submit(self._places.get, item.id))
         names = [f.name for f in item.files]
         n = place.get("file", 0)
         if not isinstance(n, int) or not 0 <= n < len(names) or names[n] != place.get("name"):
             n = names.index(place["name"]) if place.get("name") in names else 0
             place = place if place.get("name") in names else {}
+        self._shut()
+        self._read = None
         self.item, self.n, self._at = item, n, int(float(place.get("at") or 0) * RATE)
         self._ended, self._about = place.get("ended") is True, place
         r = place.get("reached") or [0, 0.0]
@@ -656,6 +742,12 @@ class Player:
 
     async def _open(self) -> Tape:
         """The file they are in."""
+        if self._read is not None:
+            if self._tape is None or self._tape.error:
+                self._shut()
+                self._tape = await self._read.open()
+                self._at = self._from = self._read.at
+            return self._tape
         item, n = self.item, self.n
         if self._tape is not None and self._tape.path == item.files[n] and not self._tape.error:
             return self._tape
@@ -676,8 +768,17 @@ class Player:
             raise
         return self._tape
 
+    def _to_the_start(self) -> None:
+        self.n, self._at, self._ended = 0, 0, False
+        if self._read is not None:
+            self._tape = None
+            self._read.begin()
+
     def _shut(self) -> None:
-        if self._tape is not None:
+        if self._read is not None:
+            self._read.shut()
+            self._tape = None
+        elif self._tape is not None:
             self._about = self._place()
             self._tape.close()
             self._tape = None
@@ -691,8 +792,11 @@ class Player:
             return "echo"
         if self.playing:
             return ""
+        if isinstance(self.item, PageItem) and self.item.private and not self._alone_with_them:
+            return "company"
+        self._called_for = False
         if self._ended:
-            self.n, self._at, self._ended = 0, 0, False
+            self._to_the_start()
         self._release()
         self._now_please = now
         self.playing, self._here, self._row, self._acked_at = True, True, None, float("-inf")
@@ -745,17 +849,24 @@ class Player:
 
     def _failed(self, e: Exception) -> None:
         log.warning("playing: %s", type(e).__name__)
-        self._call.say("There is no such chapter." if isinstance(e, LookupError) else "Sorry, I can't get at that file right now.")
+        self._call.say(("There is no such section." if self._read is not None else "There is no such chapter.") if isinstance(e, LookupError) else "Sorry, I can't get at that file right now.")
 
     def _stop(self) -> None:
         self.pause()
         self._save(last=False)
         self._shut()
-        self.item = None
+        self.item = self._read = None
+        self._called_for = False
 
     async def _seek(self, *, by_s: float | None = None, to_s: float | None = None, chapter: Any = None) -> None:
         was, at = self.n, self._now
         self._pause()
+        if self._read is not None:
+            self._read.go(by_s=by_s, to_s=to_s, section=chapter)
+            self._tape, self._ended = None, False
+            await self._open()
+            self._save()
+            return
         tape = await self._open()
         if chapter is not None:
             n, at = self._chapter(tape, chapter, at)
@@ -798,6 +909,9 @@ class Player:
     # ── where they are ──
 
     def _come_to(self, at: int) -> None:
+        if self._read is not None:
+            self._read.come_to(at)
+            return
         here = (self.n, at / RATE)
         if here > self._reached and ((self.n, self._from / RATE - 1) <= self._reached or at - self._from > HEARD_S * RATE):
             self._reached = here
@@ -814,13 +928,16 @@ class Player:
 
     def _save(self, *, last: bool = True) -> None:
         self._saved_at = time.monotonic()
-        if self.item is not None:
+        if self._read is not None:             # its place is the page's own: the Read aloud button goes on there, too
+            _note(self._read.keep, self._ended)
+            _note(lambda i=self.item.id: self._places.save(i, {}, last=last and not self._ended))
+        elif self.item is not None:
             _note(lambda i=self.item.id, p=self._place(): self._places.save(i, p, last=last))
 
     @property
     def news(self) -> str:
         """For her, with every message: only if something was on in this conversation."""
-        return self.line() if self._here or self._row is not None or self.next_up else ""
+        return self.line() if self._here or self._row is not None or self.next_up or self._called_for else ""
 
     def news_and_next(self) -> str:
         """…with a message that is about what was played, while they have asked for the next one, too."""
@@ -839,8 +956,13 @@ class Player:
             return self._short_line(self._row)
         if self.item is None:
             return ""
-        p, files = self._place(), len(self.item.files)
+        if self._read is not None and self._called_for:
+            return (f'A page of the console, "{self.item.title}" ({self.item.id}), stands ready: you have called to read it to them. '
+                    f'"Go" or "yes" starts it, without you; otherwise play it. It begins {self._read.where}.')
+        p, files = self._place() if self._read is None else {}, len(self.item.files)
         state = "is playing" if self._rolling else "is about to play, not heard yet," if self.playing else "waits until you have spoken," if self._held is not None else "has been played to the end" if self._ended else "is paused"
+        if self._read is not None:
+            return f'A page of the console, "{self.item.title}" ({self.item.id}), {state} {self._read.where}.'
         where = [f'in the chapter "{p["chapter"]}"'] if p["chapter"] else []
         if files > 1:
             where.append(f'in part {self.n + 1} of {files}, "{Path(p["name"]).stem}"')
@@ -854,6 +976,8 @@ class Player:
     def text(self, words: str = "", minutes: Any = None) -> str:
         """What was read out, only as far as they have come. ``words``: where these come up, else
         the last ``minutes``."""
+        if self._read is not None:
+            return self._read.text(words, minutes)
         if self._said is None:
             return ""
         parts = self._said.up_to(*self._reached)
@@ -882,8 +1006,10 @@ class Player:
         """For the quick one: what there is, and the last that was read."""
         if self._row is not None or self.next_up:
             return self.line()
-        if self.item is None or not self._here:
+        if self.item is None or not (self._here or self._called_for):
             return ""
+        if self._read is not None:
+            return self.line() + (f"\nThe last that was read out: … {read}" if (read := self._read.lately(LATELY)) else "")
         read = " ".join(t for *_, t in self._said.up_to(self.n, self._now / RATE)[-6:])[-LATELY:] if self._said is not None else ""
         return self.line() + (f"\nThe last that was read out: … {read}" if read else "")
 

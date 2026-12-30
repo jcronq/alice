@@ -37,6 +37,10 @@ features, and the first one when an update needs real work from you.
 - **Read aloud, on any page of the console.** Published pages, review pages with their text and PDF files, what Alice knows about
   you, and Model notes. She reads in the voice you chose. It starts at the tap, goes back 15 seconds, goes faster, and keeps your
   place on every device. For PDFs the console's host needs `poppler-utils`. See `docs/components/read_aloud.md`.
+- **"Call me and read it to me."** Any page with a Read aloud button can be read to you on a call or in a voice conversation. It stops when you
+  speak and goes on when you say "go on"; "go to the decisions" jumps to that heading. When you remark on something, Alice sees which sentence you
+  had just heard. The place is the same as the button's. It works wherever books and music in a conversation are switched on (below).
+  See `docs/components/conversation_audio.md`.
 - **A safe way to give Alice a key or password.** In the console, under your picture → Secrets. It goes
   straight into a locked file on your server. It doesn't go through a chat, a log or a model, and Alice is only told
   the name. She uses it with `alice-secret`, which keeps the value out of what a command prints. The files are

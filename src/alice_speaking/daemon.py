@@ -1365,12 +1365,12 @@ class SpeakingDaemon:
             return f"it couldn't be written ({type(exc).__name__})"
         return ""
 
-    async def _place_call(self, person: str, opening: str, urgent: bool) -> tuple[bool, str]:
+    async def _place_call(self, person: str, opening: str, urgent: bool, read_page: str = "") -> tuple[bool, str]:
         """``call_person``: ring somebody, if this turn may."""
         if self._current_group_acl is not None:
             ok, detail = False, calls_module.NOT_FROM_A_GROUP
         else:
-            ok, detail = await self._calls.place(person, opening, urgent=urgent)
+            ok, detail = await self._calls.place(person, opening, urgent=urgent, read_page=read_page)
             if ok and self._current_turn_kind == "signal" and self._react_target is not None:
                 writer = self.address_book.lookup_by_native("signal", self._react_target[1])
                 if writer is not None and writer.id == self._calls.rung_last:

@@ -24,6 +24,8 @@ from ..review import FILE_ID_RE
 OWN_DATA = ("talks.txt", "each.txt")      # a review page's own data, no text
 DOCUMENTS = (".pdf", ".txt", ".md")
 MOST_BYTES = 30 * 1024 * 1024
+MOST_REVIEWS = 24                         # so many are looked into for their documents
+ABOUT, MODELS = "What Alice knows about you", "Model notes"
 
 
 @dataclass(frozen=True)
@@ -112,8 +114,9 @@ Route = Callable[..., Awaitable[dict[str, Any]]]
 
 class Pages:
     def __init__(self, client: Callable[[], Awaitable[httpx.AsyncClient]], status_key: Callable[[], str],
-                 page: Route, about: Route, models: Callable[..., dict[str, Any]], review: Route) -> None:
-        self._client, self._key = client, status_key
+                 page: Route, about: Route, models: Callable[..., dict[str, Any]], review: Route,
+                 listed: Route | None = None) -> None:
+        self._client, self._key, self._listed = client, status_key, listed
         self._page, self._about, self._models, self._review = page, about, models, review
         self._docs: dict[str, str] = {}       # a file never changes under its id
 
@@ -137,10 +140,46 @@ class Pages:
             d = await self._about(session)
             if not d["exists"]:
                 raise HTTPException(404, "not found")
-            return Page("What Alice knows about you", d["markdown"])
+            return Page(ABOUT, d["markdown"])
         if name == "models":
-            return Page("Model notes", models_text(await asyncio.to_thread(self._models, session)))
+            return Page(MODELS, models_text(await asyncio.to_thread(self._models, session)))
         raise HTTPException(404, "not found")
+
+    async def names(self, session: dict[str, Any]) -> list[tuple[str, str]]:
+        """(name, title) of all pages there are for this session, but not the documents of review pages. Whether
+        one has a text at all turns out when it is opened."""
+        d = await self._listed(1000, session) if self._listed is not None else {}
+        if d.get("error"):
+            raise HTTPException(502, d["error"])
+        rev = d.get("reviews") or {}
+        return [*((f"page/{p['slug']}", p["title"]) for p in d.get("pages") or ()),
+                *((f"review/{i['slug']}", i["title"]) for i in (*(rev.get("waiting") or ()), *(rev.get("done") or ()))),
+                ("about", ABOUT), ("models", MODELS)]
+
+    async def documents(self, reviews: list[str], session: dict[str, Any]) -> list[tuple[str, str]]:
+        """…and the documents of these review pages (slugs)."""
+        docs = await asyncio.gather(*(self._review(slug, session) for slug in reviews[:MOST_REVIEWS]), return_exceptions=True)
+        return [(f"file/{d['slug']}/{f['id']}", f"{f.get('caption') or f['name']} ({d['title']})") for d in docs if isinstance(d, dict)
+                for f in d.get("files") or () if f["name"].lower().endswith(DOCUMENTS) and f["name"] not in (*OWN_DATA, "page.txt")]
+
+    async def sound(self, name: str, session: dict[str, Any]) -> bytes:
+        """The sound that was made by hand for this review page."""
+        doc = await self._review(name.partition("/")[2], session)
+        f = next((f for f in doc.get("files") or [] if f["name"] == "read-aloud.mp3"), None)
+        if f is None:
+            raise HTTPException(404, "not found")
+        return (await self._file(doc["slug"], f)).content
+
+    async def _file(self, slug: str, f: dict[str, Any]) -> httpx.Response:
+        if not FILE_ID_RE.fullmatch(f["id"]):
+            raise HTTPException(404, "not found")
+        try:
+            r = await (await self._client()).get(f"/review-file/{slug}/{quote(f['id'], safe='')}", params={"k": self._key()})
+        except httpx.HTTPError as e:
+            raise HTTPException(502, "review pages can't be reached right now") from e
+        if r.status_code != 200 or len(r.content) > MOST_BYTES:
+            raise HTTPException(404, "not found")
+        return r
 
     async def _of_review(self, doc: dict[str, Any]) -> Page:
         files = {f["name"]: f for f in doc.get("files") or []}
@@ -164,14 +203,7 @@ class Pages:
         name = f"{slug}/{f['id']}"
         if name in self._docs:
             return self._docs[name]
-        if not FILE_ID_RE.fullmatch(f["id"]):
-            raise HTTPException(404, "not found")
-        try:
-            r = await (await self._client()).get(f"/review-file/{slug}/{quote(f['id'], safe='')}", params={"k": self._key()})
-        except httpx.HTTPError as e:
-            raise HTTPException(502, "review pages can't be reached right now") from e
-        if r.status_code != 200 or len(r.content) > MOST_BYTES:
-            raise HTTPException(404, "not found")
+        r = await self._file(slug, f)
         text = await pdf_text(r.content) if f["name"].lower().endswith(".pdf") else r.content.decode("utf-8", "replace")
         while len(self._docs) >= 32:
             self._docs.pop(next(iter(self._docs)))

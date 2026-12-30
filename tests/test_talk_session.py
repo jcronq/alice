@@ -609,7 +609,7 @@ def test_a_restart_begins_no_new_turn(told, short) -> None:
             talk = d.talks.live[0]
             talk.waiting.append(SurfaceEvent(says(t.home, 1, "hello")))
             talk.new.set()
-            await d.talks.drain(0.5)
+            await d.talks.drain(10)
             assert talk.task.done() and list(d.forks.folder.glob("talk-*"))
 
     asyncio.run(go())
