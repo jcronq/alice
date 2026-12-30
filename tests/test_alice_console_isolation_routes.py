@@ -93,6 +93,7 @@ CONSOLE = {
         GET /api/nav/activity  GET /api/nav/pages  GET /api/nav/page/{slug}  GET /api/nav/asset/{path:path}
         GET /api/nav/about-me  GET /api/nav/model-notes  GET /api/nav/usage
         GET /api/review/{slug}  GET /api/review/{slug}/file/{file_id}  POST /api/review/{slug}/answer
+        GET /api/tasks/alerts  POST /api/tasks/alerts/seen  POST /api/tasks/alerts/device
         GET /api/read  GET /api/read/sound/{key}  POST /api/read/place
         GET /swipe/{path:path}  GET /move/{path:path}
     """,

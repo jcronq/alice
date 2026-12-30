@@ -586,7 +586,8 @@
       ...doc.technical.flatMap((l, i) => [i ? ", " : "", el("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label)])] : null);
   }
 
-  async function load() {
+  // ``looking``: he has just come to this page, or back to it. A page that is only left open sees nothing.
+  async function load(looking) {
     const want = slug;
     let r, text;
     try {
@@ -594,6 +595,7 @@
       text = r.ok ? await r.text() : "";
     } catch { r = null; }
     if (slug !== want) return;
+    if (looking && text) window.consoleTaskSeen?.(`review-${want}`, JSON.parse(text).news || 1);
     if (r && r.status === 401 && lastText === null) { location.href = `/login?next=${encodeURIComponent(location.pathname)}`; return; }
     if (r && (r.ok || r.status === 404)) {
       if (text === lastText) return;
@@ -607,15 +609,15 @@
   function sync() {
     clearInterval(timer); timer = null;
     if (!slug || document.hidden) return;
-    load();
-    timer = setInterval(load, POLL_MS);
+    load(true);
+    timer = setInterval(() => load(false), POLL_MS);
   }
   document.addEventListener("visibilitychange", sync);
 
   function open(s, push) {
     // A line of the to-do list has no page of its own here: show it on Tasks.
     const item = /^(task|ask)-(.+)$/.exec(s);
-    if (item) { window.consoleOpenTodo?.(item[1], item[1] === "task" ? s : item[2]); return; }
+    if (item) { window.consoleOpenTodo?.(item[1], item[1] === "task" ? s : item[2]).then(() => window.consoleTaskSeen?.(s, 1)); return; }
     const url = `/review/${s}`;
     if (window.consoleApp?.opens(url)) return;
     if (push && location.pathname !== url) history.pushState(null, "", url);

@@ -156,6 +156,9 @@ bin/status-review update new-map --file …   # after changes: back on his list
 bin/status-review close new-map             # no longer needed
 ```
 
+His devices tell him by themselves (title only, a tap opens the page; at night only with `--urgent`): no message just to
+say that it is there.
+
 It refuses an item without a plain summary or anything to look at, and a
 GitHub address anywhere but `--technical`. Many files with captions: `--from
 item.json` (`status-review --help`). His answer comes back as a

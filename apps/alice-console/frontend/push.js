@@ -73,6 +73,25 @@
   setInterval(() => { if (visibleNow()) beat(true); }, 15000);
   beat(visibleNow());
 
+  // ---- tasks (backend/task_alerts.py): what is opened or done takes its notification and its number away ----
+  async function tidyTasks() {
+    if (!swReg || !swReg.getNotifications || !visibleNow()) return;
+    try {
+      const r = await fetch("/api/tasks/alerts", { credentials: "same-origin", redirect: "manual" });
+      if (!r.ok) return;                                   // also: an account without them
+      const d = await r.json();
+      if (!d.known) return;
+      const there = new Set(d.alerts.map((a) => `alice-task:${a.id}`));
+      for (const n of await swReg.getNotifications()) if (n.tag.startsWith("alice-task:") && !there.has(n.tag)) n.close();
+      if (navigator.setAppBadge) await navigator.setAppBadge(d.badge);      // 0 takes it away
+    } catch { /* offline, or no permission for a number: the next look tries again */ }
+  }
+  // review.js: he has this task in front of him.
+  window.consoleTaskSeen = (id, news) => post("/api/tasks/alerts/seen", { id, news }).then(tidyTasks).catch(() => {});
+  document.addEventListener("visibilitychange", tidyTasks);
+  setInterval(tidyTasks, 15000);
+  swReady.then(tidyTasks);
+
   // ---- notification tap → Chat, scrolled to the reply ----
   function openChatAt(msgId) {
     const tab = document.querySelector('.tab[data-tab="chat"]');
@@ -216,7 +235,7 @@
       current = local;
       toggle.textContent = "Turn off";
       testBtn.hidden = false;
-      return show("on", "Notifications: On", "This device gets a notification when Alice replies and no console page is open in front of you.");
+      return show("on", "Notifications: On", "This device gets a notification when Alice replies and no console page is open in front of you, and one for every new task.");
     }
     toggle.textContent = "Turn on";
     return show("off", "Notifications: Off", "");

@@ -6822,6 +6822,29 @@ _REVIEW_ROUTER = _review.build_router(
 )
 app.include_router(_REVIEW_ROUTER)
 
+# A notification for every new task (backend/task_alerts.py): by web push, and to the iPhone app (backend/apns.py).
+from . import apns as _apns, task_alerts as _task_alerts  # noqa: E402
+
+_TASK_ALERTS = _task_alerts.Alerts(_PUSH, _apns.Apns(lambda: AUTH_FILE.parent), lambda: AUTH_FILE.with_name("task-alerts.json"))
+app.state.task_alerts_apps = _TASK_ALERTS.apps
+app.include_router(_task_alerts.build_router(require_session, _TASK_ALERTS))
+
+
+def _people_to_tell() -> dict[str, tuple[str, bool]]:
+    return {str(_load_auth().get("username") or "") if p.primary else p.id: (p.id, p.primary)
+            for p in _principals_map().values() if p.is_owner}
+
+
+@app.on_event("startup")
+async def _start_task_alerts() -> None:
+    app.state.task_alerts = asyncio.create_task(_task_alerts.watch_loop(_TASK_ALERTS, _NAV_ROUTER.snapshot, _people_to_tell))
+
+
+@app.on_event("shutdown")
+async def _stop_task_alerts() -> None:
+    if (t := getattr(app.state, "task_alerts", None)) is not None:
+        t.cancel()
+
 # Read aloud: any of these pages as a sound (backend/reading/, frontend/read_aloud.js).
 from .reading import pages as _read_pages, routes as _read_routes  # noqa: E402
 

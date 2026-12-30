@@ -738,6 +738,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         auth["password_changed"] = _now_iso()
         write_private_json(m._auth_file_for(p), auth)
         app.state.push.store.keep_only(str(_s.get("u") or ""), str(body.get("endpoint") or ""))
+        app.state.task_alerts_apps.forget(str(_s.get("u") or ""))
         resp = JSONResponse({"ok": True})
         m._issue_session(request, resp, auth, p, auth_at=time.time())
         return resp
@@ -755,6 +756,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         auth["sessions_revoked"] = _now_iso()
         write_private_json(m._auth_file_for(p), auth)
         app.state.push.store.keep_only(str(_s.get("u") or ""), await endpoint_in(request))
+        app.state.task_alerts_apps.forget(str(_s.get("u") or ""))
         resp = JSONResponse({"ok": True})
         m._issue_session(request, resp, auth, p, auth_at=_s.get("at"))
         return resp
