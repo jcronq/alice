@@ -399,6 +399,27 @@ def test_what_she_has_learned_meanwhile_counts(house):
     run(go())
 
 
+@pytest.mark.parametrize("late,by", [(0.5, "quick"), (1.0, "big")])
+def test_begun_long_ago_she_still_has_a_moment_once_they_finish(house, late, by):
+    """Her first sentence is overdue when they finish, as they paused for so long. Only in
+    simulated time is it sure that she says it so long after that and not later."""
+    async def go():
+        async with Duo(house, [pair.FIRST_S + 0.5 + late, "Fine."]) as d:
+            pause(d, "How are you?", speaker="sam")
+            await asyncio.sleep(pair.FIRST_S + 0.5)
+            await d.says_("How are you?", speaker="sam")
+            if by == "big":
+                await d.big("Not bad.")
+            else:
+                await until(lambda: d.line.loud)
+            await d.quiet()
+            await until(lambda: len(d.chat()) == 2)
+            assert len(d.asked) == 1 and d.chat() == [
+                ("sam", "How are you?"), ("quick", "Fine.") if by == "quick" else ("big", "Not bad.")]
+
+    run(go())
+
+
 def test_a_halting_speaker_does_not_cause_twenty_requests(house, caplog):
     caplog.set_level(logging.INFO)
 
