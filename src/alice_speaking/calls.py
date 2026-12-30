@@ -650,7 +650,7 @@ class Calls:
             try:
                 writer.write(json.dumps(req).encode() + b"\n")
                 await writer.drain()
-                got = json.loads(await asyncio.wait_for(reader.readline(), 40 if req.get("op") == "audio" else 5))
+                got = json.loads(await asyncio.wait_for(reader.readline(), 60 if req.get("op") == "audio" else 5))
                 return got if isinstance(got, dict) else {}
             finally:
                 writer.close()

@@ -21,7 +21,8 @@ from tests.test_alice_console_calls import (  # noqa: E402,F401
     KATES, POLICY, ROBIN, ROBINS, enrolled, hears, house, no_fillers, run, session, tone, until, voice, words)
 from tests.test_console_conversation import Desk  # noqa: E402
 
-from backend.calls.audio import RATE  # noqa: E402
+from backend.calls.audio import RATE, CallAudio  # noqa: E402
+from backend.calls.session import Call  # noqa: E402
 from backend.conversation import waiting  # noqa: E402
 from backend.playing import player as player_module  # noqa: E402
 from backend.playing.library import Library  # noqa: E402
@@ -482,7 +483,7 @@ def test_going_through_short_sounds(house, hears, no_fillers, media, client):  #
                 """What the client plays meanwhile: (when, how long, which second) of each sound."""
                 c.heard.clear()
                 got = await what()
-                await until(lambda: p._short_task is not None and p._short_task.done())
+                await until(lambda: p._row is not None and p._row.over.is_set())
                 await asyncio.sleep(0.5)
                 x = np.abs(np.frombuffer(bytes(c.heard), "<i2").astype(float))
                 on = np.flatnonzero(np.convolve(x, np.ones(48) / 48, "same") > 100)
@@ -503,10 +504,10 @@ def test_going_through_short_sounds(house, hears, no_fillers, media, client):  #
             assert d.h.posts[0][0] == "keep" and "hm 1.wav" in d.h.about[0]["audio"]
 
             async def two():
-                got = await ask(d.h, do="play", sounds=["hm 0", "hm 2"], gap_s=0.8)
+                asked = asyncio.create_task(ask(d.h, do="play", sounds=["hm 0", "hm 2"], gap_s=0.8))
                 await until(lambda: p.alone)
                 talk.say("x" * 100)                              # she waits with that
-                return got
+                return await asked
 
             got, both = await heard(two)
             assert got["ok"] and [k[2] for k in both[:2]] == [0, 8]
@@ -516,10 +517,10 @@ def test_going_through_short_sounds(house, hears, no_fillers, media, client):  #
             await asyncio.sleep(0.5)
 
             async def again():
-                was = p._short_task
+                was = p._row
                 hears("again")
                 c.say(words("play it")[::3].tobytes())
-                await until(lambda: p._short_task is not was)
+                await until(lambda: p._row is not was)
 
             hears("again")
             _, more = await heard(again)
@@ -538,7 +539,7 @@ def test_a_book_keeps_its_place_while_sounds_are_played(house, no_fillers, media
             await until(lambda: p.playing and p._now > RATE)
             assert (await ask(d.h, do="play", what="hm 2"))["ok"] and not p.playing
             at = p._at
-            await until(lambda: p._short_task.done())
+            await until(lambda: p._row.over.is_set())
             assert not p.playing and p._at == at
             assert p.understand("go on", "", False) is None      # that means the next sound
             assert p.understand("go on with the book", "", False) == Wish("resume")
@@ -571,5 +572,52 @@ def test_while_she_waits_for_her_name(house, enrolled, hears, monkeypatch, media
             assert not p.playing
             await they_say("Alice go on with the book")
             assert p.playing and talk.waiting and d.h.posts == []
+
+    run(go())
+
+
+# ── one order for all they hear, and no wait ──
+
+
+def order(monkeypatch):
+    """What is heard, one after the other: her sentences, and the names of the sounds."""
+    heard, play, file_play = [], CallAudio.play, CallAudio.file_play
+    first = Call._first_sound
+
+    def sentence(self, sp):
+        if not sp.begun:
+            heard.append(sp.text.strip())
+        first(self, sp)
+
+    async def file(self, tape, at):
+        heard.append(Path(tape.path).name)
+        return await file_play(self, tape, at)
+
+    monkeypatch.setattr(Call, "_first_sound", sentence)
+    monkeypatch.setattr(CallAudio, "file_play", file)
+    assert play
+    return heard
+
+
+@pytest.mark.parametrize("wait", [0.0, 0.3])
+def test_what_she_says_after_a_sound_is_heard_after_it(house, no_fillers, media, monkeypatch, wait):  # noqa: F811
+    """She was still speaking when the sound was asked for, and then said something about it."""
+    heard = order(monkeypatch)
+
+    async def go():
+        house.reply = ""
+        async with Desk(house) as d:
+            await desk_with(d, media)
+            talk = d.talk()
+            talk.say("Before the sound. " + "x" * 60)
+            await until(lambda: talk._speaking)
+            asked = asyncio.create_task(ask(d.h, do="play", sounds=["hm 1"]))
+            await asyncio.sleep(0.15 + wait)
+            early = asked.done()                                  # is it said to be over before it was heard?
+            talk.say("After the sound.")
+            got = await asked
+            await until(lambda: not talk._busy)
+            assert [h.split(" x")[0] for h in heard] == ["Before the sound.", "hm 1.wav", "After the sound."]
+            assert got["ok"] and "played" in got["now"] and not early
 
     run(go())

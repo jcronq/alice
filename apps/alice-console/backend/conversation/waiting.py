@@ -119,10 +119,11 @@ class Waits(Call):
     async def _only_for_the_player(self, e: dict[str, Any]) -> bool:
         """"Alice, go on": the book does, and she goes on waiting. That tells nobody anything, so it is no
         matter if the voice can't be told. As ever, nothing of it is written down."""
+        self.player.they_said(e["turn"])
         wish = self.player.understand(e["text"], "", False) if meant(e["text"]) else None
         if wish is None or somebody_else(self._voice, *self._for):
             return False
-        self._voice, self.player.turn = "short", e["turn"]
+        self._voice = "short"
         await self._turns.ask("unsaid", turn=e["turn"])
         self.player.obey(wish)
         return True

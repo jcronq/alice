@@ -59,14 +59,19 @@ If they ask how you work, tell them plainly: a quick part of you answers at once
 AUDIO = """\
 WHAT THEY ARE LISTENING TO
 {audio}
-It stops when somebody speaks and goes on only when they say so. "Go on", "pause" or "go back a minute" does that at once, without you. If they want it in other words, or want something else played: ASK:. Never say that it plays or goes on; they hear that.
+It stops when somebody speaks and goes on only when they say so. "Go on", "pause" or "go back a minute" does that at once, without you. If they want it in other words, or want something else played: ASK: and "One moment.", nothing more. Never say that it plays, starts, comes or goes on; they hear that.
 Of a book you know only what was read out up to that place. If they ask what comes later, or whether something will happen, say that you two aren't there yet, even if you know the book from elsewhere, and give no hint. If they ask about something in it that doesn't stand here: ASK:."""
 
 #: …short sounds, one after the other, for them to judge.
 SOUNDS = """\
 YOU ARE PLAYING SHORT SOUNDS TO THEM
 {audio}
-What they say to one ("keep", "robotic", "those two side by side") goes to the slower part of you by itself, and that plays the next. So no ASK: for it: one word, "Okay.", and nothing more. Don't describe a sound or judge it; you can't hear it."""
+What they say to one ("keep", "robotic", "those two side by side") goes to the slower part of you by itself, and that plays the next. So no ASK: for it: one word, "Okay.", and nothing more. Don't describe a sound or judge it; you can't hear it.
+Never announce one, and never say that one comes, starts or plays: each is announced when it really begins. If they ask for one: "One moment." If "Next up" stands above, "go" or "next" starts that at once, without you."""
+
+#: Something could be played to them, and nothing is.
+SILENT = """\
+Sounds, music and books can be played to them here, but not by you: that is the slower part, and it takes a few seconds. If they want to hear something: ASK: and "One moment.", nothing more. Never say that something plays, starts or comes. It is announced when it really begins."""
 
 HERSELF = ("You are named after A.L.I.C.E., the 1995 chatbot. Jason has the ideas and decides what becomes of you, "
            "and you write the code, your own included.")
@@ -96,6 +101,7 @@ class Known:
     private: bool = False      # they are alone and have earbuds in
     may_text: bool = False     # …or aren't, but could say so in a text
     audio: str = field(default="", compare=False)    # a book or music they are listening to, and what was read out last
+    plays: bool = False        # something can be played to them
 
 
 def _ago(s: float) -> str:
@@ -127,6 +133,8 @@ def state(k: Known, where: str = "on the call") -> list[str]:
         now.append("Something in the chat.")   # these words and no more, whatever it is
     if k.audio:
         now.append((SOUNDS if k.audio.startswith("Short sounds") else AUDIO).format(audio=k.audio))
+    elif k.plays:
+        now.append(SILENT)
     if k.busy_with:
         now.append("Already being looked into or done, not finished: " + " / ".join(k.busy_with))
     if k.coming:
@@ -192,7 +200,14 @@ _STILL = re.compile(r"\b(?:still|already)\b", re.I)
 _PARTING = re.compile(
     r"\b(?:bye|goodbye|good night|night night|see (?:you|ya)|hang(?:ing)? up|(?:talk|speak|call you|catch you)\b.*\b(?:later|soon|"
     r"tomorrow|tonight)|(?:got to|gotta|have to|need to|must) (?:go|run)|let you go|that's (?:all|it)|later)\b", re.I)
+#: She says that a sound comes. She can't know, and it stops whenever somebody speaks to her.
+_PLAYS = re.compile(
+    r"\bhere (?:(?:it|they|that|this|(?:the|your|a)(?: \w+){1,3}) )?(?:comes?|goes)\b|\bhere (?:it is|they are|you go)\b"
+    r"|\bhere(?:'s| is| are) (?:(?:the|your|that|another|a|number) )?(?:\w+ )?(?:next|first|second|third|last|one|sounds?|clips?|recording|song|"
+    r"music|book|again)\b|\b(?:now|I'm|it's|is|are) (?:now )?playing\b|^\W*(?:(?:okay|ok|sure|alright),? )?(?:playing|starting|resuming)\b"
+    r"|\b(?:starts|begins|is starting|comes) (?:right )?now\b|\bcoming (?:right )?up\b|\blisten (?:to this|now|closely)\b|\bhave a listen\b", re.I)
 INSTEAD = "I'm on it."
+MOMENT = "One moment."
 _UH = {"uh", "um", "umm", "uhm", "hm", "hmm", "mm", "er", "erm", "ah"}
 _PLAIN = {c: " " for c in map(ord, ".,;:!?…-–—\"()[]")}
 
@@ -241,14 +256,17 @@ async def sentences(deltas: AsyncIterator[str], *, worth: re.Pattern[str] = WORD
         yield s or Sentence("", set(marks))
 
 
-def check(s: Sentence, *, known: Iterable[str], busy: bool) -> Sentence:
+def check(s: Sentence, *, known: Iterable[str], busy: bool, plays: bool = False) -> Sentence:
     """No action is claimed without a hand-over. That something was done may only
     be said if it stands in ``known``; a promise becomes a hand-over. ``busy``:
-    something is being looked into, so "still checking" isn't a new promise."""
+    something is being looked into, so "still checking" isn't a new promise. ``plays``: sounds can be
+    played to them, but never by her, so she doesn't say that one comes."""
     if "QUIET" in s.marks:                    # whatever stands after it isn't for them
         return Sentence("", s.marks)
     if not s.text and s.marks:                 # a mark and nothing else
         return Sentence(INSTEAD if "ASK" in s.marks else "Okay." if "DROP" in s.marks else "Bye.", s.marks)
+    if plays and _PLAYS.search(s.text) and not s.text.rstrip().endswith("?"):
+        return Sentence(MOMENT, s.marks | {"ASK"})
     if m := _DONE.search(s.text):
         verb = (m[1] or m[2]).lower()
         if not any(re.search(rf"\b{re.escape(verb)}\b", k, re.I) for k in known):
