@@ -16,9 +16,9 @@ private about it must not be found anywhere a careful call leaves nothing privat
   to her when a turn of hers needs them, over ``bridge.sock`` (:meth:`Private.words`);
 * the event log, the working status and the trace get no words (:class:`Quiet`);
 * a finished job of hers starts careful, under a neutral name;
-* nothing of it is noted, in whatever words, unless they ask for it (:mod:`.private_notes`);
 * a message in the console that copies something private is refused (:meth:`Private.refuse`).
-  Retelling in other words isn't caught by that;
+  Retelling in other words isn't caught by that. Notes, events and tasks aren't refused: they are hers, as
+  after a text message, and say whose they are (:mod:`.note_owner`);
 * once the call is careful again, sentences that copy something private are taken out of what
   she wants said and of the page.
 """
@@ -30,12 +30,12 @@ import json
 import logging
 import re
 import time
-from collections import deque
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from core import secret_net
 from core.config.personae import placeholder
 
+from . import private_notes
 from .call_answer import SAID  # noqa: F401 — it belongs here for whoever looks for it
 from .call_director import _runs, without_private
 from .domain.principals import PrincipalRecord
@@ -52,7 +52,6 @@ JOB = "something from a phone call"
 #: So many runs of words are kept in memory, the newest.
 MAX_RUNS = 200_000
 MAX_TEXT = 100_000
-MAX_SENTENCES = 2000
 #: Without the console's note of when a call began, what comes so long after a private turn belongs to it.
 LATER_S = 3600.0
 OFF_TRIES = 3
@@ -86,9 +85,11 @@ _NOTES = frozenset({
     "append_note", "write_directive", "resolve_surface", "write_file", "edit_file", "Write", "Edit", "MultiEdit", "NotebookEdit"})
 #: What in a shell command writes into the console, a list of hers, or the mind.
 _WRITES = re.compile(r"\bstatus-\w+|\bwaiting-ask\b|\btask\b|inner/|soul/|memory/")
+#: …and what of that others may see.
+_SHOWS = re.compile(r"\bstatus-\w+|\bwaiting-ask\b|inner/(?!notes|thoughts|surface|tasks|ideas|directive)|soul/")
 _REFUSED = (
-    "Blocked: this copies something private from the phone call, and it would stand where a careful call "
-    "leaves nothing. Leave it out. What they should have in "
+    "Blocked: this copies something private from the phone call, and others could see it there. "
+    "Leave it out. What they should have in "
     "writing goes to them with send_message, in their own Signal chat."
 )
 
@@ -131,10 +132,9 @@ class Private:
         self._calls = calls
         self._hers: dict[str, None] = {}       # what she read, wrote and said in private turns
         self._theirs: dict[str, None] = {}     # what was said to her in them
-        #: The last things they said, as words with single spaces: is a sentence really theirs?
-        self._sentences: deque[str] = deque(maxlen=MAX_SENTENCES)
-        #: Person → when they last had a private turn; channel → when it last went quiet.
+        #: Person → when they last had a private turn, and one of which nothing is noted; channel → when it last went quiet.
         self._was: dict[str, float] = {}
+        self._unnoted: dict[str, float] = {}
         self._quiet: dict[tuple[str, str], float] = {}
 
     # -- the switch ----------------------------------------------------------
@@ -192,26 +192,16 @@ class Private:
 
     def keep(self, text: Any, *, theirs: bool = False) -> None:
         """Something of a private turn. In memory only."""
-        if theirs:
-            self.heard(text)
         runs = self._theirs if theirs else self._hers
         runs.update(dict.fromkeys(_runs(str(text or "")[:MAX_TEXT])))
         for old in list(runs)[:max(0, len(runs) - MAX_RUNS)]:
             del runs[old]
 
-    def heard(self, text: Any) -> None:
-        """They have said this, in private or not. In memory only."""
-        if words := _spoken(text):
-            self._sentences.append(words)
-
-    def said(self, sentence: str, also: Iterable[str] = ()) -> bool:
-        """Have they said that, word for word? ``also``: what has come into the running turn."""
-        words = _spoken(sentence)
-        return bool(words) and any(words in s for s in (*self._sentences, *map(_spoken, also)))
-
-    def was(self, person: str) -> None:
+    def was(self, person: str, *, unnoted: bool = False) -> None:
         """This person has a private turn now, or she has just been told of one."""
         self._was[person] = time.time()
+        if unnoted:
+            self._unnoted[person] = time.time()
 
     def same_call(self, person: str) -> bool:
         """Was the call that this person is on, or has just ended, private at some time?"""
@@ -222,9 +212,10 @@ class Private:
         return was >= (max(began) if began else time.time() - LATER_S)
 
     def went_quiet(self, person: Optional[str], channel: tuple[str, str]) -> bool:
-        """This conversation has gone quiet: has the person had a private turn since the last time it did?"""
+        """This conversation has gone quiet: has the person had a turn since the last time it did of which
+        nothing is noted?"""
         before, self._quiet[channel] = self._quiet.get(channel, 0.0), time.time()
-        return self._was.get(person or "", 0.0) > before
+        return self._unnoted.get(person or "", 0.0) > before
 
     async def words(self, **what: Any) -> Optional[dict[str, Any]]:
         """What was said in private: of the message from ``at``, or on ``calls``. The console has it.
@@ -263,20 +254,17 @@ class Private:
     def clean(self, text: str) -> str:
         return without_private(text, self.runs())
 
-    def refuse(self, tool: str, given: Any) -> str:
-        """Why this tool call may not go ahead in a turn that knows something private, or ""."""
-        copied = set(_runs(noted_text(tool, given)))
+    def refuse(self, tool: str, given: Any, **where: Any) -> str:
+        """Why this tool call may not go ahead in a turn that knows something private, or "". ``where``:
+        ``cwd`` and ``mind``."""
+        copied = set(_runs(shown_text(tool, given, **where)))
         return _REFUSED if (self._hers.keys() - self._theirs.keys()) & copied else ""
 
-    def refuse_copy(self, tool: str, given: Any) -> str:
+    def refuse_copy(self, tool: str, given: Any, *, notes: bool = False, **where: Any) -> str:
         """…in a turn about something else that has the record of a private call in its prompt. There, what
-        they said themselves isn't copied into a note either."""
-        return _REFUSED if self.runs() & set(_runs(noted_text(tool, given))) else ""
-
-
-def _spoken(text: Any) -> str:
-    words = re.findall(r"\w+", str(text or "")[:MAX_TEXT].lower())
-    return f" {' '.join(words)} " if words else ""
+        they said themselves isn't copied either. ``notes``: not into a note as well."""
+        text = noted_text(tool, given) if notes else shown_text(tool, given, **where)
+        return _REFUSED if self.runs() & set(_runs(text)) else ""
 
 
 def _began(path: Any, person: str) -> Optional[float]:
@@ -295,6 +283,17 @@ def noted_text(tool: str, given: Any) -> str:
     if name in _NOTES:
         return " ".join(str(v) for v in _texts(given))
     return str(given["command"]) if name == "Bash" and _WRITES.search(str(given.get("command"))) else ""
+
+
+def shown_text(tool: str, given: Any, *, cwd: Optional[str] = None, mind: Any = "") -> str:
+    """…and where others may see it: the console, a soul page, any file but those of her memory."""
+    name = tool.rsplit("__", 1)[-1]
+    if not isinstance(given, dict) or name in ("append_note", "write_directive"):
+        return ""
+    if name == "Bash":
+        return str(given["command"]) if _SHOWS.search(str(given.get("command"))) else ""
+    raw = given.get(private_notes.FILES.get(name, ""))
+    return "" if raw and private_notes.place(str(raw), cwd, mind) else noted_text(tool, given)
 
 
 def _texts(given: Any) -> Iterable[str]:

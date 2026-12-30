@@ -21,9 +21,9 @@ Settings (``speaking.text_talk`` in ``alice.config.json``)::
 Off unless ``socket`` and ``allow`` are set. Whoever opens the socket vouches that it is that
 person and nobody else, so every turn is private like one in their direct chat, with the same
 rights, and like a private one on a call (:mod:`.call_private`) it leaves no words in a log,
-a status or a trace. Of the conversation there remains, besides her session: a line in the
-turn log that there was one, how long, and how many messages. The code also refuses to copy it
-into notes, the vault or the console, in that turn or a later one (:meth:`TextTalks.refuse`).
+a status or a trace. Of the conversation there remains, besides her session and what she notes from
+it as from any message: a line in the turn log that there was one, how long, and how many messages. The code also
+refuses to copy it into the console or a soul page, in that turn or a later one (:meth:`TextTalks.refuse`).
 Nothing is sent when it is over.
 """
 
@@ -46,7 +46,7 @@ from core.config.model_aliases import resolve_model
 
 from . import note_owner, other_people, signal_outbound, soul
 from .call_director import Direction, _rows, _runs
-from .call_private import noted_text
+from .call_private import shown_text
 from .domain.principals import AddressBook, PrincipalRecord
 from .domain.turn_log import new_turn
 from .retrieval import cue_query
@@ -70,8 +70,7 @@ MAX_LINES = 60              # kept for a console that comes back
 EXAMPLES, EXAMPLE_CHARS, EXAMPLES_CHARS = 14, 400, 5000
 MAX_RUNS = 100_000
 _REFUSED = (
-    "Blocked: this copies words from a private text conversation, and it would stand where nothing of it belongs. "
-    "Leave it out. If they asked you to note something, note only that, in fresh words."
+    "Blocked: this copies words from a private text conversation, and others could see them there. Leave it out."
 )
 
 
@@ -498,16 +497,16 @@ class TextTalks:
             for what in a.wrote:
                 self._remember(what)
 
-    # -- nothing of it anywhere else ----------------------------------------------
+    # -- nothing of it where others see it ----------------------------------------------
 
     def _remember(self, text: Any) -> None:
         self._words.update(dict.fromkeys(_runs(str(text or ""))))
         for old in list(self._words)[:max(0, len(self._words) - MAX_RUNS)]:
             del self._words[old]
 
-    def refuse(self, tool: str, given: Any) -> str:
+    def refuse(self, tool: str, given: Any, **where: Any) -> str:
         """Why this tool call may not go ahead, in whatever turn, or ""."""
-        if not self._words or not (text := noted_text(tool, given)):
+        if not self._words or not (text := shown_text(tool, given, **where)):
             return ""
         return _REFUSED if not self._words.keys().isdisjoint(_runs(text)) else ""
 

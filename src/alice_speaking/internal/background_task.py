@@ -101,6 +101,8 @@ class BackgroundTaskCompleteEvent:
     other: Optional[OtherPerson] = None
     #: Whose that turn's notes were: so are those on the result (:mod:`..note_owner`).
     noted: NoteFields = NOBODY_KNOWS
+    #: Nothing of that turn is noted, so neither is anything of the result (:mod:`..private_notes`).
+    unnoted: bool = False
 
 
 class BackgroundTaskCompletionSource:

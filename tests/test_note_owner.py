@@ -303,30 +303,24 @@ def test_a_note_written_as_a_file_is_stamped(noting, tool, key):
 # -- what is private stays out ---------------------------------------------------------
 
 
-def test_a_private_call_leaves_no_note(phone, owner, folder):  # noqa: F811
-    seen = {}
+def test_the_note_of_a_private_call(phone, owner, folder):  # noqa: F811
+    """It says whose it is and that it was a call; the ring is hers to choose, and else personal."""
 
     async def act(on, _k):
-        await on.on_tool_result("t", f"Notes: {SECRET}", False)
-        given = {"content": f"From the call: {SECRET}", "tag": "x"}
-        if not await owner._pretooluse_hook({"tool_name": "mcp__alice__append_note", "tool_input": given}, "x", None):
-            await note(owner, given["content"])
-        seen["none"] = notes_in(owner)
-        # What they asked for may be noted. It says no more than whose it is.
-        given = {"content": THEIRS, "tag": "todo", "asked_to_note": True, "reason": THEIRS, "ring": "public"}
-        assert not await owner._pretooluse_hook({"tool_name": "mcp__alice__append_note", "tool_input": given}, "x", None)
         [tool] = [t for t in inner.build(owner.cfg, note_fields=owner.noted.now, private_note=owner._private_note) if t.name == "append_note"]
-        await tool.handler(given)
+        for ring in ({}, {"ring": "home"}):
+            given = {"content": THEIRS, "tag": "todo", **ring}
+            assert not await owner._pretooluse_hook({"tool_name": "mcp__alice__append_note", "tool_input": given}, "x", None)
+            await tool.handler(given)
 
     async def go():
         async with Alone(folder, {"private": True, "real": {"text": THEIRS}}):
             await phone(act, more=CALL + "input: voice\nspeaker: short\n")
 
     asyncio.run(go())
-    assert seen["none"] == []
-    [path] = notes_in(owner)
-    fm, _ = split_frontmatter(path.read_text())
-    assert read(fm).as_dict() == {"of": "owner", "heard": "call", "ring": "personal"} and "marzipan" not in path.read_text()
+    fields = [read(split_frontmatter(p.read_text())[0]).as_dict() for p in notes_in(owner)]
+    assert sorted(f["ring"] for f in fields) == ["home", "personal"]
+    assert all((f["of"], f["heard"]) == ("owner", "call") for f in fields)
 
 
 @pytest.mark.parametrize("mode", ["fireside", "table", "conversation"])

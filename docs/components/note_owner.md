@@ -56,8 +56,8 @@ break in it, or a note written as a file with its own `of:`, changes nothing.
 If somebody else's message comes into a running turn, both are listed. `Write` and `write_file` into `inner/notes/`
 are stamped after the fact, in jobs too.
 
-During and after a private call or conversation nothing is noted, unless they ask for it; then the note is `personal`
-([signal_calls.md](signal_calls.md#nothing-of-it-is-noted)). A job begun in a private conversation leaves no pending-verify note, and its markers say nothing of whose it was.
+What is said is noted like what is written, on a private call too ([signal_calls.md](signal_calls.md#what-she-notes-from-a-call)). Only a Fireside
+talk leaves nothing. A job begun in a private conversation leaves no pending-verify note, and its markers say nothing of whose it was.
 
 ## On the way into the vault
 

@@ -24,14 +24,14 @@ features, and the first one when an update needs real work from you.
   everybody can listen to and delete their own, and nobody else's. Older ones stay where they are, in yours:
   `apps/alice-console/scripts/count_foreign_clips.py` counts how many of them came from somebody else's sign-in.
 - **An ask for somebody else** (`waiting-ask "…" --for katie`) is on that person's list and yours. The mark got lost.
-- **Nothing said on a private call goes into Alice's notes.** Until now only copies of what *she* had said were refused. Now it
-  is every note, meal, workout and reminder, on the call, afterwards and in the minutes. If you want something noted, say so: she
-  notes just that, for you only. See `docs/components/signal_calls.md`.
 - **Prepared, and off:** keeping your notes, private files and commands out of turns for other people.
   See `docs/components/other_people.md`.
 
 ### What's new
 
+- **Talking to Alice counts like writing to her.** From a call, a private one too, from a conversation in the console and from one in an app she
+  notes, logs meals and workouts, sets reminders and makes tasks as from a text message. Such a note is for you only unless she says how far out it may go. Other
+  people still see nothing of a private call, and a Fireside talk still leaves nothing. See `docs/components/signal_calls.md`.
 - **Longer texts stand on their review page, and can be listened to.** A file called `page.txt` (Markdown) is shown
   on the page itself. A sound made by hand, `read-aloud.mp3` beside it, is what its Read aloud button plays.
 - **Read aloud, on any page of the console.** Published pages, review pages with their text and PDF files, what Alice knows about

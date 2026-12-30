@@ -92,7 +92,7 @@ def others_may_hear(inj: ChatInject) -> bool:
     return is_shared_mode(mode and mode.group(1)) or bool(_OTHERS_RE.search(front))
 
 
-def is_private(surface: pathlib.Path) -> bool:
+def is_unnoted(surface: pathlib.Path) -> bool:
     """Is it from a mode of the console of which nothing is kept?"""
     try:
         mode = _VOICE_MODE_RE.search(surface.read_text().split("\n---", 1)[0])

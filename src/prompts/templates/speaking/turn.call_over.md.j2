@@ -5,7 +5,7 @@
 {% if said_in_private|default(false) %}
 Where "(said in private)" stands, the call was private. {% if real|default("") %}This is what was really said:
 {{ real }}
-{% else %}You know from this conversation what it was. {% endif %}It may go to {{ name }}'s own Signal chat, as below, and nowhere else: not into notes, the vault or the console's chat. Only what they asked you to note you note, with `asked_to_note`: true and, as `reason`, the sentence they asked with.
+{% else %}You know from this conversation what it was. {% endif %}It may go to {{ name }}'s own Signal chat, as below, and into your notes, which say whose they are, but nowhere else: not into the console's chat.
 {% if lost|default(false) %}What they said last can't be read any more, not even by you. Tell them so in one short sentence with `send_message`, and ask what it was.
 {% endif %}
 {% endif %}
@@ -18,5 +18,7 @@ The call is over, whatever is said above about somebody being on the line. Nobod
 One message, short and plain. They have hung up and are doing something else, so name the thing: "About the dentist: …". No minutes of the call, no greeting, no word about how it ended. Others may have been listening, and it may have been somebody else's voice: nothing from your notes or from other conversations.
 
 Don't send what you have already written to {{ name }} since the call. If you are asked for the minutes of this call later, leave out what you send now.
+
+{% include "speaking/notes_from_talk.md.j2" %}
 
 Don't call back, and use neither `status-chat` nor end_call. When you are done, or if there is nothing to send, write just `-`. `{{ surface_id }}` is closed by itself, without resolve_surface.

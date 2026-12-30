@@ -251,9 +251,6 @@ class CallMinutes:
         if who is None or not who.allowed or not signal_ids(who):
             return "nobody to write to", None, ""
         rows = _rows(_chat_log(calls._chat_dir(), None if who.id == calls._owner_id else who.id))
-        for row in rows if words else ():
-            if row.get("from") != "alice":            # they may have asked for a note
-                calls.private.heard(words.get(str(row.get("id"))) or words.get(str(row.get("client_id"))))
         what = transcript(rows, entry["calls"], spoken_name(who), words)
         return ("", who, what) if what else ("nothing was said", None, "")
 

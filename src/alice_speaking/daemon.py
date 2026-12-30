@@ -1058,10 +1058,8 @@ class SpeakingDaemon:
         )
 
     def _private_note(self, given: dict[str, Any]) -> Optional[str]:
-        """May ``append_note`` write this? As :func:`.private_notes.check` says; not every harness has a gate before it."""
-        why = private_notes_module.check(self, "append_note", given)
-        private_notes_module.told(self, "append_note", given, why)
-        return why
+        """Why ``append_note`` may not write this (:func:`.private_notes.check`); not every harness has a gate before it."""
+        return private_notes_module.check(self, "append_note", given) or None
 
     def _hooks(self) -> dict[str, list[HookMatcher]]:
         # Native Task interception via PreToolUse hook. The hook
@@ -2668,19 +2666,19 @@ class SpeakingDaemon:
             refusal = note_owner_module.refuse_widening(
                 self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
             )
-        # Nothing private is noted, unless they ask for it ("": they have).
-        noting = None if refusal else private_notes_module.check(
-            self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
-        )
-        if noting:
-            private_notes_module.told(self, tool_name, input_data.get("tool_input"), noting)
-            refusal = noting
-        if not refusal and noting is None and private_notes_module.knows(self):
-            refusal = self._calls.private.refuse(tool_name, input_data.get("tool_input"))
-        if not refusal and noting is None and getattr(getattr(self, "forks", None), "told_private", False) is True:
-            refusal = self._calls.private.refuse_copy(tool_name, input_data.get("tool_input"))
-        if not refusal and noting is None and getattr(self, "_text_talks", None) is not None:
-            refusal = self._text_talks.refuse(tool_name, input_data.get("tool_input"))
+        tool_input, cwd = input_data.get("tool_input"), input_data.get("cwd")
+        if not refusal:
+            refusal = private_notes_module.check(self, tool_name, tool_input, cwd)
+        # What was said in private may be noted, but not put where others see it.
+        where = {"cwd": cwd, "mind": getattr(getattr(self, "cfg", None), "mind_dir", "")}
+        if not refusal and private_notes_module.knows(self):
+            refusal = self._calls.private.refuse(tool_name, tool_input, **where)
+        forks = getattr(self, "forks", None)
+        if not refusal and getattr(forks, "told_private", False) is True:
+            refusal = self._calls.private.refuse_copy(
+                tool_name, tool_input, notes=getattr(forks, "told_unnoted", False) is True, **where)
+        if not refusal and getattr(self, "_text_talks", None) is not None:
+            refusal = self._text_talks.refuse(tool_name, tool_input, **where)
         if not refusal and getattr(self, "_turn_other", None) is not None:
             refusal = self._refuse_for_other(
                 tool_name, input_data.get("tool_input"), input_data.get("cwd")
@@ -2792,7 +2790,7 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
-        private = private_notes_module.knows(self)
+        private, unnoted = private_notes_module.knows(self), private_notes_module.unnoted(self)
         if private:
             # Its end is a turn of its own, when the call may long be careful or over.
             description, may_look_up, may_search = self._calls.private_job, False, False
@@ -2868,6 +2866,7 @@ class SpeakingDaemon:
                             audience=audience,
                             other=other,
                             noted=noted,
+                            unnoted=unnoted,
                         )
                     )
 
@@ -3053,7 +3052,7 @@ class SpeakingDaemon:
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
         audience = getattr(self, "_turn_audience", None)
-        private = private_notes_module.knows(self)
+        private, unnoted = private_notes_module.knows(self), private_notes_module.unnoted(self)
         if private:
             # Its end is a turn of its own, when the call may long be careful or over.
             description, may_look_up, may_search = self._calls.private_job, False, False
@@ -3292,7 +3291,7 @@ class SpeakingDaemon:
                         "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
                                        HookMatcher(matcher=None, hooks=[self._make_other_gate(other)])],
                     }
-                if private:
+                if unnoted:
                     sub_hooks = {
                         **(sub_hooks or {}),
                         "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
@@ -3435,6 +3434,7 @@ class SpeakingDaemon:
                             audience=audience,
                             other=other,
                             noted=noted,
+                            unnoted=unnoted,
                         )
                     )
                 except asyncio.QueueFull:

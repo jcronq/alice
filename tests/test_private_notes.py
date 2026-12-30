@@ -1,4 +1,4 @@
-"""Nothing said on a private call is noted, unless they ask (alice_speaking/private_notes.py).
+"""What is said to her is noted like what is written, private or not; only Fireside leaves nothing (alice_speaking/private_notes.py).
 
 The real daemon and its gate, with a pretended console and kernel. Each test is one way in. All of it is invented."""
 from __future__ import annotations
@@ -17,6 +17,7 @@ from alice_speaking.call_answer import SAID
 from alice_speaking.internal.background_task import BackgroundTaskCompleteEvent
 from alice_speaking.internal.idle import IdleEvent
 from core.kernel import KernelResult
+from core.note_fields import read
 from indexer.yaml_lite import split_frontmatter
 from tests import test_talk_session
 from tests.test_call_minutes import desk  # noqa: F401
@@ -26,7 +27,7 @@ from tests.test_signal_calls import AT, OLIVE, alice, folder, phone, site  # noq
 from tests.test_signal_calls_private import CALL, Alone, owner  # noqa: F401
 from tests.test_talk_session import Console, awake, hang_up, quickly, says, short, told  # noqa: F401
 
-ASK = "Please write down that the canoe has to be at the lake by nine."
+ASK = "The canoe has to be at the lake by nine."
 NOTE = "mcp__alice__append_note"
 
 
@@ -43,12 +44,36 @@ async def by_tool(d, **given):
     return out["content"][0]["text"]
 
 
+async def is_free(d, fields):
+    """In this turn she notes, logs and files as after a text message, and the note says whose it is."""
+    mind = d.cfg.mind_dir
+    for tool, given in (
+            (NOTE, {"content": ASK, "tag": "x"}), ("Skill", {"skill": "log-meal"}),
+            ("Bash", {"command": "event-log workout owner split=upper"}), ("Bash", {"command": f"task create --title '{ASK}'"}),
+            ("Write", {"file_path": f"{mind}/inner/notes/a.md", "content": ASK}),
+            ("mcp__alice__edit_file", {"path": f"{mind}/cortex-memory/a.md", "old_string": "a", "new_string": ASK})):
+        assert not await tries(d, tool, **given), tool
+    before = set(notes(d))
+    assert "note written" in await by_tool(d, content=ASK, ring="home")
+    [new] = set(notes(d)) - before
+    front, body = split_frontmatter(new.read_text())
+    assert body.strip() == ASK and read(front).as_dict() == {**fields, "ring": "home"}
+    before.add(new)
+    await by_tool(d, content=ASK)                     # and no ring is personal, if somebody told it
+    [new] = set(notes(d)) - before
+    assert read(split_frontmatter(new.read_text())[0]).effective_ring == ("parents" if fields["of"] == "unknown" else "personal")
+    return True
+
+
 async def is_shut(d):
     """In this turn neither the gate nor the tool lets a note through."""
     before = notes(d)
     assert await tries(d, NOTE, content="They like the canoe.", tag="x") == private_notes.REFUSED
     assert "Not noted" in await by_tool(d) and notes(d) == before
     return True
+
+
+CALLED = {"of": "owner", "heard": "call"}
 
 
 # -- what is a note -------------------------------------------------------------------
@@ -102,37 +127,33 @@ def test_what_is_a_note(tmp_path, tool, given, what):
 # -- each way in -----------------------------------------------------------------------
 
 
-def test_on_a_private_call_nothing_is_noted_however_it_is_worded(phone, owner, folder):  # noqa: F811
-    mind, got, log = str(owner.cfg.mind_dir), {}, []
+@pytest.mark.parametrize("speaker, fields", [("owner", CALLED), ("short", CALLED), ("partner", {"of": "partner", "heard": "call"}),
+                                            ("unknown", {"of": "unknown", "heard": "call"})])
+def test_on_a_private_call(phone, owner, folder, speaker, fields):  # noqa: F811
+    seen, log = [], []
 
-    async def act(_on, _k):
+    async def act(on, _k):
         owner.events.emit = lambda event, **kw: log.append((event, kw))
-        assert await is_shut(owner)
-        for name, tool, given in (
-                ("meal", "Skill", {"skill": "log-meal"}), ("event", "Bash", {"command": "event-log workout owner split=upper"}),
-                ("file", "Write", {"file_path": f"{mind}/inner/notes/a.md", "content": "The canoe."}),
-                ("vault", "mcp__alice__edit_file", {"path": f"{mind}/cortex-memory/a.md", "old_string": "a", "new_string": "canoe"}),
-                ("look", "Bash", {"command": "ls"}), ("code", "Write", {"file_path": "/src/a.py", "content": "1"}),
-                ("send", "mcp__alice__send_message", {"recipient": "owner", "message": "The canoe."})):
-            got[name] = await tries(owner, tool, **given)
+        on.keep(ASK)                                    # also what she has said or looked up herself
+        seen.append(on.private and await is_free(owner, fields))
+        # What others could see is as closed as before.
+        seen.append([bool(await tries(owner, tool, **given)) for tool, given in (
+            ("Bash", {"command": f'status-chat "{ASK}"'}), ("Bash", {"command": f'waiting-ask "{ASK}"'}),
+            ("Write", {"file_path": f"{owner.cfg.mind_dir}/soul/public.md", "content": ASK}),
+            ("Write", {"file_path": f"{owner.cfg.mind_dir}/inner/status-server/x.md", "content": ASK}))])
 
     async def go():
         async with Alone(folder, {"private": True, "real": {"text": "We take the canoe."}}):
-            await phone(act, more=CALL)
+            await phone(act, more=f"{CALL}input: voice\nspeaker: {speaker}\n")
 
     asyncio.run(go())
-    refused = private_notes.REFUSED
-    assert got == {"meal": refused, "event": refused, "file": refused, "vault": refused, "look": "", "code": "", "send": ""}
-    assert refused.count("\n") == 0 and "ask them" in refused
-    # The logs name the kind, and nothing else.
-    rows = [kw for event, kw in log if event == "private_note_refused"]
-    assert [kw["what"] for kw in rows] == ["note", "note", "meal", "workout", "note", "note"] and all(set(kw) == {"what"} for kw in rows)
+    assert seen == [True, [True] * 4]
     assert "canoe" not in json.dumps(log, default=str)
 
 
 def test_a_call_that_is_careful_by_now_was_private(phone, owner, folder):  # noqa: F811
-    """Somebody has come in. What was said before is still in her session."""
-    (folder).mkdir(exist_ok=True)
+    """Somebody has come in. Notes are free all the same; what is private stays off the status site."""
+    folder.mkdir(exist_ok=True)
     (folder / "talk-1.json").write_text(json.dumps({"id": "talk-1", "person": "owner", "began": call_private.time.time() - 60}))
     seen = []
 
@@ -140,31 +161,32 @@ def test_a_call_that_is_careful_by_now_was_private(phone, owner, folder):  # noq
         pass
 
     async def act(on, _k):
-        seen.append((on.private, on.wordless, await is_shut(owner)))
+        seen.append((on.private, on.wordless, private_notes.knows(owner), await is_free(owner, CALLED)))
 
-    async def free(_on, _k):
-        seen.append(await tries(owner, NOTE, content="The canoe."))
+    async def next_one(_on, _k):
+        seen.append(private_notes.knows(owner))
 
     async def go():
+        more = CALL + "input: voice\nspeaker: owner\n"
         async with Alone(folder):
-            await phone(nothing, more=CALL)
+            await phone(nothing, more=more)
         async with Alone(folder, {}):
-            await phone(act, name="b.md", more=CALL)
+            await phone(act, name="b.md", more=more)
         (folder / "talk-1.json").write_text(json.dumps({"id": "talk-2", "person": "owner", "began": call_private.time.time() + 1}))
         async with Alone(folder, {}):                     # the next call, and it was never private
-            await phone(free, name="c.md", more=CALL)
+            await phone(next_one, name="c.md", more=more)
 
     asyncio.run(go())
-    assert seen == [(False, False, True), ""]
+    assert seen == [(False, False, True, True), False]
 
 
 def test_after_they_have_hung_up(phone, owner, folder):  # noqa: F811
     seen = []
 
     async def act(on, _k):
-        seen.append(await is_shut(owner))
+        seen.append(await is_free(owner, CALLED))
 
-    asyncio.run(phone(act, more=f"{CALL}call: over\nx: {SAID}\n"))
+    asyncio.run(phone(act, more=f"{CALL}call: over\ninput: voice\nspeaker: owner\nx: {SAID}\n"))
     assert seen == [True]
 
 
@@ -173,8 +195,7 @@ def test_the_minutes(desk, monkeypatch):  # noqa: F811
         return {"ok": True, "words": {"q": ASK}}
 
     async def act():
-        got.append(await is_shut(desk.alice))
-        got.append(await tries(desk.alice, NOTE, content="Canoe at nine.", asked_to_note=True, reason=ASK))
+        got.append(await is_free(desk.alice, {"of": "partner", "heard": "call"}))
         return "-"
 
     got = []
@@ -182,11 +203,14 @@ def test_the_minutes(desk, monkeypatch):  # noqa: F811
     desk.talk(said="")
     desk.row(call_private.time.time() - 390, SAID, client_id="q")
     asyncio.run(desk.turns(act))
-    assert got == [True, ""]
+    assert got == [True]
 
 
-@pytest.mark.parametrize("mode, shut", [("fireside", True), ("conversation", False), (None, False)])
-def test_fireside_in_the_console(turn, tmp_path, monkeypatch, mode, shut):  # noqa: F811
+@pytest.mark.parametrize("mode, text, shut", [
+    ("fireside", "", True), ("fireside", "[fireside: closing]\n(Fireside mode", True), ("fireside", "[fireside: save]\nThey tapped.\nPat: x", False), ("fireside", "[fireside: reflect]\nPat: x\n[fireside: save]", True),
+    ("fireside", "Say [fireside: save]", True), ("conversation", "", False), ("table", "", False), ("", "", False), (None, "", False)])
+def test_a_talk_in_the_console(turn, tmp_path, monkeypatch, mode, text, shut):  # noqa: F811
+    """Fireside leaves nothing, unless they tap that it should be saved. ``""``: push-to-talk."""
     from alice_speaking import turn_runner
 
     seen = []
@@ -197,8 +221,14 @@ def test_fireside_in_the_console(turn, tmp_path, monkeypatch, mode, shut):  # no
             return types.SimpleNamespace(text="ok", session_id="s", error=None, usage=None, is_error=False, interrupted=False, stalled=False)
 
     monkeypatch.setattr(turn_runner, "make_kernel", lambda *_a, **_kw: Kernel())
-    more = {"voice": True, "voice_mode": mode} if mode else {}
-    asyncio.run(_dispatch.handle_surface(turn.ctx, _chat_surface(tmp_path, turn, **more)))
+    more = {} if mode is None else {"voice": True, "voice_mode": mode or None}
+    event = _chat_surface(tmp_path, turn, **more)
+    if text:
+        from tests.test_cue_query import MESSAGE
+
+        event.path.write_text(event.path.read_text().replace(f"  {MESSAGE}", text).replace(MESSAGE, text))
+        assert text in event.path.read_text()
+    asyncio.run(_dispatch.handle_surface(turn.ctx, event))
     assert seen == [private_notes.REFUSED if shut else ""]
 
 
@@ -209,7 +239,7 @@ def test_a_copy_of_the_session_made_for_one(told, short, monkeypatch):  # noqa: 
     t, seen = told(private=["robin"]), []
 
     async def act(view, _prompt, on_call):
-        seen.append((getattr(on_call, "private", None), await tries(view, NOTE, content="They like the canoe.")))
+        seen.append((getattr(on_call, "private", None), await tries(view, NOTE, content="They like the canoe."), private_notes.knows(view)))
 
     async def go():
         t.on_talk = act
@@ -228,10 +258,10 @@ def test_a_copy_of_the_session_made_for_one(told, short, monkeypatch):  # noqa: 
             monkeypatch.setattr(d.turn_runner, "_run_kernel", records)
             hang_up(t.home, short)
             await until(lambda: main)
-            assert main == [private_notes.REFUSED]
+            assert main == [""]
 
     asyncio.run(go())
-    assert [was for was, _ in seen] == [True, False, None] and {why for _, why in seen} == {private_notes.REFUSED}
+    assert [was for was, _, _ in seen] == [True, False, None] and all(why == "" and knows for _, why, knows in seen)
 
 
 # -- what comes later in her own session ------------------------------------------------
@@ -249,7 +279,7 @@ def runs(monkeypatch, d, act):
     monkeypatch.setattr(turn_runner, "make_kernel", lambda *_a, **_kw: Kernel())
 
 
-@pytest.mark.parametrize("name, shut", [(call_private.JOB, True), (text_talk.JOB, True), ("count the boats", False)])
+@pytest.mark.parametrize("name, shut", [(call_private.JOB, False), (text_talk.JOB, False), ("count the boats", False), (call_private.JOB, True)])
 def test_the_end_of_a_job_begun_there(turn, monkeypatch, name, shut):  # noqa: F811
     seen = []
 
@@ -258,12 +288,12 @@ def test_the_end_of_a_job_begun_there(turn, monkeypatch, name, shut):  # noqa: F
 
     runs(monkeypatch, turn.daemon, act)
     asyncio.run(_dispatch.handle_background_task_complete(turn.ctx, BackgroundTaskCompleteEvent(
-        handle="bg-1", description=name, result_text="x", is_error=False, channel=None, principal_name="Olive")))
+        handle="bg-1", description=name, result_text="x", is_error=False, channel=None, principal_name="Olive", unnoted=shut)))
     assert seen == [private_notes.REFUSED if shut else ""]
 
 
 def test_when_their_conversation_goes_quiet_afterwards(turn, monkeypatch):  # noqa: F811
-    """She is asked for what is left to note then. Only the first time, and only theirs."""
+    """She is asked for what is left to note then: free after a call, not after a Fireside talk. Only the first time, and only theirs."""
     seen, d = [], turn.daemon
     d._calls._book, d._calls._owner_id = d.address_book, "owner"
 
@@ -277,87 +307,53 @@ def test_when_their_conversation_goes_quiet_afterwards(turn, monkeypatch):  # no
 
     async def go():
         await quiet(OWNER)
-        await _dispatch.handle_background_task_complete(turn.ctx, BackgroundTaskCompleteEvent(
-            handle="bg-1", description=call_private.JOB, result_text="x", is_error=False, channel=None, principal_name="Olive",
-            asked_by="owner"))
+        for unnoted in (False, True):
+            await _dispatch.handle_background_task_complete(turn.ctx, BackgroundTaskCompleteEvent(
+                handle="bg-1", description=call_private.JOB, result_text="x", is_error=False, channel=None, principal_name="Olive",
+                asked_by="owner", unnoted=unnoted))
+            if not unnoted:
+                await quiet(OWNER)
         from tests.test_cue_query import PARTNER
 
         for number in (PARTNER, OWNER, OWNER):
             await quiet(number)
 
     asyncio.run(go())
-    assert seen == [False, True, False, True, False]
+    assert seen == [False, False, False, True, False, True, False]
 
 
-def test_a_message_that_brings_the_record_along(turn, monkeypatch):  # noqa: F811
-    """It is about something else, so notes are free, but no copy of what was said."""
+@pytest.mark.parametrize("unnoted", [False, True])
+def test_a_message_that_brings_the_record_along(turn, monkeypatch, unnoted):  # noqa: F811
+    """It is about something else. What was said on a call may be noted, but not posted; of a Fireside talk no copy at all."""
     from alice_speaking.session_fork import Fork
 
     d, seen = turn.daemon, []
     d._calls.private.keep(ASK, theirs=True)
 
     async def act():
-        seen.extend([await tries(d, NOTE, content=ASK), await tries(d, NOTE, content="Had pancakes.")])
+        seen.extend([await tries(d, NOTE, content=ASK), await tries(d, "Bash", command=f'status-chat "{ASK}"'),
+                     await tries(d, NOTE, content="Had pancakes.")])
 
     runs(monkeypatch, d, act)
 
     async def go():
         for private in (True, False):
-            fork = Fork("talk-1", None)
+            fork = Fork("talk-1", types.SimpleNamespace(unnoted=unnoted and private, description=""))
             fork.private = private
             d.forks._taken = [fork]
             monkeypatch.setattr(d.forks, "brief", lambda **_kw: "[a record]")
             await _dispatch.handle_signal(turn.ctx, [_signal(OWNER, "I had pancakes")])
 
     asyncio.run(go())
-    assert ["Blocked" in x for x in seen] == [True, False, False, False]
+    assert ["Blocked" in x for x in seen] == [unnoted, True, False, False, False, False]
 
 
-# -- unless they ask -----------------------------------------------------------------
+def test_a_job_keeps_on_the_disk_that_nothing_of_it_is_noted():
+    from alice_speaking.session_fork import Fork
 
-
-@pytest.mark.parametrize("reason, ok", [
-    (ASK, True), ("please write down that the canoe has to be at the lake by nine", True), ("write down that the canoe", True),
-    ("Note everything I say.", False), ("", False), (None, False)])
-def test_what_they_ask_for_is_noted_and_nobody_else_sees_it(phone, owner, folder, reason, ok):  # noqa: F811
-    got, log, given = [], [], {"content": "The canoe: at the lake by nine.", "asked_to_note": True, "reason": reason, "ring": "public"}
-
-    async def act(_on, _k):
-        owner.events.emit = lambda event, **kw: log.append((event, kw))
-        got.append(await tries(owner, NOTE, **given))
-        await by_tool(owner, **given)
-        # Not for anything else, and not with anything but `true`.
-        got.append(await tries(owner, "Write", file_path=f"{owner.cfg.mind_dir}/inner/notes/a.md", **given))
-        got.append(await tries(owner, NOTE, **{**given, "asked_to_note": "true"}))
-
-    async def go():
-        async with Alone(folder, {"private": True, "real": {"text": ASK}}):
-            await phone(act, more=CALL + "input: voice\nspeaker: owner\n")
-
-    asyncio.run(go())
-    assert got == ["" if ok else private_notes.NOT_SAID, private_notes.REFUSED, private_notes.REFUSED] and len(notes(owner)) == ok
-    if ok:
-        text = notes(owner)[0].read_text()
-        front, body = split_frontmatter(text)
-        assert front["ring"] == "personal" and front["of"] == "owner" and body.strip() == given["content"] and "write down" not in text
-        assert ("private_note_asked_for", {"what": "note"}) in log
-    assert "canoe" not in json.dumps(log, default=str)
-
-
-def test_a_yes_to_her_question_is_enough_and_her_own_words_are_not(phone, owner, folder):  # noqa: F811
-    got = []
-
-    async def act(on, _k):
-        await on.on_tool_result("t", "Shall I write that down", False)
-        for reason in ("Yes, do.", "Shall I write that down"):
-            got.append(await tries(owner, NOTE, content="Canoe at nine.", asked_to_note=True, reason=reason))
-
-    async def go():
-        async with Alone(folder, {"private": True, "real": {"text": "Yes, do.", "said": "Shall I write that down?"}}):
-            await phone(act, more=CALL)
-
-    asyncio.run(go())
-    assert got == ["", private_notes.NOT_SAID]
+    event = BackgroundTaskCompleteEvent(handle="bg-1", description="x", result_text="x", is_error=False, channel=None,
+                                        principal_name="Olive", unnoted=True)
+    assert Fork.from_json(json.loads(json.dumps(Fork("f", event).to_json()))).event == event
 
 
 def test_any_other_turn_is_as_it_was(turn, monkeypatch):  # noqa: F811
@@ -375,9 +371,10 @@ def test_any_other_turn_is_as_it_was(turn, monkeypatch):  # noqa: F811
 # -- jobs ------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("private", [True, False])
-def test_a_job_still_runs_and_nothing_of_the_call_is_in_its_marks(phone, owner, folder, monkeypatch, tmp_path, private):  # noqa: F811
-    """The pretended hook of Claude Code writes its task under the real name, a moment late."""
+@pytest.mark.parametrize("private, unnoted", [(True, False), (True, True), (False, False)])
+def test_a_job_still_runs_and_nothing_of_the_call_is_in_its_marks(phone, owner, folder, monkeypatch, tmp_path, private, unnoted):  # noqa: F811
+    """The pretended hook of Claude Code writes its task under the real name, a moment late. The job may note what it
+    finds, unless it was begun in a Fireside talk."""
     log, mind = tmp_path / "dispatch.jsonl", owner.cfg.mind_dir
     monkeypatch.setattr(private_notes.dispatch_row, "DISPATCH_LOG", log)
     monkeypatch.setattr(private_notes, "HOOK_WAIT_S", 0.02)
@@ -397,6 +394,7 @@ def test_a_job_still_runs_and_nothing_of_the_call_is_in_its_marks(phone, owner, 
     monkeypatch.setattr(daemon_module, "make_kernel", lambda *_a, **_kw: Worker())
 
     async def act(_on, _k):
+        owner.noted.unnoted = unnoted
         out = await owner._pretooluse_hook(
             {"tool_name": "Agent", "tool_input": {"description": "mend the canoe", "prompt": "Mend the canoe."}}, "toolu_1", None)
         assert "dispatched as bg-" in str(out)
@@ -415,7 +413,7 @@ def test_a_job_still_runs_and_nothing_of_the_call_is_in_its_marks(phone, owner, 
             await until(lambda: not private_notes._hiding)
 
     asyncio.run(go())
-    assert "Mend the canoe." in ran[0] and verdicts == [private, private, False]
+    assert "Mend the canoe." in ran[0] and verdicts == [unnoted, unnoted, False]
     marks = [p for p in (mind / "inner").rglob("*") if p.is_file()]
     assert any(p.name.startswith("worker-bg-") for p in marks)
     with_words = [p for p in [*marks, log] if "canoe" in p.read_text(errors="replace")]
@@ -440,10 +438,10 @@ def test_a_name_shorter_than_ours_goes_too(tmp_path):
 
 def test_a_turn_knows_only_while_it_runs(turn, monkeypatch):  # noqa: F811
     d = turn.daemon
-    note_owner.expect(turn.ctx, "t1", note_owner.of_person("owner", "alone"), private=True)
+    note_owner.expect(turn.ctx, "t1", note_owner.of_person("owner", "alone"), unnoted=True)
     d.noted.begin("another")
     assert not private_notes.knows(d)
-    note_owner.expect(turn.ctx, "t1", note_owner.of_person("owner", "alone"), private=True)
+    note_owner.expect(turn.ctx, "t1", note_owner.of_person("owner", "alone"), unnoted=True)
     d.noted.begin("t1")
     assert private_notes.knows(d)
     d.noted.end()

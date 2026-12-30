@@ -6,7 +6,7 @@ What was said{% if calls > 1 %} on {{ calls }} calls, one soon after the other{%
 {{ transcript }}
 </call>
 {% if private|default(false) %}
-The call was private, or part of it. {% if unread|default(false) %}"(said in private)" stands for words that can't be read here any more; you know from this conversation what it was. {% endif %}The minutes go to their own Signal chat, so it may be in them where it belongs, but nowhere else: not into notes, the vault or the console's chat. Only if they asked on the call that something be noted, and it isn't yet, does append_note take it, with `asked_to_note`: true and, as `reason`, the sentence they asked with.
+The call was private, or part of it. {% if unread|default(false) %}"(said in private)" stands for words that can't be read here any more; you know from this conversation what it was. {% endif %}The minutes go to their own Signal chat, so it may be in them where it belongs, and in your notes, which say whose they are, but nowhere else: not in the console's chat.
 {% endif %}
 
 Write {{ name }} the minutes of {% if calls > 1 %}these calls, one set for all of them,{% else %}this call{% endif %} and send them with `send_message` to `{{ recipient }}`, in one message. {{ name }} was on the phone and reads this on it: something to look things up in later, not a retelling.
@@ -29,7 +29,9 @@ How:
 
 If there is nothing to look up later (a test, hello, a wrong connection, a few seconds, a mailbox, or something quick that is over and done with, such as the time or a joke), or if you have already sent {{ name }} all of this since the call, send nothing.
 
-This turn is for the minutes only: no `status-chat`, no other message, no call. When they are sent, or if there is nothing to send, write just `-`.
+{% include "speaking/notes_from_talk.md.j2" %} Only what you haven't noted yet.
+
+Apart from that this turn is for the minutes only: no `status-chat`, no other message, no call. When they are sent, or if there is nothing to send, write just `-`.
 {% if again %}
 You have been here before, and nothing was sent. Text you only write reaches nobody: use `send_message`, or write just `-`.
 {% endif %}
