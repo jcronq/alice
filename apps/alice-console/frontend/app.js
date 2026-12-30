@@ -177,12 +177,15 @@
   // ============== BACKGROUND (thinking and memory) ==============
   const partsVisible = () => !!$('[data-panel="config"].active [data-section="parts"].active');
   let partsTimer = null, partsBusy = null;   // the part a tap is being saved for
+  let partsTaps = 0;                         // what was asked before a tap is out of date after it
   async function loadPartsSection() {
     clearTimeout(partsTimer);
     if (!partsVisible()) return;
     let next = 30000;
+    const taps = partsTaps;
     try {
       const { parts } = await api("/api/parts");
+      if (taps !== partsTaps) return;          // the tap has asked again, or set the time for it
       if (parts.some(p => p.state === "starting")) next = 5000;
       if (!partsBusy) renderParts(parts);
     } catch (e) {
@@ -223,6 +226,8 @@
     sw.addEventListener("click", async () => {
       if (partsBusy) return;
       partsBusy = p.id;
+      partsTaps += 1;
+      clearTimeout(partsTimer);
       sw.setAttribute("aria-checked", String(!p.on));
       sw.setAttribute("aria-busy", "true");
       say.className = "part-now";
@@ -241,6 +246,7 @@
         sw.removeAttribute("aria-busy");
         say.className = "part-now err";
         say.textContent = e.message.replace(/^\d+: /, "");
+        partsTimer = setTimeout(loadPartsSection, 30000);     // time to read it
       }
     });
     return card;

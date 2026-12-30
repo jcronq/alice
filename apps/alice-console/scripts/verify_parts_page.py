@@ -130,7 +130,19 @@ async def visit(p, base: str, root: Path, out: Path, label: str, phone: bool, sc
     # ── it can't be written ──
     good = (config / "alice.config.json").read_text()
     (config / "alice.config.json").write_text("{ broken")
+    held = asyncio.Event()                      # an answer from before the tap that comes after it
+
+    async def late(route) -> None:
+        answer = await route.fetch()
+        await held.wait()
+        await route.fulfill(response=answer)
+    await page.route("**/api/parts", late)
+    await page.locator('.config-section-btn[data-section="parts"]').click()
+    await page.wait_for_timeout(300)
     await part("memory").locator("[role=switch]").click()
+    await part("memory").locator(".part-now.err").wait_for(timeout=10000)
+    held.set()
+    await page.wait_for_timeout(500)
     await part("memory").locator(".part-now.err").wait_for(timeout=10000)
     bad("Not changed" in await part("memory").inner_text(), "a failure isn't said")
     bad(await part("memory").locator("[role=switch]").get_attribute("aria-checked") == "true", "the switch lies after a failure")
