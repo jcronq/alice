@@ -91,16 +91,17 @@ A client without a chat needs neither. Don't read messages aloud that come while
    A `resume` replaces the old connection at once, also when the server still takes that for alive.
 6. **"Listening" is shown only while sound really goes out** and the last `state` allows it.
 
-## Coming, and ignored until then
+## Files: books, music
 
-**Any audio file**, books and music too (server → client): `{"type":"player","op":"load","id":"…","url":"/api/…","at_ms":0,"title":"…"}`, then
-`play`, `pause`, `seek` (`at_ms`), `volume` (`gain`, 0 to 1), `unload`. The client fetches the address with its session (ranges
-work, any codec the system plays) and plays it **through the same audio engine as her voice**, so that its echo is cancelled.
+What it does: [here](conversation_audio.md). A client needs nothing for it: the file then comes mixed into her voice, in mono at 24 kHz.
+
+One that can play a file itself says `"player":true` in its hello and gets, for books and music, (server → client): `{"type":"player","op":"load","id":"…","url":"/api/…","at_ms":0,"title":"…"}`, then
+`play`, `pause`, `volume` (`gain`, 0 to 1). It fetches the address with its session (ranges work) and plays it **through the same audio engine
+as her voice**, so that its echo is cancelled. To jump, or for the next file of a book, it gets another `load`. An address counts as long as that file is on. If it hasn't begun after 15 s, the server gives up.
 
 Client → server: `{"type":"player","id":"…","state":"playing|paused|ended","at_ms":N}` every 5 s and at every change, with the
-position really heard. `{"type":"interrupted","on":true,"at_ms":N}` when the system took the sound away (a call, a spoken
-notification) and `"on":false` when it is over. The client pauses by itself only then; everything else is told by the server.
-When he speaks the server says `pause`, and `play` only when he has asked for it.
+position really heard; the one after `pause` is where it goes on later. When the system takes the sound away, `interrupted` as always: the server then pauses, and it
+stays paused until he says "go on". Short sounds come mixed into her voice for every client, so that they begin at once.
 
 ## Not in v1
 
