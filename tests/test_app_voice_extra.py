@@ -59,6 +59,7 @@ def test_it_starts_with_voice_only_when_all_is_there(place, monkeypatch) -> None
     assert voice_extra.prepare()
     assert os.environ["ALICE_CONSOLE_VOICE"] == "local" and os.environ["ALICE_CONSOLE_PARTS"] == "chat,config,voice"
     assert os.environ["ALICE_CONSOLE_STT"] == "whisper" and sys.path[-1] == str(place / "packages")
+    assert os.environ["TMPDIR"] == str(place / "run") and (place / "run").is_dir()       # /tmp is noexec there
     del os.environ["ALICE_CONSOLE_PARTS"]                         # the author's hosts
     assert not voice_extra.prepare()
 

@@ -75,9 +75,18 @@ def save(**values: Any) -> None:
     os.replace(tmp, _file())
 
 
+def _run_dir() -> Path:
+    d = folder() / "run"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def _environment(engine: str) -> dict[str, str]:
     return {"PYTHONPATH": os.pathsep.join(filter(None, [str(_site()), os.environ.get("PYTHONPATH", "")])),
             "ALICE_CONSOLE_VOICE_DIR": str(folder()), "ALICE_CONSOLE_STT": engine,
+            # The speech library runs from a copy in the temporary folder, and nothing may run in the
+            # container's /tmp.
+            "TMPDIR": str(_run_dir()),
             "HF_HOME": str(folder() / "hub"), "HF_HUB_DISABLE_TELEMETRY": "1"}
 
 
@@ -88,6 +97,7 @@ def prepare() -> bool:
     doc = settings()
     if not doc.get("on") or doc.get("fits") != _fits() or not _site().is_dir():
         return False
+    shutil.rmtree(folder() / "run", ignore_errors=True)       # what the last start left
     os.environ.update(_environment(str(doc.get("engine") or "whisper")))
     os.environ["ALICE_CONSOLE_VOICE"] = "local"
     os.environ["ALICE_CONSOLE_PARTS"] += ",voice"
