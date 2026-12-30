@@ -39,7 +39,7 @@ from . import _dispatch, note_owner, other_people, soul
 from .call_answer import SAID, CallAnswer
 from .call_director import Direction, private_texts
 from .call_minutes import CallMinutesEvent, _call_turns_left
-from .call_private import real_words
+from .call_private import real_words, secret_note
 from .internal.background_task import BackgroundTaskCompleteEvent
 from .internal.surfaces import SurfaceEvent
 from .retrieval import cue_query
@@ -404,7 +404,7 @@ class Talks:
         self._d.events.emit("talk_session_joined", handle=talk.handle, surface_id=event.path.name)
         return load_prompt(
             "speaking.turn.joined", body=_dispatch._as_typed_in_console(ctx, body), owed=quick.group(1) == "owed",
-            real=real_words(real) if b.wordless and real else "",
+            real="\n".join(filter(None, (real_words(real), secret_note(ctx, real, thread)))) if b.wordless and real else "",
         ).strip()
 
     def _settle_joined(self, talk: Talk) -> None:

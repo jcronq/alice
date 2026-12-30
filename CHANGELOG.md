@@ -39,6 +39,9 @@ features, and the first one when an update needs real work from you.
   is for and where to get it, and tests a new one before it is saved. Every key has a colour: safe, consider
   swapping, change now, or not checked yet. Alice sets it when she notices something, and tells you once when a
   key has to be changed.
+- **A password sent by mistake is cut out.** If somebody writes Alice a password, key or token on Signal or in the
+  console chat, it is removed before it reaches her, her notes or a log, and she says where to enter it instead. It
+  can't catch everything, so use the Secrets page. To switch it off: `docs/components/secrets.md`.
 - **Books, music and sounds in a conversation (off).** While you talk with Alice by voice, she can play an
   audiobook or music from folders you name. It stops when anybody speaks and goes on only when you say "go on",
   and it keeps your place on every device. She knows a book only as far as you have heard it. "Pause" gets a word from

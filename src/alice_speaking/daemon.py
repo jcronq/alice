@@ -352,6 +352,8 @@ class SpeakingDaemon:
             if cfg.signal_account
             else None
         )
+        if self.signal:
+            self.signal.net_folder = cfg.mind_dir / "inner" / "status-server"
         # Inbound requests that haven't finished a turn yet (queued or
         # running). Leftovers at startup = cut off by a restart; see
         # :meth:`_recover_inbound_journal`.

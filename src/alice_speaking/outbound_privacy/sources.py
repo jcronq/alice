@@ -19,6 +19,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional
 
+from core import secret_net
+
 from ..call_answer import SAID
 from .rules import plain
 
@@ -102,8 +104,9 @@ def _stem(word: str) -> str:
 
 
 def words(text: Any) -> frozenset[str]:
-    """What is telling in ``text``: no small words; a number is one, however it is written."""
-    text = plain(str(text or "")).lower()
+    """What is telling in ``text``: no small words; a number is one, however it is written. Nor what
+    stands where a password was cut out: it is nobody's word, and no confidence."""
+    text = plain(str(text or "").replace(secret_net.MARK, " ")).lower()
     numbers = {re.sub(r"\D", "", m)[-10:] for m in _NUMBER.findall(text)}
     rest = _NUMBER.sub(" ", text).replace("_", " ")
     return frozenset(numbers | {

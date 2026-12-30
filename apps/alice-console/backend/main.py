@@ -3604,6 +3604,33 @@ def speaker_note(speaker: str | None) -> str:
 MENTIONS_PY = Path(__file__).resolve().parents[3] / "src/core/mentions.py"
 
 
+SECRET_NET_PY = Path(__file__).resolve().parents[3] / "src/core/secret_net.py"
+_SECRET_NET: Any = None
+
+
+def _secret_net() -> Any:
+    """core.secret_net, or None when it is switched off or can't be loaded."""
+    global _SECRET_NET
+    import importlib.util
+
+    try:
+        if _SECRET_NET is None:
+            spec = importlib.util.spec_from_file_location("alice_console_secret_net", SECRET_NET_PY)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _SECRET_NET = mod
+        return _SECRET_NET if _SECRET_NET.enabled(STATUS_KEY_FILE.parent) else None
+    except Exception as e:  # noqa: BLE001: a message must always arrive
+        log.error("secret net not there, messages go through unchecked: %s", type(e).__name__)
+        return None
+
+
+def _without_secrets(value: Any) -> Any:
+    """What somebody said in private doesn't pass the status site, so it is cut here (calls/kept.py)."""
+    net = _secret_net()
+    return net.clean(value) if net is not None else value
+
+
 def _plain_mentions(text: str) -> str:
     """core.mentions.plain_mentions. A host that only has the console's own
     files doesn't have that module; there every ``@`` gets the space."""
@@ -3621,6 +3648,7 @@ def _podman_prompt(
     text: str, attachments: list[dict[str, Any]] | None, *, voice: bool = False,
     speaker: str | None = None, reply: dict[str, str] | None = None,
     about: dict[str, str] | None = None, spoken_over: dict[str, Any] | None = None,
+    secret_note: str = "",
 ) -> str:
     """Prompt for alice-client (sent on stdin): the text, plus — when attachments
     are present — their in-container paths (via CHAT_ATTACH_CONTAINER_DIR)
@@ -3630,7 +3658,7 @@ def _podman_prompt(
     notes = "\n".join(n for n in (about_note(about),
                                    reply_note(reply.get("reply_label"), reply.get("reply_quote")),
                                    CHAT_VOICE_NOTE if voice else "", speaker_note(speaker),
-                                   spoken_over_note(spoken_over)) if n)
+                                   spoken_over_note(spoken_over), secret_note) if n)
     # The todo, the quoted reply and the file names may be anybody's words.
     notes = _plain_mentions(notes)
     prompt = f"{notes}\n{text}" if notes and text else text
@@ -5441,6 +5469,17 @@ async def _chat_post(
         speaker, voice_clip = _speaker.chat_voice(voice, voice_token, text)
 
     if CHAT_MODE == "podman-exec":
+        # In statussite mode the status site does this, where it writes the row.
+        secret_note = ""
+        if (net := _secret_net()) is not None:
+            text = net.clean(text)
+            _REPLY_META.set(net.clean(dict(_REPLY_META.get() or {})))
+            _SPOKEN_OVER.set(net.clean(_SPOKEN_OVER.get()))
+            cut = [f for f in files if await asyncio.to_thread(net.clean_file, Path(f["path"]))]
+            for f in cut:
+                f["bytes"] = Path(f["path"]).stat().st_size
+            if cut or net.MARK in text:
+                secret_note = net.note("Jason")
         if client_id:
             # A retried send whose first POST did land (dropped response):
             # don't run the turn twice.
@@ -5501,7 +5540,8 @@ async def _chat_post(
             user_row["about"] = about_row(about)
         _chat_podman_append(user_row)
         _start_podman_turn(_podman_prompt(text, attach_meta, voice=voice, speaker=speaker,
-                                          reply=rmeta, about=about, spoken_over=_SPOKEN_OVER.get()),
+                                          reply=rmeta, about=about, spoken_over=_SPOKEN_OVER.get(),
+                                          secret_note=secret_note),
                            user_row["id"])
         # Accepted: replies (and live drafts) arrive on /api/chat/stream
         # and GET /api/chat. Never hold this POST open for the turn.
@@ -5744,6 +5784,8 @@ async def chat_mutate(
     if wanted != "delete" and any(_KEPT.holds(person, k) for k in keys):
         # Its words would go out as something typed, and stand in the chat log.
         raise HTTPException(status_code=409, detail="A message from a private call can't be edited or sent again.")
+    if isinstance(body.get("text"), str) and (net := _secret_net()) is not None:
+        body["text"] = net.clean(body["text"])
     if body.get("action") != "preview" and _CHAT_INFLIGHT > 0:
         raise HTTPException(
             status_code=409, detail="Alice is mid-turn; try again when she's done"
@@ -6796,7 +6838,7 @@ from .calls.kept import Kept as _Kept  # noqa: E402
 from .calls.private import SAID as _SAID  # noqa: E402
 
 PRIVATE_DIR = Path(d).expanduser() if (d := os.environ.get("ALICE_CONSOLE_PRIVATE_DIR")) else None
-_KEPT = _Kept(PRIVATE_DIR, never_in=(ALICE_MIND, REPO_ROOT))
+_KEPT = _Kept(PRIVATE_DIR, never_in=(ALICE_MIND, REPO_ROOT), clean=_without_secrets)
 _CALLS_TASK: asyncio.Task | None = None
 _CALLS: Any = None                             # the calls.bridge.Bridge: Alice's daemon at the other end
 # Answers that are being written for the browser's conversation mode.

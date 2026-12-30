@@ -712,6 +712,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 stamp=stamp,
                 batch=batch,
                 own=_from_owner(ctx, "signal", source),
+                owner_name=getattr(getattr(getattr(ctx, "_personae", None), "user", None), "name", "") or "",
             )
             prompt = _with_outbound_awareness(ctx, prompt, source, turn_id)
             calls = getattr(ctx, "_calls", None)
@@ -1890,7 +1891,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         private=private,
         was_private=on_call is not None and on_call.was_private,
         may_be_private=on_call is not None and on_call.may_be_private,
-        real=real_words(known) if known else "",
+        real="\n".join(filter(None, (real_words(known), call_private.secret_note(ctx, known, _chat_surface_thread(body))))) if known else "",
         lost=hung_up is not None and hung_up.lost and _said_in_private(body),
         said_in_private=SAID in body,
         left_behind=calls.left_behind(said_by) if on_call is not None else "",

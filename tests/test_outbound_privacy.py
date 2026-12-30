@@ -1033,6 +1033,23 @@ def test_one_word_in_common_with_a_private_chat_leaves_it_open(tmp_path):
     run(go())
 
 
+def test_where_a_password_was_cut_out_there_is_no_confidence(tmp_path):
+    """"[secret removed]" stands in other people's chats too. It is no word of theirs."""
+    async def go():
+        w = World(tmp_path, THEIRS)
+        for _ in range(2):
+            _said(w, TOBIAS, "[secret removed]")
+        w._current_reply_channel = TO_ROWAN
+        w._turn_audience = w._turn_began_with = None
+        await w.stop("The secret drawer was removed on Tuesday.")
+        assert "in confidence" not in w.told[0]
+    run(go())
+    assert sources.words("[secret removed]") == frozenset()
+    told = sources.Told()
+    told.add(told.theirs, "[secret removed]")
+    assert told.hidden is False
+
+
 def test_records_that_cant_be_read_show_nothing(tmp_path):
     async def go():
         w = World(tmp_path, STOP)

@@ -30,7 +30,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .private import SAID
 
@@ -60,8 +60,11 @@ def _flat(text: str) -> str:
 
 
 class Kept:
-    def __init__(self, folder: "Path | None", *, never_in: Iterable[Path] = ()) -> None:
-        self._folder, self._never_in = folder, tuple(never_in)
+    def __init__(self, folder: "Path | None", *, never_in: Iterable[Path] = (),
+                 clean: Callable[[Any], Any] = lambda x: x) -> None:
+        """``clean``: takes passwords and keys out of what people say (core/secret_net.py), as the status site
+        does with every other message before it is written down."""
+        self._folder, self._never_in, self._clean = folder, tuple(never_in), clean
         self._files: dict[Path, tuple[tuple[int, int], _File]] = {}
         self._memory: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
         self._trouble = ""                     # what is in the log already
@@ -171,11 +174,14 @@ class Kept:
 
     def put(self, person: str, call: str, key: str, text: str, by: str, *, at: "float | None" = None) -> None:
         """What stands as the marker in the chat row whose ``id`` or ``client_id`` is ``key``."""
+        if by == "them":
+            text = self._clean(text)
         if key and text.strip():
             self._append(person, call, {"id": key, "by": by, "text": text.strip(), **({"at": at} if at else {})})
 
     def owe(self, person: str, call: str, key: str, real: dict[str, Any]) -> None:
         """Alice has to hear this when her turn on the message ``key`` begins."""
+        real = self._clean(real)
         if not self._append(person, call, {"for": key, "real": real}):
             self._memory[person, key] = time.time(), real
             while len(self._memory) > IN_MEMORY:

@@ -56,6 +56,31 @@ def test_only_this_user_can_open_it(store, tmp_path):
     assert (tmp_path / "share/private-calls").stat().st_mode & 0o777 == 0o700
 
 
+def test_a_password_said_in_private_is_kept_nowhere(tmp_path):
+    """These words don't pass the status site, which cuts it out of every other message. What Alice says stays."""
+    from core import secret_net
+
+    value = "made-up-Zq7vT4nK9wX2"
+    k = kept.Kept(tmp_path / "words", clean=secret_net.clean)
+    k.put("jason", TALK, "call-1", f"the nas password is {value} thanks", "them")
+    k.put("jason", TALK, "r2", "the wifi password is Sunflower-42", "alice")
+    k.owe("jason", TALK, "call-1", {"text": f"the nas password is {value}", "theirs": True, "before": [f"password: {value}"], "heard": "Yes."})
+    files = [p.read_text() for p in (tmp_path / "words").rglob("*.jsonl")]
+    assert files and not any(value in f for f in files) and any("Sunflower-42" in f for f in files)
+    real = k.owed("jason", "call-1")
+    assert real["text"] == f"the nas password is {secret_net.MARK}" and real["theirs"] is True and value not in str(real)
+    (in_memory := kept.Kept(None, clean=secret_net.clean)).owe("jason", TALK, "x", {"text": f"password: {value}"})
+    assert value not in str(in_memory.owed("jason", "x"))
+
+
+def test_the_console_cuts_them_unless_it_is_switched_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "STATUS_KEY_FILE", tmp_path / "key")
+    said = "the nas password is made-up-Zq7vT4nK9wX2"
+    assert main._KEPT._clean == main._without_secrets and "made-up" not in main._without_secrets({"text": said})["text"]
+    (tmp_path / "secret-net").write_text("off")
+    assert main._without_secrets(said) == said
+
+
 def test_the_words_go_back_in_place_for_their_owner(store):
     mine, hers = rows(), rows()
     assert store.fill("jason", mine) and [r["text"] for r in mine] == [HIS, HERS, "Typed as ever."]

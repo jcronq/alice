@@ -424,6 +424,15 @@ def test_the_notes_are_searched_for_what_he_really_said(phone, marked, folder, m
     assert len(queries) == 1
 
 
+def test_she_hears_that_a_password_was_cut_out_of_what_he_said(phone, marked, folder):  # noqa: F811
+    async def go(text):
+        async with WithWords(folder, {}, taken={"private": True, "real": {"text": text}}):
+            return (await phone(quietly, more=CALL)).prompt
+
+    assert "then Secrets (/#secrets)" in asyncio.run(go("the nas password is [secret removed]"))
+    assert "Secrets" not in asyncio.run(go(THEIRS))
+
+
 def test_the_console_keeps_what_she_says_and_hears_when_she_is_done(phone, marked, folder):  # noqa: F811
     async def go():
         async with WithWords(folder, {}, taken={"private": True, "real": {"text": THEIRS}}) as c:

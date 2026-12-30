@@ -31,7 +31,7 @@ case "$HOST" in
   bazzite) RSH=(ssh aimax1 ssh cronqj@10.20.30.199);    ROOT=/home/cronqj/experimental-alice; UNIT=alice-console-experimental; MODE=copy ;;
   *) echo "unknown host: $HOST (known: aimax1 bazzite)" >&2; exit 2 ;;
 esac
-PATHS=(apps/alice-console web_components)
+PATHS=(apps/alice-console web_components src/core/secret_net.py)
 CONF='$HOME/.config/alice-console'
 MARKER="$CONF/deployed-$UNIT.commit"
 
@@ -46,7 +46,9 @@ remote() { "${RSH[@]}" bash -s -- "$@"; }
 
 manifest() {  # <sha> → "sha256  path" for every tracked file under PATHS
   local tmp; tmp="$(mktemp -d)"
-  git archive "$1" "${PATHS[@]}" | tar -x -C "$tmp"
+  local have=() p
+  for p in "${PATHS[@]}"; do git cat-file -e "$1:$p" 2>/dev/null && have+=("$p"); done  # an older commit may lack one
+  git archive "$1" "${have[@]}" | tar -x -C "$tmp"
   (cd "$tmp" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum)
   rm -rf "$tmp"
 }

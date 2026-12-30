@@ -23,6 +23,10 @@ from typing import Any, AsyncIterator, Optional
 
 import httpx
 
+from core import secret_net
+
+from . import signal_net
+
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +89,8 @@ class Attachment:
     content_type: str = "application/octet-stream"
     filename: Optional[str] = None
     size: Optional[int] = None
+    # A password or key was cut out of the file.
+    secret_removed: bool = False
 
 
 @dataclass
@@ -132,6 +138,11 @@ class SignalEnvelope:
     # The message is its text and nothing else: no reply to something, no
     # attachment, mention, sticker or anything signal-cli may add one day.
     plain: bool = False
+
+    @property
+    def secret_removed(self) -> bool:
+        """Was a password or key cut out of it (:mod:`core.secret_net`)?"""
+        return secret_net.MARK in self.body or any(a.secret_removed for a in self.attachments)
 
 
 def _group_target(recipient: str) -> Optional[str]:
@@ -184,6 +195,8 @@ class SignalRPC:
         )
         self.log_path = log_path
         self.offset_path = offset_path
+        # Where the net's switch is (:data:`core.secret_net.SWITCH`). None: on.
+        self.net_folder: Optional[pathlib.Path] = None
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=3, read=10, write=10, pool=10)
         )
@@ -380,10 +393,9 @@ class SignalRPC:
             return False
         if env.reaction is not None:
             return True  # never answered with a reaction, so it can't loop
-        for sent_at, text in self._sent_texts:
-            if now - sent_at <= _SELF_SENT_TEXT_WINDOW_S and text == env.body:
-                log.info("note-to-self: dropping echo of our own text (ts=%s)", env.timestamp)
-                return False
+        if self._sent_lately(env.body, now):
+            log.info("note-to-self: dropping echo of our own text (ts=%s)", env.timestamp)
+            return False
         if env.timestamp in self._seen_self_ts:
             log.info("note-to-self: dropping duplicate (ts=%s)", env.timestamp)
             return False
@@ -399,6 +411,12 @@ class SignalRPC:
         self._accepted_at.append(now)
         self._seen_self_ts.append(env.timestamp)
         return True
+
+    def _sent_lately(self, body: Any, now: float) -> bool:
+        return any(
+            now - sent_at <= _SELF_SENT_TEXT_WINDOW_S and body in (text, secret_net.clean(text))
+            for sent_at, text in self._sent_texts
+        )
 
     async def list_groups(self) -> list[dict]:
         """signal-cli ``listGroups`` (id, name, members, ...). Raises on
@@ -473,6 +491,7 @@ class SignalRPC:
         # If the log isn't there yet, wait patiently — daemon may still be warming up.
         while not self.log_path.exists():
             await asyncio.sleep(0.5)
+        signal_net.lock(self.log_path)
 
         # Reset if saved offset overshoots (log was truncated since last run).
         if current > self.log_path.stat().st_size:
@@ -499,16 +518,48 @@ class SignalRPC:
                 f.seek(current)
                 buf = f.read(size - current)
 
-            current = size
+            whole = _whole_lines(buf)
+            if not whole:
+                await asyncio.sleep(0.2)
+                continue
+            # Before the offset is saved: after a crash the lines come again.
+            lines, at = [], current
+            for raw in whole.split(b"\n"):
+                lines.append(self._screen(raw, at))
+                at += len(raw) + 1
+            current += len(whole)
             self._save_offset(current)
 
-            for line in buf.decode("utf-8", errors="replace").splitlines():
-                line = line.strip()
+            for line in lines:
                 if line:
                     yield line
 
+    def _screen(self, raw: bytes, at: int) -> str:
+        """One line of the log, which begins at byte ``at``. Secrets in it are cut
+        out, in the log too, before anybody else sees it."""
+        line = raw.decode("utf-8", errors="replace").strip()
+        try:
+            if self.net_folder is not None and not secret_net.enabled(self.net_folder):
+                return line
+            data = signal_net.screen(line, DEFAULT_ATTACHMENTS_DIR)
+            return line if data is None else signal_net.rewrite(self.log_path, at, raw, data)
+        except Exception as exc:  # noqa: BLE001 — a message must always arrive
+            log.error("secret net failed, a message went through unchecked: %s", type(exc).__name__)
+            return line
+
 
 # -- module-level helpers (testable in isolation) ------------------------------
+
+
+def _whole_lines(buf: bytes) -> bytes:
+    """``buf`` up to the end of its last whole line. signal-cli may be in the
+    middle of writing one; the rest is read next time."""
+    end = buf.rfind(b"\n") + 1
+    if end < len(buf):
+        with contextlib.suppress(ValueError):
+            json.loads(buf[end:])
+            return buf
+    return buf[:end]
 
 
 def _response_timestamp(resp: Any) -> Optional[int]:
@@ -766,6 +817,7 @@ def _parse_attachments(raw: list) -> list[Attachment]:
                 ),
                 filename=entry.get("filename") or None,
                 size=entry.get("size") if isinstance(entry.get("size"), int) else None,
+                secret_removed=entry.get(signal_net.CUT) is True,
             )
         )
     return out
