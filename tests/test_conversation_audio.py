@@ -627,9 +627,9 @@ def test_what_she_says_after_a_sound_is_heard_after_it(house, no_fillers, media,
     run(go())
 
 
-async def say(d, c, hears, text):
+async def say(d, c, hear, text):
     """They say it. Returns when their voice ends."""
-    hears(text)
+    hear(text)
     c.say(words(text)[::3].tobytes())
     return time.monotonic() + 0.32 * len(text.split())
 

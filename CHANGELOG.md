@@ -13,7 +13,9 @@ features, and the first one when an update needs real work from you.
 
 - **Books, music and sounds in a conversation (off).** While you talk with Alice by voice, she can play an
   audiobook or music from folders you name. It stops when anybody speaks and goes on only when you say "go on",
-  and it keeps your place on every device. She knows a book only as far as you have heard it. How to switch it on:
+  and it keeps your place on every device. She knows a book only as far as you have heard it. "Pause" gets a word from
+  her at once; when she has something to say, the book stops for it and goes on by itself. Short sounds to compare are
+  announced, and "next" plays the next one without a wait. How to switch it on:
   `docs/components/conversation_audio.md`.
 
 ## 0.43.0 - 2026-12-29
