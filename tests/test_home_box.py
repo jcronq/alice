@@ -29,11 +29,15 @@ from alice_speaking.internal.surfaces import SurfaceEvent
 from alice_speaking.tools import messaging
 from alice_speaking.transports.base import ChannelRef
 from core import people
-from tests.test_public_alice import FRIEND, GROUP, OWNER, PARTNER, SECRET, go
+from tests.test_public_alice import FRIEND, GROUP, OWNER, PARTNER, SECRET
 from tests.test_public_alice import world as world  # noqa: F401 — a fixture
 from tests.test_subject_agents import needs_box
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def go(coro: Any) -> Any:
+    return asyncio.run(asyncio.wait_for(coro, 240))                          # every command is three processes, and the machine may be busy
 
 
 class Model:

@@ -97,6 +97,8 @@ class Room:
             self.box.told("no box", self.whose, self.name, tool=tool)
             return said("Not done: commands and files don't work in this turn, because the closed room can't be built on this machine at the moment. "
                          "Nothing has happened. Say so if it was needed.")
+        if tool == "Skill" and (text := self.box.skill(given)):
+            return said(text)
         self.box.look_at_notes(self.view, tool, given)
         if tool in READS:
             changed, why = await self.files.read(given)
@@ -269,7 +271,8 @@ class HomeBox:
                 mind, vault = str(self.daemon.cfg.mind_dir), f"{self.daemon.cfg.mind_dir}/{notes.VAULT}"
                 pi = str(self.daemon._model_config.speaking.harness) == harness.PI
                 room.turn = turn
-                room.files = Files(turn, moved={vault: str(place.notes), f"{mind}/{notes.EVENTS}": str(place.notes / "events.jsonl")}, sent=sent, pi=pi,
+                room.files = Files(turn, moved={vault: str(place.notes), f"{mind}/{notes.EVENTS}": str(place.notes / "events.jsonl"),
+                                                str(self.daemon._skills_cwd): str(turn.work)}, sent=sent, pi=pi,
                                    harness_writes=(str(place.harness_tmp),) if pi else (str(project_folder(self.daemon._skills_cwd)), str(place.harness_tmp)))
         except Exception as exc:  # noqa: BLE001 — no box, no shell
             log.exception("home box: no room for this turn")
@@ -363,6 +366,16 @@ class HomeBox:
                 raise PermissionError(f"this file can't be sent from this turn: {why}")
             out.append(changed["file_path"])
         return out
+
+    def skill(self, given: dict[str, Any]) -> str:
+        """The text of one of her skills. Claude Code counts each use in a file with its settings, which the harness can't write in the box,
+        and then the skill doesn't load. What is built into it does load by itself."""
+        name = str(given.get("skill") or "").rsplit(":", 1)[-1]
+        for base in (pathlib.Path(self.daemon._skills_cwd) / ".claude" / "skills", pathlib.Path.home() / ".claude" / "skills"):
+            if name and base.is_dir() and name in os.listdir(base) and (file := base / name / "SKILL.md").is_file():
+                args = f"\n\nARGUMENTS: {given['args']}" if given.get("args") else ""
+                return f"[This is the skill, no refusal. Base directory: {base / name}]\n\n{file.read_text(encoding='utf-8')}{args}"
+        return ""
 
     # -- compare ------------------------------------------------------------------------
 

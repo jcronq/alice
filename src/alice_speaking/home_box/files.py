@@ -25,7 +25,8 @@ _ITS_OWN = re.compile(r"(?:tool-results/[\w.-]+|pi-bash-[\w-]+\.log)$")
 
 
 class Files:
-    """``moved``: folders that are somewhere else in the box (the vault is a view there). ``sent``: files that came with their messages, and
+    """``moved``: folders that are somewhere else in the box: the vault is a view there, and the harness's own folder, by which Claude Code
+    completes a short name before anybody is asked, is the work folder. ``sent``: files that came with their messages, and
     where their copies are."""
 
     def __init__(self, turn: Turn, *, moved: Mapping[str, str], sent: Mapping[str, str], harness_writes: tuple[str, ...] = (),
@@ -43,7 +44,7 @@ class Files:
             return self._sent[raw]
         raw = str(self._turn.place.home) + raw[1:] if raw == "~" or raw.startswith("~/") else os.path.normpath(os.path.join(self._turn.work, raw))
         for old, new in self._moved.items():
-            if raw == old or raw.startswith(old + "/"):
+            if (raw == old or raw.startswith(old + "/")) and not raw.startswith(f"{old}/.claude/"):
                 return new + raw[len(old):]
         return raw
 

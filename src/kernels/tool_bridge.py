@@ -236,6 +236,7 @@ class ToolBridge:
                 access_log=False,
                 lifespan="off",
                 timeout_graceful_shutdown=1,
+                timeout_keep_alive=3600,        # else a pause in a turn costs the next call its connection
             )
         )
         self._task = asyncio.create_task(
