@@ -144,7 +144,7 @@ class _FakeHTTP:
 
 def _local(http, **kw):
     return cf.LocalLLMContentClassifier(
-        model=kw.pop("model", "local-q8"), endpoint="http://models.example:8033/v1", http_client_factory=http, **kw
+        model=kw.pop("model", "local-q8"), endpoint=kw.pop("endpoint", "http://models.example:8033/v1"), http_client_factory=http, **kw
     )
 
 
