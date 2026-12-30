@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import pathlib
+import socket
 import socketserver
 
 import pytest
@@ -43,6 +45,46 @@ def _isolate_status_dir(tmp_path_factory, monkeypatch):
     """
     monkeypatch.setenv("STATUS_DIR", str(tmp_path_factory.mktemp("status-dir-isolation")))
     yield
+
+
+def _on_this_machine(host: object) -> bool:
+    host = host.decode() if isinstance(host, bytes) else host
+    if not host or host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(str(host).split("%")[0])
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_unspecified
+
+
+@pytest.fixture(autouse=True)
+def _nobody_outside_is_asked(monkeypatch):
+    """No test reaches the internet or the house. Most code takes a failed connection calmly
+    and nobody would notice, so the test itself fails, at its end. (Its child processes
+    aren't watched.)"""
+    asked = []
+    lookup = socket.getaddrinfo
+
+    def getaddrinfo(host, *a, **kw):
+        if not _on_this_machine(host):
+            asked.append(str(host))
+            raise socket.gaierror(socket.EAI_NONAME, "not from a test")
+        return lookup(host, *a, **kw)
+
+    def checked(connect):
+        def f(self, address):
+            if self.family in (socket.AF_INET, socket.AF_INET6) and not _on_this_machine(address[0]):
+                asked.append(f"{address[0]}:{address[1]}")
+                raise ConnectionRefusedError("not from a test")
+            return connect(self, address)
+        return f
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    for name in ("connect", "connect_ex"):
+        monkeypatch.setattr(socket.socket, name, checked(getattr(socket.socket, name)))
+    yield
+    assert not asked, f"the test asked somebody outside this machine: {sorted(set(asked))}"
 
 
 @pytest.fixture(autouse=True)

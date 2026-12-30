@@ -311,6 +311,8 @@ def house(monkeypatch, tmp_path):
     monkeypatch.setattr(voice, "_STT_SEM", asyncio.Semaphore(1))
     monkeypatch.setattr(voice, "_TTS_SEM", asyncio.Semaphore(1))
     monkeypatch.setattr(vad, "_VAD", {})
+    # A call opens the connection to her quick model beforehand (calls/quick.py): nobody is there.
+    monkeypatch.setattr(answer.speakable, "API_URL", "http://127.0.0.1:9/v1/messages")
     # Never this machine's own voiceprints.
     monkeypatch.setattr(speaker, "SPEAKERS_FILE", tmp_path / "speakers.json")
     monkeypatch.setattr(speaker, "SCORES_LOG", tmp_path / "speaker-scores.jsonl")
