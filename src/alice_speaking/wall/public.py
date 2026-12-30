@@ -268,6 +268,8 @@ class Public:
         turn, began = Turn(session, lines, route, kept), time.monotonic()
         if (mode := self._port.knows()) != knows.OFF:
             await self._what_it_may_know(turn, mode)
+        elif kept.session_id and kept.shown.get("ids"):
+            kept.session_id = None                          # switched off: nor does it go on with what it was shown
         how, result = "failed", None
         await self._port.busy(session, last, last.for_her)
         try:

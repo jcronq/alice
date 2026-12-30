@@ -228,6 +228,18 @@ def test_off_nothing_changes(friends):
     assert "Quill 1.4" not in w.public_seen[0].prompt and "You know nothing about the household" in w.public_seen[0].spec.append_system_prompt
 
 
+def test_switched_off_again_it_forgets_what_it_was_shown(friends, cfg):
+    w = friends()
+
+    async def day():
+        w.public = [answer("Quill 1.4."), answer("Hm.")]
+        await w.says(FRIEND, "what's new with Quill?")
+        w.d.cfg.speaking["public_knows"] = "off"
+        await w.says(FRIEND, "and else?")
+    go(day())
+    assert w.public_seen[1].spec.resume is None and "whole phrases" not in w.public_seen[1].prompt
+
+
 def test_a_friend_asks_whats_new(friends):
     w = friends()
     got = {}
