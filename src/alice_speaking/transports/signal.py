@@ -269,7 +269,7 @@ def _secret_note(batch: list[SignalEvent], *, owner: bool, owner_name: str, grou
     for ev in batch:
         if getattr(ev.envelope, "secret_removed", False):
             return "\n\n" + secret_net.note(
-                ev.sender_name, owner="" if owner else owner_name or "the owner", group=group
+                ev.sender_name, owner="" if owner else owner_name or "the operator", group=group
             )
     return ""
 
