@@ -78,7 +78,6 @@ from alice_thinking._frontmatter import (
 from . import journal as journal_mod
 from . import correction_cascade as cascade_mod
 from . import correction_cascade_auto_propagate as autoprop_mod
-from . import tidying
 from . import today as today_mod
 
 
@@ -537,8 +536,6 @@ class StageCConfig:
     atomize_disambiguate_on_collision: bool = (
         DEFAULT_ATOMIZE_DISAMBIGUATE_ON_COLLISION
     )
-    #: :func:`dedupe_merge` too (``memory_worker.tidying: "full"``). It goes by the title alone.
-    merge_similar: bool = False
 
 
 def should_run_c(state: StageCState, config: StageCConfig) -> bool:
@@ -1532,13 +1529,26 @@ def _dedupe_groups(
         for md_j, title_j in titles[i + 1 :]:
             if md_j in used:
                 continue
-            if title_i == title_j or _levenshtein(title_i, title_j) < FUZZY_TITLE_DISTANCE:
+            near = title_i == title_j or _levenshtein(title_i, title_j) < FUZZY_TITLE_DISTANCE
+            if near and _same_note(md_i, title_i, md_j, title_j):
                 cluster.append(md_j)
         if len(cluster) >= 2:
             for m in cluster:
                 used.add(m)
             groups.append(cluster)
     return groups
+
+
+def _same_note(a: pathlib.Path, title_a: str, b: pathlib.Path, title_b: str) -> bool:
+    """A like title alone means little: "night 7" and "night 9" are two reports. The numbers in it have to
+    be the same, and nine words in ten of the text."""
+    if re.findall(r"\d+", title_a) != re.findall(r"\d+", title_b):
+        return False
+    try:
+        words = [set(split_frontmatter(p.read_text(encoding="utf-8"))[1].lower().split()) for p in (a, b)]
+    except OSError:
+        return False
+    return len(words[0] & words[1]) >= 0.9 * len(words[0] | words[1])
 
 
 def _pick_canonical(
@@ -2084,7 +2094,6 @@ def _load_stage_c_config(mind: pathlib.Path) -> StageCConfig:
         blob = json.loads(cfg_path.read_text())
     except (OSError, json.JSONDecodeError):
         return cfg
-    cfg.merge_similar = tidying.is_full((blob or {}).get("memory_worker"))
     section = ((blob or {}).get("memory_worker") or {}).get("stage_c") or {}
     if not isinstance(section, dict):
         return cfg
@@ -2193,8 +2202,7 @@ def run(
         journal_path,
         dry_run=cfg.archive_stale_open_dry_run,
     )
-    if cfg.merge_similar:
-        report.dedupe_merge = dedupe_merge(mind, cfg.max_items_per_category, journal_path)
+    report.dedupe_merge = dedupe_merge(mind, cfg.max_items_per_category, journal_path)
     report.orphan_resolve = orphan_resolve(mind, cfg.max_items_per_category, journal_path)
     elapsed = time.monotonic() - started
 

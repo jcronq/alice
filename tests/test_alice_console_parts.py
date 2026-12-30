@@ -66,10 +66,15 @@ def test_what_thinking_costs(world, tmp_path, backend, model, says):
     assert parts(world)["thinking"]["costs"].startswith(says)
 
 
-def test_what_memory_costs(world, tmp_path):
-    assert parts(world)["memory"]["costs"].startswith("Nothing from your subscription")
-    (tmp_path / "mind/config/alice.config.json").write_text('{"memory_worker": {"tidying": "full"}}')
-    assert "up to 48 times a day" in parts(world)["memory"]["costs"]
+@pytest.mark.parametrize("stage_d, says", [
+    ({"enabled": False}, "Nothing from your subscription"),
+    ({}, "up to 48 times a day"),
+    ({"max_per_day": 3}, "up to 3 times a day"),
+    ({"max_per_day": 0}, "Nothing from your subscription"),
+])
+def test_what_memory_costs(world, tmp_path, stage_d, says):
+    (tmp_path / "mind/config/alice.config.json").write_text(json.dumps({"memory_worker": {"stage_d": stage_d}}))
+    assert says in parts(world)["memory"]["costs"]
 
 
 def test_a_model_that_cannot_start_is_said_first(world, tmp_path):

@@ -807,7 +807,7 @@ def test_dedupe_tie_breaks_on_inbound_links(mind: pathlib.Path):
         "reference/widgets.md",
         title="Widgets",
         created="2026-04-01",
-        body="B body\n",
+        body="A body\n",
     )
     # Two inbound to widget, none to widgets → canonical = widget.
     _write_note(mind, "research/ref1.md", title="R1", body="See [[widget]].\n")

@@ -96,7 +96,6 @@ from alice_thinking._frontmatter import (
 )
 
 from . import journal as journal_mod
-from . import tidying
 from . import today as today_mod
 
 
@@ -199,8 +198,9 @@ class StageDConfig:
     recent_window_days: int = DEFAULT_RECENT_WINDOW_DAYS
     pairs_dedup_lookback_days: int = DEFAULT_PAIRS_DEDUP_LOOKBACK_DAYS
     model_tier: str = DEFAULT_MODEL_TIER
-    #: Ask the model at all (``memory_worker.tidying: "full"``). The rest of Stage D needs none.
-    combine: bool = False
+    #: Ask the model what two notes have in common, and how often a day.
+    enabled: bool = True
+    max_per_day: int = 48
 
 
 # ---------- path helpers ----------
@@ -1472,7 +1472,6 @@ def _load_stage_d_config(mind: pathlib.Path) -> StageDConfig:
         blob = json.loads(cfg_path.read_text())
     except (OSError, json.JSONDecodeError):
         return cfg
-    cfg.combine = tidying.is_full((blob or {}).get("memory_worker"))
     section = ((blob or {}).get("memory_worker") or {}).get("stage_d") or {}
     if not isinstance(section, dict):
         return cfg
@@ -1488,6 +1487,10 @@ def _load_stage_d_config(mind: pathlib.Path) -> StageDConfig:
             )
         except (TypeError, ValueError):
             pass
+    if isinstance(section.get("enabled"), bool):
+        cfg.enabled = section["enabled"]
+    if isinstance(section.get("max_per_day"), int):
+        cfg.max_per_day = section["max_per_day"]
     if "model_tier" in section:
         val = section["model_tier"]
         if isinstance(val, str) and val.strip():
@@ -1534,11 +1537,12 @@ def run(
     # title-cosine pair for telemetry. The pre-pass is independent of the
     # recombination flow below — it runs whether or not we have a
     # recombination pair to ship.
-    report.decay_pairing = run_decay_prepass(
-        mind, journal_path=journal_path, today=today
-    )
-    if not cfg.combine:
-        report.skipped_reason = "combining notes is off"
+    if today_mod.take(mind, "decay", 1, today=today):
+        report.decay_pairing = run_decay_prepass(
+            mind, journal_path=journal_path, today=today
+        )
+    if not cfg.enabled:
+        report.skipped_reason = "combining is switched off"
         return report
 
     candidates = _recently_touched_research(
@@ -1561,7 +1565,7 @@ def run(
         report.pairs_considered = max(0, len(candidates) * (len(candidates) - 1) // 2)
         return report
 
-    if not today_mod.take(mind, "model_calls", today_mod.MODEL_CALLS, today=today):
+    if not today_mod.take(mind, "model_calls", cfg.max_per_day, today=today):
         report.skipped_reason = "as often as allowed today"
         return report
 

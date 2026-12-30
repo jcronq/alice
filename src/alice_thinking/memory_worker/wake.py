@@ -50,6 +50,7 @@ from . import (
     stage_c,
     stage_d,
     thalamus,
+    today,
 )
 
 # ``task reindex`` is run from this wake on a slower sub-cadence than
@@ -254,7 +255,10 @@ def main() -> int:
     # debt + decay + orphan + broken-link signals; incremental cap
     # per category keeps wake budget bounded.
     try:
-        groom = stage_c.run(mind, journal_path=journal_path)
+        # Once a day. It reads the vault again for each note, which took over
+        # three minutes with 1,000 notes, and it was done every half hour.
+        groom = (stage_c.run(mind, journal_path=journal_path)
+                 if today.take(mind, "tidying", 1) else stage_c.StageCReport())
         stage_c_error: Optional[str] = None
     except Exception as exc:  # noqa: BLE001 — telemetry-only path
         groom = stage_c.StageCReport()

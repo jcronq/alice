@@ -35,7 +35,7 @@ PARTS = ("thinking", "memory")
 #: Switched on so long ago, and still no run: something is wrong.
 STARTING_S = 15 * 60
 #: No run for so long, though it is on. A run of thinking may take 20 minutes, one of memory 25.
-SILENT_S = {"thinking": 45 * 60, "memory": 90 * 60}
+SILENT_S = {"thinking": 45 * 60, "memory": 2 * 3600}
 
 
 class SettingsError(ValueError):
@@ -284,15 +284,11 @@ def read(path: Path) -> str:
 
 
 def as_before(mind: Path) -> None:
-    """For a mind that comes from another computer: what ran there without a word goes on, as after an
-    update (``migrations/0003``)."""
-    model, config = Path(mind) / MODEL_YML, Path(mind) / CONFIG_JSON
+    """For a mind that comes from another computer: thinking that ran there without a word goes on, as after
+    an update (``migrations/0003``)."""
+    model = Path(mind) / MODEL_YML
     if model.exists() and yaml_get(read(model), "thinking", "enabled") is None:
         write(model, yaml_set(read(model), "thinking", "enabled", True))
-    if config.exists():
-        for key, value in (("enabled", True), ("tidying", "full")):
-            if json_get(read(config), "memory_worker", key) is None:
-                write(config, json_set(read(config), ("memory_worker", key), value))
 
 
 def switch(mind: Path, part: str, on: bool) -> None:
@@ -339,6 +335,8 @@ def state(mind: Path, state_dir: Path, part: str, *, now: Optional[float] = None
     now, mind = time.time() if now is None else now, Path(mind)
     on = is_on(mind, part)
     events = _last_events(Path(state_dir) / ("thinking.log" if part == "thinking" else "memory-worker.log"))
+    if part == "memory":                       # the only line that means a whole run went through
+        events = [e for e in events if e.get("event") == "memory_worker_heartbeat"]
     last = events[-1]["ts"] if events else None
     out: dict[str, Any] = {"on": on, "state": "off", "last": last, "why": ""}
     if not on:
@@ -356,7 +354,7 @@ def state(mind: Path, state_dir: Path, part: str, *, now: Optional[float] = None
         if end is not None and end["event"] == "exception":
             return {**out, "state": "failed", "why": str(end.get("type") or "error")[:60]}
     else:
-        run = next((e for e in reversed(events) if e.get("event") == "memory_worker_heartbeat"), {})
+        run = events[-1]
         if run.get("stage_b_error") or run.get("stage_b_errors"):
             return {**out, "state": "failed", "why": str(run.get("stage_b_error") or "a note").split(":")[0][:60]}
     return {**out, "state": "running"}

@@ -41,8 +41,6 @@ def mind(tmp_path: pathlib.Path) -> pathlib.Path:
     (tmp_path / "cortex-memory" / "research").mkdir(parents=True)
     (tmp_path / "cortex-memory" / "projects").mkdir(parents=True)
     (tmp_path / "inner" / "state").mkdir(parents=True)
-    (tmp_path / "config").mkdir(exist_ok=True)
-    (tmp_path / "config/alice.config.json").write_text('{"memory_worker": {"tidying": "full"}}')
     return tmp_path
 
 

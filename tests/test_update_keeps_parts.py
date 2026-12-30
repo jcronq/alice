@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alice_thinking.memory_worker import tidying
+from alice_thinking.memory_worker import stage_d
 from core.config import model as model_config
 from core.config import parts
 from tests.test_alice_update import REPO, World, git, ok, world  # noqa: F401
@@ -80,7 +80,7 @@ def now(mind: Path) -> tuple[bool, bool]:
 
 def without_word(data: dict) -> dict:
     """The settings but for what the update writes down; a block with nothing else in it isn't there."""
-    rest = {k: {a: b for a, b in v.items() if a not in ("enabled", "tidying")} if isinstance(v, dict) else v
+    rest = {k: {a: b for a, b in v.items() if a != "enabled"} if isinstance(v, dict) else v
             for k, v in data.items()}
     return {k: v for k, v in rest.items() if v != {}}
 
@@ -110,17 +110,18 @@ def test_what_ran_runs_and_what_did_not_does_not(world: World, old: str, name: s
     said = ok(world.update_from_outside("--yes", "--switch-to-releases"))
     assert now(world.mind) == before(model, config)
     assert "couldn't be" not in said
-    config_now = json.loads((world.mind / "config/alice.config.json").read_text())
-    assert tidying.is_full(config_now["memory_worker"])              # and it does as much as it did
+    path = world.mind / "config/alice.config.json"
+    assert (path.read_text() if path.exists() else None) == config           # memory's settings aren't touched
+    assert stage_d._load_stage_d_config(world.mind).enabled                  # and it does as much as it did
     model_now = yaml.safe_load((world.mind / "config/model.yml").read_text())
     if model is not None:
         assert without_word(model_now) == without_word(yaml.safe_load(model))
         assert all(line in (world.mind / "config/model.yml").read_text() for line in model.splitlines() if "#" in line)
-    if config is not None:
-        assert without_word(config_now) == without_word(json.loads(config))
+    if before(model, config)[0] is False or "enabled: true" in (model or ""):
+        assert (world.mind / "config/model.yml").read_text() == model
 
     # The next update has nothing to add.
-    kept = {p: (world.mind / "config" / p).read_bytes() for p in ("model.yml", "alice.config.json")}
+    kept = {"model.yml": (world.mind / "config/model.yml").read_bytes()}
     world.publish("0.43.2")
     ok(world.update_from_outside("--yes"))
     assert {p: (world.mind / "config" / p).read_bytes() for p in kept} == kept
@@ -166,7 +167,7 @@ def test_settings_nobody_can_read_are_told(world: World) -> None:  # noqa: F811
     (world.mind / "config/alice.config.json").write_text("{")
     world.publish("0.43.1")
     said = ok(world.update_from_outside("--yes", "--switch-to-releases"))
-    assert said.count("couldn't be") == 2
+    assert said.count("couldn't be") == 1
     assert (world.mind / "config/model.yml").read_text() == "thinking: [\n"
 
 
@@ -197,7 +198,7 @@ def test_a_new_alice_keeps_notes_and_does_not_think_by_herself(tmp_path: Path) -
     mind = init(tmp_path)
     assert now(mind) == (False, True)
     config = json.loads((mind / "config/alice.config.json").read_text())
-    assert not tidying.is_full(config["memory_worker"])
+    assert not stage_d._load_stage_d_config(mind).enabled
     # Said, not only left out: a later update takes what is left out for an old install.
     assert yaml.safe_load((mind / "config/model.yml").read_text())["thinking"]["enabled"] is False
     assert config["memory_worker"]["enabled"] is True
@@ -208,7 +209,7 @@ def test_a_new_alice_keeps_notes_and_does_not_think_by_herself(tmp_path: Path) -
 def test_a_mind_brought_along_goes_on_as_it_was(tmp_path: Path, said: str, on: bool) -> None:
     mind = init(tmp_path, brought=BLOCK.format(THINK + said))
     assert now(mind) == (on, True)
-    assert tidying.is_full(json.loads((mind / "config/alice.config.json").read_text())["memory_worker"])
+    assert (mind / "config/alice.config.json").read_text() == "{}"
 
 
 @pytest.mark.parametrize("thought", [False, True])

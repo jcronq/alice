@@ -23,13 +23,16 @@ features, and the first one when an update needs real work from you.
   100 notes that was 78 times; now it is 4.
 - **Notes of every kind are found again.** About a third of what Alice noted down, decisions for example, was put aside
   instead of filed, and her lookup didn't find it.
+- **Two notes with nearly the same title stay two notes** unless their text is the same as well.
 - **Notes that waited keep their date** when they are filed later.
 - **Switched off is no longer reported as broken**: not by the alarm about unfiled notes, nor by the nightly check.
 
 ### What changes for you
 
-- Nothing is switched on or off by the update. What ran without your having said so is now written down in
-  `config/model.yml` and `config/alice.config.json`. `alice-update --rollback` puts both files back.
+- Nothing is switched on or off by the update. If thinking ran without your having said so, that is now written down in
+  `config/model.yml`. `alice-update --rollback` puts the file back.
+- Memory tidies once a day instead of every half hour; filing stays as it was. With 1,000 notes one round of tidying takes
+  over three minutes.
 
 ### What you have to do
 

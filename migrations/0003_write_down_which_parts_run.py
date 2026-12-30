@@ -1,7 +1,7 @@
 SCOPE = "mind"
-DESCRIPTION = "Write down that thinking and memory go on as before"
+DESCRIPTION = "Write down that thinking goes on as before"
 
-MODEL_YML, CONFIG = "config/model.yml", "config/alice.config.json"
+MODEL_YML = "config/model.yml"
 
 WHY = """\
 # Thinking runs only if it is switched on here. It was running before that was so.
@@ -9,13 +9,8 @@ WHY = """\
 
 
 def migrate(ctx):
-    """Until 0.43.0 both ran if nothing was said, and memory also merged and combined notes. From 0.43.1
-    on, thinking is off and memory does less unless somebody says otherwise. So say it, for who had it."""
-    thinking(ctx)
-    memory(ctx)
-
-
-def thinking(ctx):
+    """Until 0.43.0 it ran if nothing was said. From 0.43.1 on it runs only if somebody says so. So say it,
+    for who had it. Memory needs nothing: what isn't said there means what it meant."""
     path = ctx.mind / MODEL_YML
     try:
         text = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -36,15 +31,3 @@ def thinking(ctx):
     except (OSError, ValueError) as exc:
         ctx.note(f"config/model.yml couldn't be changed ({exc}). Thinking is off from now on unless "
                  "you write `enabled: true` below `thinking:` in it.")
-
-
-def memory(ctx):
-    try:
-        if not (ctx.mind / CONFIG).exists():
-            ctx.add_file(CONFIG, '{\n  "memory_worker": {\n    "enabled": true,\n    "tidying": "full"\n  }\n}\n')
-            return
-        ctx.write_down(CONFIG, "memory_worker", "enabled", True)
-        ctx.write_down(CONFIG, "memory_worker", "tidying", "full")
-    except (OSError, ValueError) as exc:
-        ctx.note(f"config/alice.config.json couldn't be read ({exc}). Memory goes on filing notes, but no "
-                 "longer merges or combines them.")

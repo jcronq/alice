@@ -56,12 +56,11 @@ def thinking_costs(block: dict[str, Any]) -> str:
     return f"Uses your subscription also when you aren't talking to her: {often}. That can use it up."
 
 
-def memory_costs(full: bool) -> str:
-    text = "Nothing from your subscription: it uses no AI model. It takes a moment of computing every half hour."
-    if full:
-        text = ("Filing uses no AI model, so nothing from your subscription. Yours also combines notes, for which it "
-                "asks the model set up for that, usually one on your own computer, up to 48 times a day.")
-    return text
+def memory_costs(combine: bool, often: int) -> str:
+    if combine and often > 0:
+        return ("Filing uses no AI model, so nothing from your subscription. Yours also combines notes, for which it "
+                f"asks the model set up for that, usually one on your own computer, up to {often} times a day.")
+    return "Nothing from your subscription: it uses no AI model. It takes a moment of computing every half hour."
 
 
 def register(app: FastAPI, m: ModuleType) -> None:
@@ -74,10 +73,12 @@ def register(app: FastAPI, m: ModuleType) -> None:
             costs, off = thinking_costs(_block(m.MODEL_YML)), "She answers, works and remembers as before. She only doesn't come up with things by herself."
         else:
             try:
-                full = parts.json_get((m.CONFIG_DIR / "alice.config.json").read_text(encoding="utf-8"), "memory_worker", "tidying") == "full"
+                combine = parts.json_get((m.CONFIG_DIR / "alice.config.json").read_text(encoding="utf-8"), "memory_worker", "stage_d")
             except (OSError, ValueError):
-                full = False
-            costs = memory_costs(full)
+                combine = None
+            combine = combine if isinstance(combine, dict) else {}
+            often = combine.get("max_per_day", 48)
+            costs = memory_costs(combine.get("enabled", True) is not False, often if isinstance(often, int) else 48)
             off = "New notes aren't filed until you switch it on again. They wait, and nothing is lost, but until then she doesn't find them when she looks something up."
             if parts.is_on(m.ALICE_MIND, "thinking"):
                 off = "Thinking files the new notes then, which uses more of your subscription."
