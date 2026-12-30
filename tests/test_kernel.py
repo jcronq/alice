@@ -483,3 +483,32 @@ def test_interrupt_goes_down_the_open_stdin_and_ends_the_run(monkeypatch, tmp_pa
     result = asyncio.run(asyncio.wait_for(kernel.run("hi", KernelSpec(model="m", end_on_result=True)), 5))
     assert [m["type"] for m in sent] == ["user", "control_request"] and sent[1]["request"] == {"subtype": "interrupt"}
     assert (result.error, result.session_id) == ("interrupted", "s1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level,parent,told", [
+    ("off", None, ["It isn't switched on. I'm doing it now."]),
+    ("off", "t0", []),                    # a sub-agent's
+    ("low", None, []), ("medium", None, []), (None, None, []),      # may be reasoning
+])
+async def test_what_she_wrote_before_a_tool_call_isnt_lost(patched_sdk, monkeypatch, level, parent, told):
+    """30 December, 08:15 and 08:50: the answer came as a thinking block in front of two tool calls."""
+    said = _FakeAssistantMessage(content=[_FakeThinkingBlock(thinking=""),
+                                          _FakeThinkingBlock(thinking="It isn't switched on. I'm doing it now.\n\n"),
+                                          _FakeToolUseBlock(name="Agent", input={}, id="t1")])
+    said.parent_tool_use_id = parent
+    _install_fake_query(monkeypatch, [said, _FakeResultMessage(session_id="s")])
+    got: list[str] = []
+
+    class Spy(NullHandler):
+        async def on_update(self, text):
+            got.append(text)
+
+    class Old:                                # written before there was such a thing
+        def __getattr__(self, name):
+            if name == "on_update":
+                raise AttributeError(name)
+            return getattr(NullHandler(), name)
+
+    await AnthropicKernel(CapturingEmitter()).run("x", KernelSpec(model="m", thinking=level), handlers=[Old(), Spy()])
+    assert got == told

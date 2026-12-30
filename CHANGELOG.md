@@ -86,6 +86,9 @@ features, and the first one when an update needs real work from you.
 
 ### Fixed
 
+- **Part of a spoken answer could vanish.** What Alice wrote right before she used a tool, if it was longer than a
+  sentence or two, was neither heard nor in the chat. The newest models hand that over only as a summary, in a
+  place she didn't look. Now the summary is said, and she is told to use her tools first and answer last.
 - The same short answer to two people within half a minute ("Good night") reached only the first of them.
 - **Alice's voice says "mm", "mm-hm", "hm", "shh" and "pff" as sounds.** It used to spell them ("em-em"). "5 mm" is
   now "five millimeters", and "hitchhiker" has its long i. If she says another word wrong, you can teach her without a

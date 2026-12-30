@@ -10,6 +10,9 @@ message.
 Thinking never leaves this process. If the console can't take the answer (no call
 any more, calls switched off), all of it goes into the chat instead, where the
 browser reads it from.
+
+More than a sentence or two right before a tool call reaches us only as a summary
+(``on_update``), and that is said then. The prompt asks her to use her tools first.
 """
 
 from __future__ import annotations
@@ -208,6 +211,11 @@ class CallAnswer(NullHandler):
         if text[len(got):]:
             self._say(text[len(got):])
             self._pause()
+
+    async def on_update(self, text: str) -> None:
+        """She wrote this to them, but the model hands over only a summary of it. Better than nothing."""
+        self._say(text)
+        self._pause()
 
     async def on_user_message(self, content: Any) -> None:
         self._whole = True
