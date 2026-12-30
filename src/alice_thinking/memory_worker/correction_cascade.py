@@ -38,7 +38,6 @@ Limitations
   the claim in the referencing note.
 - Manual verification needed. The module flags pairs; it doesn't
   automatically update notes.
-- Performance: O(n) per correction pair across the vault.
 """
 
 from __future__ import annotations
@@ -49,11 +48,12 @@ import logging
 import pathlib
 import re
 import time
-from collections import defaultdict
 from typing import Any, Optional
 
 from indexer.yaml_lite import _strip_code, split_frontmatter
 
+from . import vault_index
+from .vault_index import Note, VaultIndex
 
 
 logger = logging.getLogger(__name__)
@@ -339,6 +339,11 @@ def _has_specific_quantitative_correction(correction_body: str) -> tuple[bool, s
     return False, ""
 
 
+def _looked_at(note: Note) -> bool:
+    return not (note.parts[0] in ("dailies", "archive", "gh-state", "experiments") or note.hidden
+                or note.path.name in ("index.md", "README.md", "unresolved.md"))
+
+
 # ---------- core detection ----------
 
 
@@ -372,7 +377,7 @@ def _classify_severity(
     return "low", "nuance added"
 
 
-def _find_correction_notes(vault: pathlib.Path) -> list[pathlib.Path]:
+def _find_correction_notes(vault: pathlib.Path, index: Optional[VaultIndex] = None) -> list[pathlib.Path]:
     """Find all notes that are corrections.
 
     A note is a correction if:
@@ -380,25 +385,7 @@ def _find_correction_notes(vault: pathlib.Path) -> list[pathlib.Path]:
     2. Its filename contains ``-correction-`` (case-insensitive).
     """
     corrections: list[pathlib.Path] = []
-    if not vault.is_dir():
-        return corrections
-
-    for md in vault.rglob("*.md"):
-        # Skip non-groomable paths
-        rel_parts = md.relative_to(vault).parts
-        if rel_parts and rel_parts[0] in ("dailies", "archive", "gh-state", "experiments"):
-            continue
-        if any(part.startswith(".") for part in rel_parts):
-            continue
-        if md.name in ("index.md", "README.md", "unresolved.md"):
-            continue
-
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        fm, _body = split_frontmatter(text)
-
+    for note in filter(_looked_at, vault_index.of(vault, index)):
         # Meta-correction hubs (reference notes ABOUT corrections, not
         # corrections themselves) are explicitly marked with
         # ``is_meta_correction: true``. Skip them regardless of filename
@@ -407,29 +394,35 @@ def _find_correction_notes(vault: pathlib.Path) -> list[pathlib.Path]:
         # picked up and its ``references:`` field is treated as a
         # supersedes-target, generating false-positive unpropagated
         # corrections for every note that references the same target.
-        if fm.get("is_meta_correction"):
+        if note.fm.get("is_meta_correction"):
             continue
-
-        note_type = str(fm.get("note_type") or "").strip().lower()
-        if note_type == "correction":
-            corrections.append(md)
-            continue
-
-        # Filename check (case-insensitive): stem contains "correction"
-        # as a standalone word (preceded by hyphen or start of stem,
-        # followed by hyphen or end of stem). This catches patterns
-        # like "note-correction.md" and "note-correction-extra.md"
-        # but not "miscorrection.md".
-        stem_lower = md.stem.lower()
-        if re.search(r"(^|-)correction(-|$)", stem_lower):
-            corrections.append(md)
-
+        # By name: "correction" as a word of its own, so "note-correction.md"
+        # and "note-correction-extra.md" but not "miscorrection.md".
+        if str(note.fm.get("note_type") or "").strip().lower() == "correction" or re.search(
+            r"(^|-)correction(-|$)", note.stem.lower()
+        ):
+            corrections.append(note.path)
     return corrections
+
+
+def _corrected_by(index: VaultIndex) -> dict[str, pathlib.Path]:
+    """``{correction's slug: the note that says it was corrected by it}``"""
+
+    def make() -> dict[str, pathlib.Path]:
+        out: dict[str, pathlib.Path] = {}
+        for note in filter(_looked_at, index):
+            by = note.fm.get("corrected_by")
+            for slug in by if isinstance(by, list) else [by] if isinstance(by, str) else []:
+                out.setdefault(str(slug).strip(), note.path)
+        return out
+
+    return index.once("corrected_by", make)
 
 
 def _find_corrected_note(
     correction_md: pathlib.Path,
     vault: pathlib.Path,
+    index: Optional[VaultIndex] = None,
 ) -> Optional[pathlib.Path]:
     """Given a correction note, find the note it corrects.
 
@@ -437,15 +430,14 @@ def _find_corrected_note(
     1. ``supersedes:`` field on the correction note — O(1), explicit target.
     2. ``corrected_note:`` field on the correction note — O(1), explicit target.
     3. Scan all vault notes for ``corrected_by:`` referencing this correction —
-       canonical trace, but O(vault). Fallback when strategies 1-2 fail.
+       canonical trace. Fallback when strategies 1-2 fail.
     4. ``references:`` field on the correction note — O(1), heuristic.
     5. Wikilink fallback from correction body — O(1), last resort.
 
     The ``supersedes:`` field is the highest-priority because it is written
     by the correction author and points directly at the target. The
     ``corrected_by:`` field is the canonical trace (written by the corrected
-    note's author), but requires scanning all vault notes — hence it is
-    strategy 3, not strategy 1.
+    note's author).
 
     Returns None if no corrected note can be determined.
     """
@@ -470,28 +462,9 @@ def _find_corrected_note(
 
     # Strategy 3: scan all vault notes for ``corrected_by:`` referencing
     # this correction. Canonical trace — the corrected note explicitly
-    # tracks who corrected it. O(vault), fallback when strategies 1-2 fail.
-    if vault.is_dir():
-        for md in vault.rglob("*.md"):
-            rel_parts = md.relative_to(vault).parts
-            if rel_parts and rel_parts[0] in ("dailies", "archive", "gh-state", "experiments"):
-                continue
-            if any(part.startswith(".") for part in rel_parts):
-                continue
-            if md.name in ("index.md", "README.md", "unresolved.md"):
-                continue
-            try:
-                text = md.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            fm, _body = split_frontmatter(text)
-            corrected_by = fm.get("corrected_by")
-            if isinstance(corrected_by, list):
-                if any(str(s).strip() == correction_slug for s in corrected_by):
-                    return md
-            elif isinstance(corrected_by, str):
-                if corrected_by.strip() == correction_slug:
-                    return md
+    # tracks who corrected it.
+    if found := _corrected_by(vault_index.of(vault, index)).get(correction_slug):
+        return found
 
     # Strategy 4: check ``references:`` on the correction note.
     # Heuristic — the first reference might be the corrected note.
@@ -598,43 +571,17 @@ def _try_resolve_slug(slug: str, vault: pathlib.Path) -> Optional[pathlib.Path]:
     return None
 
 
-def _build_reference_index(vault: pathlib.Path) -> dict[str, list[pathlib.Path]]:
-    """Build a mapping of ``slug -> [referencing-path]`` for all vault notes.
+def _build_reference_index(
+    vault: pathlib.Path, index: Optional[VaultIndex] = None
+) -> dict[str, list[pathlib.Path]]:
+    """``{slug in lower case: [the notes that link to it]}``.
 
-    Scans all groomable vault files once and extracts wikilink targets.
-    This is O(vault) — called once per detection run instead of O(pairs × vault).
-
-    Keys are lowercase slugs for case-insensitive lookup. A note that
-    wikilinks the same target multiple times still contributes ONE
-    entry — set-based dedup during scan, then collapsed back to a list
-    of unique paths. Without this, downstream consumers (correction
-    detection, unpropagated counts) double-count the same referencing
-    note and inflate the backlog metric by ~30% on this vault.
+    A note that links the same target several times is there once. Without
+    that, the unpropagated counts were ~30% too high on this vault.
     """
-    accum: dict[str, set[pathlib.Path]] = defaultdict(set)
-    if not vault.is_dir():
-        return {}
-
-    for md in vault.rglob("*.md"):
-        rel_parts = md.relative_to(vault).parts
-        if rel_parts and rel_parts[0] in ("dailies", "archive", "gh-state", "experiments"):
-            continue
-        if any(part.startswith(".") for part in rel_parts):
-            continue
-        if md.name in ("index.md", "README.md", "unresolved.md"):
-            continue
-
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-
-        for target in _extract_wikilink_targets(text):
-            base = target.rsplit("/", 1)[-1].lower()
-            if base:
-                accum[base].add(md)
-
-    return {k: list(v) for k, v in accum.items()}
+    index = vault_index.of(vault, index)
+    found = index.inbound("corrections", lambda n: n.text_links, _looked_at)
+    return {slug: [index.vault / rel for rel in rels] for slug, rels in found.items()}
 
 
 def _find_notes_referencing(
@@ -655,6 +602,7 @@ def _find_notes_referencing(
 
 def detect_corrections(
     mind: pathlib.Path,
+    index: Optional[VaultIndex] = None,
 ) -> CascadeReport:
     """Run the correction cascade detection algorithm.
 
@@ -665,6 +613,7 @@ def detect_corrections(
     Returns a :class:`CascadeReport` with all unpropagated corrections.
     """
     vault = mind / "cortex-memory"
+    index = vault_index.of(vault, index)
     report = CascadeReport()
 
     # Load the human/thinking-authored allowlist of confirmed false
@@ -677,20 +626,19 @@ def detect_corrections(
             len(report.verified),
         )
 
-    corrections = _find_correction_notes(vault)
+    corrections = _find_correction_notes(vault, index)
     logger.info(
         "correction_cascade: found %d correction notes", len(corrections)
     )
 
-    # Build reference index once — O(vault) instead of O(pairs × vault)
-    reference_index = _build_reference_index(vault)
+    reference_index = _build_reference_index(vault, index)
     logger.info(
         "correction_cascade: reference index built, %d unique targets",
         len(reference_index),
     )
 
     for correction_md in corrections:
-        corrected_md = _find_corrected_note(correction_md, vault)
+        corrected_md = _find_corrected_note(correction_md, vault, index)
         if corrected_md is None:
             logger.info(
                 "correction_cascade: no corrected note found for %s, skipping",
@@ -810,6 +758,7 @@ def detect_corrections(
 def run(
     mind: pathlib.Path,
     *,
+    index: Optional[VaultIndex] = None,
     journal_path: Optional[pathlib.Path] = None,
     surface_path: Optional[pathlib.Path] = None,
     daily_path: Optional[pathlib.Path] = None,
@@ -829,7 +778,7 @@ def run(
         A :class:`CascadeReport` with all findings.
     """
     started = time.monotonic()
-    report = detect_corrections(mind)
+    report = detect_corrections(mind, index)
     elapsed = time.monotonic() - started
 
     logger.info(

@@ -53,6 +53,7 @@ from metrics.pagerank_metric import compute_weighted_sum, tier_counts
 # the two views of the decay pool cannot drift apart.
 from alice_thinking.memory_worker.correction_cascade import detect_corrections
 from alice_thinking.memory_worker.stage_d import _is_fitness_domain
+from alice_thinking.memory_worker.vault_index import VaultIndex
 
 logger = logging.getLogger(__name__)
 
@@ -1030,16 +1031,6 @@ def compute_decay_score(
     return round(max(0.0, min(1.0, score)), 6)
 
 
-# Internal wikilink-target extraction regex matching the lightweight
-# pattern stage_c / stage_d use. We don't pull in
-# yaml_lite.extract_wikilinks here because the all-links walk has to be
-# fast across thousands of notes — a compiled regex is enough, and we
-# only care about the basename target, not full slug normalization.
-_ALL_LINKS_WIKILINK_RE = re.compile(
-    r"\[\[([^\]|#]+?)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]"
-)
-
-
 def compute_all_links_degree(
     vault_dir: Path,
     target_path: Path,
@@ -1058,60 +1049,11 @@ def compute_all_links_degree(
     stripped before comparison. A source note that links to the target
     via multiple shapes (body + frontmatter, or twice in body) still
     counts as ``+1`` — we count source notes, not link occurrences.
+
+    This reads the whole vault. For more than one note, make one
+    :class:`VaultIndex` and ask that.
     """
-    target_stem = target_path.stem.lower()
-    try:
-        target_resolved = target_path.resolve()
-    except OSError:
-        target_resolved = target_path
-    count = 0
-    for md in _iter_resolution_targets(vault_dir):
-        try:
-            if md.resolve() == target_resolved:
-                continue
-        except OSError:
-            if md == target_path:
-                continue
-        text = _read_text(md)
-        if not text:
-            continue
-        fm, body = split_frontmatter(text)
-
-        matched = False
-        # Body wikilinks
-        for m in _ALL_LINKS_WIKILINK_RE.finditer(body):
-            raw = m.group(1).strip()
-            base = raw.rsplit("/", 1)[-1].lower()
-            if base == target_stem:
-                matched = True
-                break
-        # Frontmatter wikilinks (strings or lists of strings)
-        if not matched:
-            for val in fm.values():
-                if isinstance(val, str):
-                    for m in _ALL_LINKS_WIKILINK_RE.finditer(val):
-                        raw = m.group(1).strip()
-                        base = raw.rsplit("/", 1)[-1].lower()
-                        if base == target_stem:
-                            matched = True
-                            break
-                elif isinstance(val, list):
-                    for item in val:
-                        if isinstance(item, str):
-                            for m in _ALL_LINKS_WIKILINK_RE.finditer(item):
-                                raw = m.group(1).strip()
-                                base = raw.rsplit("/", 1)[-1].lower()
-                                if base == target_stem:
-                                    matched = True
-                                    break
-                            if matched:
-                                break
-                if matched:
-                    break
-
-        if matched:
-            count += 1
-    return count
+    return VaultIndex(vault_dir).all_links_degree(target_path)
 
 
 def count_access_decay(
