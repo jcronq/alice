@@ -405,6 +405,7 @@ class SpeakingDaemon:
                 current_acl=lambda: self._current_group_acl,
                 may_see_notes=self._may_see_notes,
                 is_private=lambda: self._calls.private_turn,
+                notes_found=lambda paths: self.privacy.notes_found(paths),
                 place_call=self._place_call if calls_on else None,
                 hang_up=self._calls.hang_up if calls_on else None,
                 learn_voice=self._calls.learn_voice if calls_on else None,

@@ -166,11 +166,12 @@ def test_a_stop_sends_nothing_and_tells_him_with_the_text(tmp_path):
 
 
 @pytest.mark.parametrize("whose", ["other", "unclear"])
-def test_somebody_elses_matter_isnt_shown_to_him(tmp_path, whose):
+def test_what_nobody_can_place_isnt_shown_to_him(tmp_path, whose):
     async def go():
         w = World(tmp_path, Verdict(True, "relationship", whose))
         exc = await w.stop("Tobias is moving out.")
-        assert "Tobias is moving out" not in w.told[0] and "somebody else" in w.told[0]
+        assert "Tobias is moving out" not in w.told[0] and "couldn't tell where it comes from" in w.told[0]
+        assert ("privacy_source_unknown", {"chat": "signal:group:Zm9v", "category": "relationship"}) in w.logged
         assert "relationship" in w.told[0] and "Friday Crew" in w.told[0]
         assert "Tobias is moving out" in exc.for_alice
         assert "moving out" not in w.path.read_text()
@@ -235,7 +236,7 @@ def test_his_own_number_is_shown_to_him_masked(tmp_path, monkeypatch):
         w = _real_judge(tmp_path, monkeypatch, '{"whose":"owner","secrets":[]}')
         exc = await w.stop(f"Rowan, your social security number is {SSN}.")
         assert "Rowan, your social security number is ••••••9999." in w.told[0]
-        assert "a 👍 can't release it" in w.told[0] and "somebody else" not in w.told[0]
+        assert "a 👍 can't release it" in w.told[0] and "couldn't tell" not in w.told[0]
         assert SSN not in w.told[0] + exc.for_alice + str(exc) + w.path.read_text()
         assert await w.react() and w.sent == [] and "can't go out" in w.told[1]
     run(go())
@@ -251,7 +252,7 @@ def test_a_rule_stop_that_isnt_only_his_shows_no_text(tmp_path, monkeypatch, tex
     async def go():
         w = _real_judge(tmp_path, monkeypatch, json.dumps({"whose": answer, "secrets": []}))
         await w.stop(text)
-        assert "somebody else's matter, or may be" in w.told[0] and "stays unsent" in w.told[0]
+        assert "couldn't tell where it comes from" in w.told[0] and "stays unsent" in w.told[0]
         for part in ("Imke", "Tobias", "Rowan", "9999", "8888", "1111", "0142"):
             assert part not in w.told[0] + w.path.read_text()
         assert await w.react() and w.sent == []
@@ -871,14 +872,181 @@ def test_a_device_in_somebody_elses_house_is_shown_and_can_be_let_through(tmp_pa
 
     async def work():
         await w.stop(text, to=to)
-        assert text in w.told[0] and "somebody else's matter" not in w.told[0]
+        assert text in w.told[0] and "couldn't tell" not in w.told[0]
         assert await w.react()
 
     run(work())
     assert w.sent == [(TOBIAS, text)]
 
 
-def test_what_somebody_told_her_stays_hidden(tmp_path):
-    w = World(tmp_path, THEIRS, direct="on")
-    run(w.stop("Tobias has his operation on Friday.", to=ChannelRef(transport="signal", address=TOBIAS, durable=True)))
-    assert "operation" not in w.told[0] and "somebody else's matter" in w.told[0]
+# -- where it comes from ------------------------------------------------------------------------------------
+
+
+def _said(w, number, inbound, outbound="All right.", **more):
+    with w.turns.path.open("a") as f:
+        f.write(json.dumps({"ts": time.time() - 300, "sender_number": number, "sender_name": "x", "inbound": inbound,
+                            "outbound": outbound, "channel": "direct", **more}) + "\n")
+
+
+def _hidden(w, exc, *parts):
+    """Only that it is a confidence, and for whom it was."""
+    [told] = w.told
+    assert told == ("Stopped: my message to the group “Friday Crew”. It holds something I was told in confidence, "
+                    "so the text stays with me.")
+    assert "Don't tell Rowan what it was, or who told you." in exc.for_alice
+    for part in parts:
+        assert part in exc.for_alice and part not in w.path.read_text()
+    assert "privacy_source_unknown" not in [e for e, _ in w.logged]
+
+
+READ_ALOUD = "Reading aloud is switched on for Imke and Tobias."
+
+
+@pytest.mark.parametrize("how", ["his chat", "his console", "his settings", "his own turn", "his turn in the group"])
+def test_what_he_set_himself_is_shown_and_can_be_let_out(tmp_path, how):
+    """He is in that group himself, and it is about two others."""
+    async def go():
+        w = World(tmp_path, Verdict(True, "contacts", "other"))
+        w.signal_transport.group_history.add("Zm9v", "Rowan", "what's new?", source=ROWAN)
+        if how == "his chat":
+            _said(w, ROWAN, "switch reading aloud on for Imke and Tobias")
+        elif how == "his console":
+            w.turn_runner = SimpleNamespace(chat_status_dir=tmp_path)
+            (tmp_path / ".chat.jsonl").write_text(json.dumps({"from": "rowan", "text": "reading aloud: Imke, Tobias"}) + "\n")
+        elif how == "his settings":
+            w.cfg.speaking["reading_aloud"] = {"people": ["imke", "tobias"]}
+        elif how == "his own turn":
+            w._turn_audience = w._turn_began_with = Audience("person", "rowan", True)
+        else:
+            w._current_reply_channel, w._current_group_acl = GROUP, GroupTurnACL("Zm9v", actionable=True)
+        await w.stop(READ_ALOUD)
+        assert READ_ALOUD in w.told[0] and "Friday Crew" in w.told[0] and "Why: it has a number" in w.told[0]
+        assert await w.react() and w.sent == [(GROUP.address, READ_ALOUD)]
+    run(go())
+
+
+@pytest.mark.parametrize("whose", ["owner", "other"])
+def test_a_confidence_stays_hidden_even_in_his_turn(tmp_path, whose):
+    async def go():
+        w = World(tmp_path, Verdict(True, "health", whose))
+        _said(w, TOBIAS, "between us: my operation is on Friday, the left knee")
+        w._current_reply_channel = TO_ROWAN
+        exc = await w.stop("Tobias has his knee operation on Friday.")
+        _hidden(w, exc, "operation")
+        assert await w.react() and w.sent == []
+    run(go())
+
+
+def test_his_setting_and_a_confidence_in_one_message(tmp_path):
+    async def go():
+        w = World(tmp_path, THEIRS)
+        _said(w, ROWAN, "switch reading aloud on for Imke and Tobias")
+        _said(w, IMKE, "I'm applying for a job in Lisbon, he doesn't know yet")
+        w._current_reply_channel = TO_ROWAN
+        _hidden(w, await w.stop(READ_ALOUD + " And Imke is applying for a job in Lisbon."), "Lisbon", "aloud")
+    run(go())
+
+
+@pytest.mark.parametrize("how", ["chat", "call", "nobody known"])
+def test_from_a_private_turn_with_somebody_else(tmp_path, how):
+    async def go():
+        w = World(tmp_path, Verdict(True, "plans", "unclear"))
+        if how == "chat":
+            w._turn_began_with, w._turn_audience = Audience("person", "imke"), Audience("public")     # others joined
+        elif how == "call":
+            w._calls = SimpleNamespace(asker="imke", minutes=SimpleNamespace(writing=None))
+            w._turn_audience = w._turn_began_with = Audience("public")
+        else:
+            w._current_reply_channel = ChannelRef("signal", "+15550100009", durable=True)
+        _hidden(w, await w.stop("There will be a surprise party."), "party")
+    run(go())
+
+
+def test_what_he_knows_already_is_shown_whoever_said_it_too(tmp_path):
+    async def go():
+        w = World(tmp_path, THEIRS)
+        _said(w, TOBIAS, "my knee operation is on Friday")
+        _said(w, ROWAN, "Tobias told me about his knee operation on Friday")
+        w._current_reply_channel = TO_ROWAN
+        await w.stop("Tobias has his knee operation on Friday.")
+        assert "knee operation" in w.told[0]
+    run(go())
+
+
+def test_what_was_said_in_a_group_is_no_confidence(tmp_path):
+    async def go():
+        w = World(tmp_path, THEIRS)
+        _said(w, TOBIAS, "my knee operation is on Friday", channel="group")
+        await w.stop("Tobias has his knee operation on Friday.")
+        assert "knee operation" in w.told[0]
+    run(go())
+
+
+def test_a_number_told_in_private_is_enough(tmp_path):
+    async def go():
+        w = World(tmp_path, Verdict(True, "contacts", "other"))
+        _said(w, TOBIAS, "my new one: (585) 555 0142")
+        w._current_reply_channel = TO_ROWAN
+        _hidden(w, await w.stop("Tobias can be reached at 585-555-0142."), "0142")
+    run(go())
+
+
+@pytest.mark.parametrize("head, hidden", [
+    ("confidential: true", True), ("tags: [family, in-confidence]", True), ("tag: in-confidence", True),
+    ("tags: [family]", False), ("title: a: b\ntag: in-confidence", True)])
+@pytest.mark.parametrize("how", ["read", "read by pattern", "searched", "looked up"])
+def test_a_note_marked_as_a_confidence(tmp_path, head, hidden, how):
+    async def go():
+        w = World(tmp_path, THEIRS)
+        note = tmp_path / "mind/cortex-memory/people/lisbon.md"
+        note.parent.mkdir(parents=True)
+        note.write_text(f"---\n{head}\n---\n\nShe is applying for a job in Lisbon.\n")
+        w.cfg.mind_dir = tmp_path / "mind"
+        w._current_reply_channel = TO_ROWAN
+        if how.startswith("read"):
+            call = {"name": "Read", "input": {"file_path": str(note)}} if how == "read" else {
+                "name": "mcp__alice__read_memory", "input": {"pattern": "people/lis*"}}
+            w.turn_runner = SimpleNamespace(_tool_capture=[call])
+            w.privacy.new_turn()
+            w.turn_runner._tool_capture.clear()     # it was in the turn before
+        elif how == "searched":
+            w.privacy.notes_found([str(note)])
+        else:
+            _said(w, ROWAN, "hello", vault_candidates=[{"slug": "lisbon"}])
+        exc = await w.stop("Imke is applying for a job in Lisbon.")
+        if hidden:
+            _hidden(w, exc, "Lisbon")
+        else:
+            assert "Lisbon" in w.told[0]
+    run(go())
+
+
+def test_one_word_in_common_with_a_private_chat_leaves_it_open(tmp_path):
+    async def go():
+        w = World(tmp_path, THEIRS)
+        _said(w, TOBIAS, "I'm looking at a flat in Lisbon")
+        w._current_reply_channel = TO_ROWAN
+        await w.stop("Imke may take that job in Lisbon.")
+        assert "couldn't tell" in w.told[0] and "Lisbon" not in w.told[0]
+    run(go())
+
+
+def test_records_that_cant_be_read_show_nothing(tmp_path):
+    async def go():
+        w = World(tmp_path, STOP)
+        w.turns.path.mkdir()
+        await w.stop()
+        assert "couldn't tell" in w.told[0] and "appendix" not in w.told[0]
+    run(go())
+
+
+def test_the_turn_is_the_one_it_was_written_in(tmp_path):
+    """In "watch" the notice comes later, when another turn may be running."""
+    async def go():
+        w = World(tmp_path, THEIRS, groups="watch")
+        w._turn_audience = w._turn_began_with = Audience("person", "imke", True)
+        await w.router.dispatch(GROUP, "There will be a surprise party.", bypass_quiet=True)
+        w._turn_audience = w._turn_began_with = Audience("person", "rowan", True)
+        await asyncio.sleep(0.2)
+        assert "in confidence" in w.told[0] and "party" not in w.told[0]
+    run(go())

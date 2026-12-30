@@ -13,7 +13,7 @@ hardcoding ``"Alice"`` / ``"owner"``.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from claude_agent_sdk import McpSdkServerConfig, create_sdk_mcp_server
 
@@ -111,6 +111,7 @@ def build(
     current_acl: Optional[messaging.CurrentACL] = None,
     may_see_notes: Optional[search_notes.MaySeeNotes] = None,
     is_private: search_notes.IsPrivate = lambda: False,
+    notes_found: Callable[[Iterable[str]], None] = lambda paths: None,
     place_call: Optional[calls.PlaceCall] = None,
     hang_up: Optional[calls.HangUp] = None,
     learn_voice: Optional[calls.LearnVoice] = None,
@@ -171,7 +172,8 @@ def build(
     if may_see_notes is not None:
         # Without someone to ask who is reading, there is no tool.
         tool_list.extend(
-            search_notes.build(cfg, may_see_notes=may_see_notes, personae=personae, is_private=is_private)
+            search_notes.build(cfg, may_see_notes=may_see_notes, personae=personae, is_private=is_private,
+                               on_found=notes_found)
         )
     if place_call is not None and hang_up is not None and learn_voice is not None:
         tool_list.extend(calls.build(place_call=place_call, hang_up=hang_up, learn_voice=learn_voice))
