@@ -243,6 +243,8 @@ in this repo: it is public.
 - Public Alice and the wall (off) — `src/alice_speaking/wall/`, `docs/components/public_alice.md`. Whatever new way out of the daemon there
   is has to ask `Wall.check(transport, address)`; everything through `OutboxRouter` and `SignalRPC` does already. A new tool for public
   sessions goes into `wall/harness.py` (`OWN`) and `wall/public.py`, and nowhere else.
+- What public sessions know (off) — `wall/knows.py`, `wall/asking.py`, `docs/components/public_knows.md`. Whoever writes into a vault page keeps the
+  `> [!told]` blocks whole (`core/passages.py`, `docs/components/passages.md`); adding a note to a page goes through `alice_thinking/filing.py`.
 - SM v2 code-worker lane — `src/alice_forge/dispatcher/spawn.py`,
   rules in `src/core/agent_library/agents.py`
 - The pi shadow (pi on the local model answers the owner's messages too,

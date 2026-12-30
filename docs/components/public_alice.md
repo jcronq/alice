@@ -14,6 +14,8 @@ Why it is built like this: [`../designs/public-alice.md`](../designs/public-alic
 `on` needs the record of people switched `on` ([`people.md`](people.md)). Without it the owner is known by the old address book and everybody
 else gets "Not right now.". Anything written there that isn't one of the three counts as `on`.
 
+What she knows of the notes there: [`public_knows.md`](public_knows.md), a switch of its own. Without it, nothing.
+
 ## Who gets what
 
 - **Home admins, alone with her:** the session there has always been.

@@ -13,10 +13,10 @@ every group gets one of its own that never had anything from home in it. Code: `
 
 **A public session can:** reply, react, search the web, read files sent to it, ask a subject agent, and hand a home admin's own words
 to `admin`. **Nothing else is there**, not refused but absent: no vault, notes, soul pages, summary, shell, jobs, timers, house.
-There is no automatic lookup either, for anybody; rings would allow one, but a session that can't look can't look wrongly. Opening a web page
+The vault itself stays out of reach also with `speaking.public_knows`: the lookup runs in the daemon and hands in single passages by ring ([`../components/public_knows.md`](../components/public_knows.md)). Without that switch there is no lookup, for anybody. Opening a web page
 is left out too: search results come without this machine opening a connection to an address somebody chose.
 
-It is a small loop of its own (`public.py`), not a copy of the daemon with things taken away. It holds no reference to vault, tools or turn state.
+It is a small loop of its own (`public.py`), not a copy of the daemon with things taken away. It holds no reference to vault, tools or turn state; what it may know comes through its port, passage by passage.
 
 ## Where each limit is
 

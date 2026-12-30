@@ -11,6 +11,7 @@ Per-package documentation. One file per top-level package under `src/alice_*`. T
 - `people.md` — one record for each person: their ways in, ring and roles, the owner (off by default).
 - `passages.md` — the mark on a passage of a vault page that says how far out it may go.
 - `public_alice.md` — a session of their own for each guest and group, walled off from the home admins' one, and the Signal door (off by default).
+- `public_knows.md` — what guests and groups can learn from the notes, by ring, and how she finds out what isn't there (off by default).
 - `other_people.md` — what a turn for somebody who isn't the owner may reach (off by default).
 - `note_owner.md` — whose a note is, where it was heard and how far out it may go: the fields, who sets them, how they get into the vault.
 - `outbound_privacy.md` — the check on what Alice sends to others: rules, model, notices, limits.
