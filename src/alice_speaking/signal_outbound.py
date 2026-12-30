@@ -64,6 +64,7 @@ _KNOWN_CLIENTS = {
 _KNOWN_IDS = {
     "notify": "notify-cli",
     "ha-alert": "apartment-home-assistant",
+    "file-lock": "the lock on files",
 }
 
 

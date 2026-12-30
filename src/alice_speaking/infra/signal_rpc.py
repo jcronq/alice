@@ -73,6 +73,14 @@ def _resolve_attachments_dir() -> pathlib.Path:
 DEFAULT_ATTACHMENTS_DIR = _resolve_attachments_dir()
 
 
+#: The code of the file lock's answer (:mod:`.file_lock`): the message didn't go out, and its text says why.
+FILE_LOCKED = -32050
+
+
+class FileLocked(RuntimeError):
+    """The file waits for the owner's yes, or may not go."""
+
+
 @dataclass
 class Attachment:
     """One inbound media attachment from a Signal message.
@@ -275,6 +283,8 @@ class SignalRPC:
                 # automations/scripts sharing the account.
                 request_id=f"speaking-{'private-' if private else ''}send-{i}",
             )
+            if isinstance(error := resp.get("error"), dict) and error.get("code") == FILE_LOCKED:
+                raise FileLocked(f"{error.get('message')}{' Only the first part of the text is with it.' if total > 1 else ''}")
             ts = _response_timestamp(resp)
             if ts is not None:
                 if not private:

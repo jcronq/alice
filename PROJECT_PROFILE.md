@@ -243,6 +243,8 @@ in this repo: it is public.
 - Public Alice and the wall (off) — `src/alice_speaking/wall/`, `docs/components/public_alice.md`. Whatever new way out of the daemon there
   is has to ask `Wall.check(transport, address)`; everything through `OutboxRouter` and `SignalRPC` does already. A new tool for public
   sessions goes into `wall/harness.py` (`OWN`) and `wall/public.py`, and nowhere else.
+- The lock on files (off) — `src/alice_speaking/infra/file_lock.py`, `docs/components/file_lock.md`. Every file for somebody else over Signal waits
+  for the owner's yes. A new signal-cli call or parameter has to be added to its lists, or it is refused.
 - SM v2 code-worker lane — `src/alice_forge/dispatcher/spawn.py`,
   rules in `src/core/agent_library/agents.py`
 - The pi shadow (pi on the local model answers the owner's messages too,
