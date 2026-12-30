@@ -182,7 +182,8 @@
   function readAloud(f) {
     const label = () => audio.paused ? (audio.currentTime > 0 && !audio.ended ? "▶ Go on reading" : "▶ Read aloud") : "❚❚ Pause";
     const show = () => { btn.textContent = label(); };
-    const audio = el("audio", { src: fileUrl(f), preload: "metadata", controls: true, "aria-label": "Read aloud", onplay: show, onpause: show, onended: show,
+    const audio = el("audio", { src: fileUrl(f), preload: "metadata", controls: true, "aria-label": "Read aloud", onpause: show, onended: show,
+      onplay: (e) => { show(); document.querySelectorAll("#reviewPage audio, #reviewPage video").forEach(m => { if (m !== e.target) m.pause(); }); },
       onerror: () => { bad.hidden = false; } });
     const bad = el("p", { class: "err", role: "alert", hidden: true }, "The sound didn't load. Reload the page to try again.");
     const btn = el("button", { type: "button", class: "review-btn", "data-testid": "review-read",
