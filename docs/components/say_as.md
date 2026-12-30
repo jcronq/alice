@@ -57,3 +57,12 @@ Parakeet is the recogniser that also hears the people.
 
 Weak spots: a "mm-hm" that is the whole answer is still heard as "Mahem" by Parakeet, though the lips
 stay closed; in the middle of a sentence it writes "moon" or "moo" for some hums; "psst" has lost its t.
+
+## Where the other words come from
+
+Of 41,799 words (the most used ones of English, and those of this repo's own pages), 29,533 stand both in
+CMUdict and in the dictionary Kokoro was trained with (misaki's). In 476 the two agree with each other and
+eSpeak says something else; notation and accents ("marry" as "merry") are not counted. The everyday ones
+are in the list, with misaki's phonemes: "handsome" with its d and "some", "species" as "spee-seez", "coup" as
+"coop". Compounds were compared with their parts: "stagehand" had one syllable too many ("stage-i-hand"),
+"shipowner" was "ship-ouner".
