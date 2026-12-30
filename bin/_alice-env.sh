@@ -96,7 +96,12 @@ unset _alice_env_file
 # 8080, status page 8095, models 4000) answer on this computer only. Unset: on every
 # network, as before 0.44.
 if [ "${ALICE_PORTS:-}" = local ]; then
-    export ALICE_PORTS_PREFIX="127.0.0.1:"
+    export ALICE_PORTS_PREFIX="127.0.0.1:" ALICE_STATUS_PREFIX="127.0.0.1:"
+fi
+# Written by `alice-app on` where there was no status page before: the app needs
+# one, and that must not open a port on the network.
+if [ "${ALICE_STATUS_PORT:-}" = local ]; then
+    export ALICE_STATUS_PREFIX="127.0.0.1:"
 fi
 
 # Compose file stack. The base file always applies; the personal override

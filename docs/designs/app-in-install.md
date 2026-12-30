@@ -8,7 +8,7 @@ installer needs Linux.
 
 ## 1. Where it runs
 
-A service of its own, `app`, in `sandbox/docker-compose.yml`, **from the same image as Alice** with
+A service of its own, `app`, **from the same image as Alice** with
 another start command. Not inside the `alice` container.
 
 | | Inside `alice` | Own service (chosen) |
@@ -18,7 +18,7 @@ another start command. Not inside the `alice` container.
 | Build, download, disk | nothing extra | nothing extra: same image, plus about 80 MB of Python packages |
 | Update, rollback | with Alice | with Alice: one image tag, one checkout |
 
-It is behind the compose profile `app`, which `ALICE_APP=on` in `alice.env` switches on. The
+It is in a compose file of its own, `docker-compose.app.yml`, which `ALICE_APP=on` in `alice.env` stacks. The
 installer writes that line for new installs. Without it nothing starts and nothing changes.
 
 ## 2. What it gets, and what it doesn't
@@ -90,11 +90,11 @@ Installs without that line stay as they are; the changelog says how to add it.
 ## 6. Nothing of the author's house
 
 `ALICE_CONSOLE_PARTS` lists the parts the app shows. Unset means all, which is what the author's
-hosts have. The compose service sets chat, tasks, activity, about, config, services, credentials,
-account. Off: inference and GPUs, model notes, secrets, and the pages for things only the author's
+hosts have. The compose service sets chat, tasks, activity, about, config, services (the four an owner can make
+sense of), credentials. Off: inference and GPUs, model notes, secrets (its list names the author's devices), and the pages for things only the author's
 house has. A part that is off has no menu entry **and** its routes answer 404. Names, the
-author's domain and "production" don't appear when the list is set; the owner's name comes from the
-first sign-in, also in what Alice is told about who writes.
+author's domain and "production" don't appear when the list is set; the installer asks for
+the owner's name, which is also what Alice is told about who writes.
 
 ## 7. Update and rollback
 

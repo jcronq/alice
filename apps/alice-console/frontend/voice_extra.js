@@ -14,7 +14,7 @@
 
   const EXPECT = {
     good: "This computer is fast enough. She answers a spoken sentence about as quickly as a written one.",
-    ok: "This computer can do it, with a pause of a few seconds before she understands and speaks.",
+    ok: "This computer can do it, with a pause: about five seconds to understand a sentence and begin to speak, longer when it is busy.",
     slow: "This computer is too slow to talk with comfortably. Having replies read aloud works, but takes a while.",
   };
 

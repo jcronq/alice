@@ -7,7 +7,8 @@
 
   function hideParts() {
     const gone = (n) => { if (n) { n.hidden = true; n.classList.add("part-off"); } };
-    for (const part of off) document.querySelectorAll(`.tab[data-tab="${part}"], [data-panel="${part}"], .config-section-btn[data-section="${part}"], .config-section[data-section="${part}"]`).forEach(gone);
+    for (const part of off) document.querySelectorAll(`.tab[data-tab="${part}"], [data-panel="${part}"], ${part === "voice" ? '.config-section-btn[data-section="voice"], .config-section[data-section="voice"]' : "[data-none]"}`).forEach(gone);
+    document.querySelector("#loginForm #username")?.focus();
     if (off.has("pages")) document.querySelectorAll("#pagesMore, #pagesSheetBtn, .nav-sep, #pageTabs").forEach(gone);
     // An address of a part that isn't there opens the chat.
     if (off.has(location.hash.slice(1))) history.replaceState(null, "", "/#chat");
@@ -44,6 +45,14 @@
       say();
       new MutationObserver(say).observe(about, { childList: true });
     }
+    // Lines that speak of the author's set-up, or of nothing.
+    const quiet = () => {
+      const foot = document.getElementById("tasksFoot"), usage = document.getElementById("usageRow"), text = document.getElementById("usageText");
+      if (foot && !foot.hidden) foot.hidden = true;
+      if (usage && !usage.hidden && /unavailable/i.test(text?.textContent || "")) usage.hidden = true;
+    };
+    quiet();
+    for (const id of ["tasksFoot", "usageRow"]) { const n = document.getElementById(id); if (n) new MutationObserver(quiet).observe(n, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] }); }
     if (!app.update) return;
     let seen = "";
     try { seen = localStorage.getItem("aliceUpdateSeen") || ""; } catch { /* fine */ }

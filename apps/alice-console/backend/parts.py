@@ -85,6 +85,10 @@ def address_host() -> str:
     return (urlsplit(address()).hostname or "") if address() else ""
 
 
+#: What an owner can make sense of under Services. The rest looks after itself.
+SERVICES = ("alice-speaking", "alice-thinker", "alice-memory-worker", "signal-daemon")
+
+
 def _under(path: str, prefix: str) -> bool:
     return path.startswith(prefix) if prefix.endswith("/") else path == prefix or path.startswith(prefix + "/")
 
@@ -143,6 +147,8 @@ def page(html: str) -> str:
         return html
     for old, new in _NEUTRAL:
         html = html.replace(old, new)
+    if "voice" not in PARTS:
+        html = html.replace(' voice-url="/api/voice"', "")
     hidden = " ".join(sorted(set(ROUTES) - PARTS))
     html = html.replace("<html ", f'<html data-home="1" data-off="{hidden}" ', 1)
     return html.replace("</head>", '<link rel="stylesheet" href="/home.css">\n<script src="/home.js"></script>\n<script src="/voice_extra.js"></script>\n</head>', 1)

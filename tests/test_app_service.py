@@ -71,8 +71,25 @@ def test_the_parts_it_shows_exist() -> None:
 def test_ports_without_a_sign_in(box, line, prefix) -> None:  # noqa: F811
     settings(box, line)
     assert box('ALICE_ROOT=$PWD; . bin/_alice-env.sh; echo "[${ALICE_PORTS_PREFIX:-}]"').stdout.strip() == f"[{prefix}]"
-    for service, port in (("alice", 7777), ("alice", 8080), ("status-site", 8095), ("litellm", 4000)):
+    for service, port in (("alice", 7777), ("alice", 8080), ("litellm", 4000)):
         assert f"${{ALICE_PORTS_PREFIX:-}}{port}:{port}" in BASE[service]["ports"]
+
+
+def test_the_app_opens_no_port_for_the_status_page(box) -> None:  # noqa: F811
+    assert BASE["status-site"]["ports"] == ["${ALICE_STATUS_PREFIX:-}8095:8095"]
+    settings(box, "")
+    assert box("bin/alice-up && bin/alice-app on").returncode == 0
+    assert state(box)["status"]["port"] == "127.0.0.1:8095"
+    assert box("bin/alice-app off").returncode == 0 and not state(box)["status"]
+
+
+def test_a_status_page_the_owner_had_stays_where_it_was(box) -> None:  # noqa: F811
+    settings(box, "")
+    assert box("bin/alice-up").returncode == 0
+    (box.docker / "state.json").write_text(json.dumps({**state(box), "status": {"port": "8095"}}))
+    assert box("bin/alice-app on").returncode == 0
+    assert state(box)["status"]["port"] == "8095"
+    assert box("bin/alice-app off").returncode == 0 and state(box)["status"]
 
 
 def test_the_control_service_runs_from_the_image_not_from_the_checkout() -> None:
@@ -201,7 +218,7 @@ def test_back_to_a_version_without_the_app(tmp_path) -> None:
     sign_in.write_text("{}")
     done = w.update("--rollback", "--yes")
     assert done.returncode == 0, done.stdout + done.stderr
-    assert not w.docker()["app"] and sign_in.exists()
+    assert not w.docker()["app"] and not w.docker()["status"] and sign_in.exists()
 
 
 # ─── the installer ───────────────────────────────────────────────────

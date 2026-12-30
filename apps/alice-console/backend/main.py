@@ -277,6 +277,9 @@ SERVICE_NAMES = [
     "signal-daemon",
 ]
 
+if _parts.home():
+    SERVICE_NAMES = [n for n in SERVICE_NAMES if n in _parts.SERVICES]
+
 # Credential keys surfaced on the Credentials tab. Masked values only;
 # writes always go through the Change dialog with confirmation.
 KNOWN_CREDENTIALS = [
@@ -3279,7 +3282,7 @@ async def index(
     # If no session cookie, redirect to /login so Jason lands on the
     # form; the SPA otherwise 401s every /api call and shows nothing.
     if not _session_ok(session):
-        if _first_run.no_owner(AUTH_FILE):
+        if _first_run.state(AUTH_FILE) != "done":      # nobody yet, or a reset code is waiting
             return RedirectResponse(url="/welcome", status_code=302)
         # ``?m=<row>``: a tapped alert; the sign-in comes back to that message.
         back = f"?next=/%3Fm%3D{m}%23chat" if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", m) else ""

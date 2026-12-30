@@ -82,7 +82,8 @@ fi
 # Being allowed to use Docker counts from the next login. Until then, go on in a
 # shell that already has it.
 if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1 && [ "$(uname -s)" = Linux ] \
-   && command -v sg >/dev/null 2>&1 && getent group docker >/dev/null && [ -z "${ALICE_INSTALL_IN_GROUP:-}" ]; then
+   && getent group docker >/dev/null && [ -z "${ALICE_INSTALL_IN_GROUP:-}" ] \
+   && ! id -nG | tr ' ' '\n' | grep -qx docker; then
     me="$(id -un)"
     if ! id -nG "$me" | tr ' ' '\n' | grep -qx docker; then
         info "Your user isn't allowed to use Docker yet. Whoever may use it can do"
@@ -90,6 +91,13 @@ if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1 && [ "$(un
         confirm "Allow it for $me?" "y" || fail "Alice needs it. Re-run ./install.sh when you want to go on."
         sudo usermod -aG docker "$me" || fail "That didn't work. Ask whoever looks after this computer."
     fi
+    # Ubuntu's desktop has no sg since 26.04: it is in a package of its own there.
+    if ! command -v sg >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq util-linux-extra >/dev/null 2>&1 || true
+        hash -r
+    fi
+    command -v sg >/dev/null 2>&1 \
+        || fail "You may use Docker from your next login on. Restart this computer, then run this again: $ALICE_ROOT/install.sh"
     export ALICE_INSTALL_IN_GROUP=1
     exec sg docker -c "$(printf '%q ' "$ALICE_ROOT/install.sh" "$@")"
 fi
@@ -104,6 +112,7 @@ fi
 ok "docker, git, python3 on PATH"
 
 if ! docker info >/dev/null 2>&1; then
+    [ "$(uname -s)" != Linux ] || fail "Docker doesn't answer. Try: sudo systemctl start docker   Then run this again: $ALICE_ROOT/install.sh"
     fail "Docker daemon isn't reachable. Start Docker Desktop / Rancher Desktop and re-run."
 fi
 ok "Docker daemon reachable"
@@ -588,10 +597,17 @@ offer_app() {
 }
 
 info "Asking Alice for a one-line hello (3 minutes at most)…"
-set +e
-reply="$("$ALICE_ROOT/bin/alice" -p "Reply with exactly: hello from alice" --timeout 180 2>&1)"
-rc=$?
-set -e
+hello() {
+    # Right after a restart (a new key, for example) she isn't listening yet: that is 3.
+    local i
+    for ((i = 0; i < 40; i++)); do
+        rc=0
+        reply="$("$ALICE_ROOT/bin/alice" -p "Reply with exactly: hello from alice" --timeout 180 2>&1)" || rc=$?
+        [ "$rc" = 3 ] || return 0
+        sleep "${ALICE_HELLO_PAUSE:-3}"
+    done
+}
+hello
 
 if [ $rc -ne 0 ]; then
     warn "alice -p exited with code $rc."

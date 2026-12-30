@@ -308,7 +308,7 @@ services:
       # — leaving Tracked-tasks and WoY-task sources silently empty.
       ALICE_MIND: /srv/mind
     ports:
-      - "${ALICE_PORTS_PREFIX:-}8095:8095"
+      - "${ALICE_STATUS_PREFIX:-}8095:8095"
     volumes:
       - ${ALICE_REPO:-${HOME}/alice}/src:/app:ro
       - ${ALICE_MIND:-${HOME}/alice-mind}/inner/status:/srv/status

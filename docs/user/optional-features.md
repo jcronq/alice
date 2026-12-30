@@ -1,6 +1,6 @@
 # Optional features
 
-`install.sh` gives you Alice in the terminal, her web viewer, and Signal if you
+`install.sh` gives you Alice in her app and in the terminal, and Signal if you
 want it. Everything below is extra, and you set it up by hand.
 
 After changing `alice.env`, restart her: `alice-down --rm && alice-up`.
@@ -15,56 +15,50 @@ After changing `alice.env`, restart her: `alice-down --rm && alice-up`.
 | **Your own app talking to her** | Set a long random `ALICE_WS_GATEWAY_TOKEN`; she then listens on port 8765 |
 | **Another Alice or agent talking to her** | `ALICE_A2A_ENABLED=true` and `config/a2a-peers.yaml` |
 | **Soul pages: how she is with whom** | See below |
-| **Status page** | See below |
-| **Web console with chat and voice** | See below |
+| **The app, on an install from before 0.44.0** | `alice-app on`; see below |
+| **Voice in the app** | A switch in the app; see below |
 | **Phone calls with her on Signal** | See below |
 
-## Status page
+## The app
 
-A page with her tasks, a chat, and what is waiting for you.
+Chat, tasks, activity and settings in the browser. New installs have it. An
+install from before 0.44.0 gets it with one command, after which Alice restarts
+once:
 
 ```bash
-cd ~/alice
-mkdir -p data/alice-mind/inner/{status,surface,status-uploads,status-server,state,tasks}
-python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > data/alice-mind/inner/status-server/key
-chmod 600 data/alice-mind/inner/status-server/key
-ALICE_ROOT=$PWD bash -c '. bin/_alice-env.sh; cd sandbox; docker compose up -d --no-deps status-site'
+alice-app on
 ```
 
-Open `http://<this computer>:8095/?k=<the key>`. A browser keeps the key after
-that. Without it the page stays empty. Set
-`ALICE_STATUS_PUBLIC_URL` in `alice.env` to the address you use.
+It prints the address and a one-time code for the first sign-in. More:
+[Your first ten minutes](first-ten-minutes.md).
 
-The links she sends you go to that address, so they only open at home. If you
-also run the web console and can reach it from anywhere, put its address in one
-line of `data/alice-mind/inner/status-server/console-url`, for example
-`https://console.example.com`. Her links then open there, behind the console's
-sign-in. No restart is needed. Don't put the status page itself on the internet:
-anyone who finds it can read it.
+| Command | |
+|---|---|
+| `alice-app` | is it running, and where |
+| `alice-app code` | a new code for the first sign-in |
+| `alice-app code --reset` | a new password; signs out every device |
+| `alice-app address https://…` | its secure address, if it has one |
+| `alice-app off` | take it away; sign-in and settings are kept |
 
-`alice-update` does not restart this page. After an update, run the last
-command again with `--force-recreate` added.
+It answers on port 8089, on your home network only, and nothing in it opens
+without a sign-in. Another port: `ALICE_APP_PORT` in `alice.env`. Only on this
+computer: `ALICE_APP_BIND=127.0.0.1`. After changing either, `alice-app refresh`.
+`alice-update` updates it with Alice and takes it back with her. Your sign-in is in
+`~/.config/alice-app`; Alice herself can't read it.
 
-## Web console, chat and voice
+If you know your way around and have a domain, any https front on the same computer
+can stand before it (Caddy, a tunnel). Point it at `http://127.0.0.1:8088`, let it set
+`X-Forwarded-Proto` and `X-Forwarded-For` itself, and tell the app the address. With a
+tunnel the app is on the internet with only its sign-in in front.
 
-The console in `apps/alice-console` has the newest chat, voice messages, spoken
-replies and hands-free conversation. **It is not ready for general use.** It
-runs outside the container as a systemd service, its defaults are the author's
-own paths and computers, and nothing installs or updates it for you. If you
-know Linux well and want to try, start with its
-[README](../../apps/alice-console/README.md) and `config/console.env.example`.
-You need:
+**Voice** is under Config → Talking: a download of about a gigabyte. It says
+beforehand whether your computer is fast enough. What you say is turned into text on
+your computer.
 
-- a Python environment with `requirements.txt` installed, and a password made
-  with `scripts/init_auth.py`;
-- your own paths in `~/.config/alice-console/console.env`;
-- the status page above, because the console's chat goes through it;
-- HTTPS on your network, because phones only allow the microphone on secure
-  pages (`tls/` has the author's setup);
-- for voice, several hundred megabytes of speech models, which it downloads on
-  first use, and a reasonably fast processor.
-
-After `alice-update`, install its requirements again and restart its service.
+**Ports without a sign-in.** Viewer (7777), Signal (8080), status page (8095) and models
+(4000) ask nobody who they are. On new installs they answer only on the computer
+itself. On an older install, add `ALICE_PORTS=local` to `alice.env`, then
+`alice-down --rm && alice-up`. Don't do it if another device of yours uses them.
 
 ## Phone calls on Signal
 
@@ -72,7 +66,9 @@ You can call Alice on Signal and talk with her, and she can call you. Only
 people you list may call; everyone else is turned away. Nothing is recorded.
 
 **This is new, and signal-cli calls its part of it experimental.** It needs the
-web console with voice from the section above, and a program that you build on
+web console with voice as the author runs it, outside the containers
+([README](../../apps/alice-console/README.md)); the app from the section above can't do
+it yet. And it needs a program that you build on
 your own computer, because its licence (AGPL) doesn't let us simply include it.
 The steps, what she does and doesn't do on the phone, and how to switch it off
 again are in [Signal voice calls](../components/signal_calls.md).

@@ -107,6 +107,7 @@ def test_reset_ends_the_sessions_and_needs_the_computer(app, monkeypatch, capsys
     assert begin(client(), first_run.mint(app)).status_code == 403      # not a reset code
     assert first_run.main(["code", "--reset"]) == 0
     code = capsys.readouterr().out.strip()
+    assert client().get("/").headers["location"] == "/welcome"
     assert begin(client(), code, password="another long password").status_code == 200
     assert old.get("/api/me").status_code == 401
     assert not app.with_name("passkeys.json").exists()
@@ -155,7 +156,7 @@ def test_pages_name_nobody(app) -> None:
     for html in pages:
         visible = re.sub(r"<!--.*?-->", "", html, flags=re.S)
         assert "jason" not in visible.lower() and "jcronq" not in visible.lower()
-        assert "/home.css" in html
+        assert "/home.css" in html and 'voice-url="' not in html          # no buttons for what is off
 
 
 def test_the_authors_consoles_are_as_before(app, monkeypatch) -> None:

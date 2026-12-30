@@ -59,13 +59,14 @@ def test_it_starts_with_voice_only_when_all_is_there(place, monkeypatch) -> None
     assert voice_extra.prepare()
     assert os.environ["ALICE_CONSOLE_VOICE"] == "local" and os.environ["ALICE_CONSOLE_PARTS"] == "chat,config,voice"
     assert os.environ["ALICE_CONSOLE_STT"] == "whisper" and sys.path[-1] == str(place / "packages")
+    assert os.environ["TMPDIR"] == str(place / "run") and (place / "run").is_dir()       # /tmp is noexec there
     del os.environ["ALICE_CONSOLE_PARTS"]                         # the author's hosts
     assert not voice_extra.prepare()
 
 
 @pytest.mark.parametrize("flags, engine, too_old", [
-    ({"sse4_2", "avx2", "avx_vnni"}, "parakeet", False), ({"sse4_2", "avx2"}, "whisper", False),
-    ({"sse4_2", "avx"}, "whisper", True), ({"asimd"}, "whisper", False),
+    ({"sse2", "avx", "avx2", "avx_vnni"}, "parakeet", False), ({"sse2", "avx"}, "whisper", False),
+    ({"sse2", "sse4_2"}, "whisper", True), ({"asimd"}, "whisper", False),
 ])
 def test_what_this_processor_can_do(place, monkeypatch, flags, engine, too_old) -> None:
     monkeypatch.setattr(voice_extra, "_cpu_flags", lambda: flags)
@@ -138,7 +139,8 @@ def test_no_room_no_start(place, monkeypatch) -> None:
 def test_the_test_runs_here() -> None:
     out = subprocess.run([sys.executable, "-c", voice_extra._TEST], capture_output=True, text=True, timeout=60)
     assert float(out.stdout) > 0
-    assert [voice_extra.verdict(x) for x in (0, 100, 1000)] == ["slow", "ok", "good"]
+    assert [voice_extra.verdict(x, "parakeet") for x in (0, 100, 1000)] == ["slow", "ok", "good"]
+    assert [voice_extra.verdict(x, "whisper") for x in (0, 100, 1000)] == ["slow", "slow", "ok"]     # never promises too much
 
 
 def test_an_owner_hears_a_neutral_sample(tmp_path) -> None:

@@ -279,6 +279,10 @@ follow_with_app() {
     if [ ! -f "$SANDBOX_DIR/docker-compose.app.yml" ]; then
         log "This version has no app; removing its container (the sign-in is kept) ..."
         run docker rm -f alice-app >/dev/null 2>&1 || true
+        # This version would publish the page that came with the app on the network.
+        if [ "${ALICE_STATUS_PORT:-}" = local ] || [ "${ALICE_PORTS:-}" = local ]; then
+            run docker rm -f alice-status >/dev/null 2>&1 || true
+        fi
         return 0
     fi
     log "Starting the app from this version ..."

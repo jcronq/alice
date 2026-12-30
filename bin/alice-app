@@ -132,6 +132,8 @@ case "${1:-status}" in
             || die "this Alice is too old for the app. Run alice-update first."
         if ! is_on; then
             setting ALICE_APP on
+            [ -n "$(docker inspect -f '{{.State.Status}}' alice-status 2>/dev/null || true)" ] \
+                || setting ALICE_STATUS_PORT local
             # Read the settings again, with the app's file in the stack.
             unset COMPOSE_FILE
             exec "$ALICE_ROOT/bin/alice-app" on
@@ -153,6 +155,8 @@ case "${1:-status}" in
         ;;
     off)
         docker rm -f "$APP" >/dev/null 2>&1 || true
+        # The status page goes too if it came with the app.
+        [ "${ALICE_STATUS_PORT:-}" != local ] || docker rm -f alice-status >/dev/null 2>&1 || true
         setting ALICE_APP off
         echo "The app is off. Your sign-in is kept in ~/.config/alice-app; alice-app on brings it back."
         ;;

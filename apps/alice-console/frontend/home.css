@@ -1,5 +1,7 @@
 /* The owner's app only (backend/parts.py). Dark is style.css; this adds the light one and what
    only this app shows. */
+/* style.css gives these a display of their own, which would win over [hidden]. */
+.login-form[hidden], html[data-home] .menu-item .dim, html[data-home] .config-section-btn .dim { display: none; }
 .part-off { display: none !important; }
 .home-note {
   margin: 0.75rem auto 0; padding: 0.6rem 0.9rem; max-width: 60rem; width: calc(100% - 1.5rem);
