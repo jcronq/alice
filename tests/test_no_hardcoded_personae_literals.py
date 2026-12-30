@@ -55,6 +55,10 @@ ALLOWLIST_FILES: frozenset[str] = frozenset(
         # The package-level prompt loader's stand-in personae — same
         # role, mirrored across packages so cold-imports stay clean.
         "prompts/__init__.py",
+        # The closed room: "the owner" is the role in the record of people
+        # (whose turn it is, who says yes), as against another home admin.
+        # No name stands in for anybody's.
+        *(f"alice_speaking/home_box/{n}.py" for n in ("gate", "harness", "rights", "steps", "whose")),
         # principals.load() takes 'owner' as the legacy default fallback;
         # personae overrides it when supplied (Phase L).
         "alice_speaking/domain/principals.py",
