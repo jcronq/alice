@@ -101,6 +101,16 @@ picture, voice, sound…) records it before finishing, with the evidence:
 Measured speed with its settings, what it did well, where it failed, what
 it was compared with. An adult or uncensored model gets `--private`.
 
+## You printed or found a key
+
+Printed a key or password, or found one where it doesn't belong? Mark it
+in the same turn, never with the key in the sentence:
+`/home/alice/alice/bin/alice-secret mark <service> yellow --why "…"`.
+Yellow: it stayed inside our own systems, so your own slips are yellow.
+Red (needs `--who`): it got out, or somebody who shouldn't have it has
+read it. A logged key is not red unless that log has leaked or somebody
+else has accessed it.
+
 ## REQUIRED-REPORT (trailing JSON block)
 
 End your final assistant message with a single fenced JSON block

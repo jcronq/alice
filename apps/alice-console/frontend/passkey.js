@@ -18,9 +18,10 @@
     for (const b of bytes) bin += String.fromCharCode(b);
     return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   };
-  const post = async (url, body) => {
+  const post = async (url, body, signal) => {
     const r = await fetch(url, {
       method: "POST",
+      signal,
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: body === undefined ? "{}" : JSON.stringify(body),
@@ -80,17 +81,18 @@
 
   const login = () => prove("/login/passkey");
   // The same, while signed in: for what needs a sign-in from the last minutes.
-  const fresh = () => prove("/api/account/fresh");
+  // ``signal`` ends the wait: a passkey window that never opens says nothing.
+  const fresh = (signal) => prove("/api/account/fresh", signal);
 
-  async function prove(at) {
-    const o = await post(`${at}/options`);
+  async function prove(at, signal) {
+    const o = await post(`${at}/options`, undefined, signal);
     const publicKey = {
       ...o,
       challenge: b64uToBuf(o.challenge),
       allowCredentials: (o.allowCredentials || []).map((c) => ({ ...c, id: b64uToBuf(c.id) })),
     };
-    const cred = await navigator.credentials.get({ publicKey });
-    return post(`${at}/verify`, credToJSON(cred));
+    const cred = await navigator.credentials.get(signal ? { publicKey, signal } : { publicKey });
+    return post(`${at}/verify`, credToJSON(cred), signal);
   }
 
   window.alicePasskey = {
