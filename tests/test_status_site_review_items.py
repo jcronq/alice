@@ -73,7 +73,7 @@ def site(tmp_path, monkeypatch):
 
 def req(port, method, path, body=None, headers=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    c.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers or {})
+    c.request(method, path, body=json.dumps(body) if body is not None else None, headers={"X-Status-Key": KEY, **(headers or {})})
     r = c.getresponse()
     out = r.status, dict(r.getheaders()), r.read()
     c.close()

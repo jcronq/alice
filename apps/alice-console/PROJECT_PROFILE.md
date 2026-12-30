@@ -586,9 +586,11 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     ms, speaker verdict, the client's segment timings (mode, speech/preroll/trail ms, why it was
     cut) and its outcome (sent / held / dropped / tap-sent / discarded, reported by the client).
     `~/.local/share/alice-console/voice-clips/<date>/<id>.{wav,json}` (dir 700, files 600; knob
-    `ALICE_CONSOLE_VOICE_CLIPS_DIR`), capped at 2 GB (oldest first), behind the session, no
-    route serves the audio. Config → Voice → Voice clips shows the count/size and **Delete all
-    clips**. Fake backends keep none unless the knob is set.
+    `ALICE_CONSOLE_VOICE_CLIPS_DIR`), capped at 2 GB (oldest first), behind the session. That folder is
+    the primary owner's; anybody else's clips go to `voice-clips-people/<id>/`, by who is signed in.
+    Account → Your recordings lists, plays and deletes the caller's own; those from before the
+    folders per person are only counted (`scripts/count_foreign_clips.py`). Config → Voice → Voice
+    clips shows the count/size and **Delete all clips**. Fake backends keep none unless the knob is set.
   - **Latency** (end of speech → first audio) = end-of-turn wait (his window, 1.2–3.5 s; STT runs inside it) + upload
     (~0.1–0.15 s) + Alice's turn + first-sentence TTS (~0.25–0.3 s) + download. Each turn's
     breakdown is in `<alice-chat>._voiceMetrics`, the `alice-chat-voice-metrics` event, and a
@@ -1048,6 +1050,9 @@ its own. `backend/security.py`:
   type that isn't on the allowlist (`x.html` declared `image/png`) → 415. The status-site proxy path refuses `% ? # \`.
 - **Raw config routes** — `pi-models.json` `apiKey` values go out as
   `__redacted_apiKey_<n>__` tokens and are restored on diff/apply.
+- **Sign out** — `POST /logout` ends the session itself, so every copy of its cookie:
+  its nonce goes (hashed) into `ended-sessions.json` next to the auth file
+  (`backend/ended.py`). A renewed cookie keeps the nonce. Other devices stay signed in.
 - **Sign out everywhere** — Account tab → `POST /api/account/sessions/revoke`
   rotates `session_key` (kills stolen cookies without a password change).
 - **Headers** — strict CSP (`script-src 'self'`, no inline scripts — keep JS in

@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -496,6 +497,9 @@ def main_review(argv: list[str] | None = None) -> int:
 # ─── waiting-ask ─────────────────────────────────────────────────────
 
 
+_PERSON_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+
 def _write_asks(path: Path, records: list[dict]) -> None:
     """Rewrite ``asks.jsonl`` atomically. Used for ``--resolve`` only;
     plain appends keep using an ``a`` open."""
@@ -528,6 +532,7 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
     Usage:
       waiting-ask "<text>"           append a new pending ask (prints id)
       waiting-ask "<text>" --step "do X" --step "do Y" --link "Open=https://…"
+      waiting-ask "<text>" --for katie      on that person's list too, not only the owner's
       waiting-ask "<text>" --replace <id>   post a new version of ask <id>
       waiting-ask --resolve <id>     mark an ask resolved
       waiting-ask --list             print unresolved asks, oldest first
@@ -578,6 +583,15 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
         help=(
             "Attach a tappable link, shown after the ask as 'Open →' "
             "(or LABEL). http(s) URLs only."
+        ),
+    )
+    parser.add_argument(
+        "--for",
+        dest="person",
+        metavar="PERSON",
+        help=(
+            "The console person (id in principals.yaml) this ask is for: it is on "
+            "their list and the owner's, and nobody else's."
         ),
     )
     parser.add_argument(
@@ -658,6 +672,10 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+    person = (args.person or "").strip().lower()
+    if args.person is not None and not _PERSON_RE.fullmatch(person):
+        print(f"waiting-ask: --for needs a person's id, got {args.person!r}", file=sys.stderr)
+        return 2
     _warn_home_only("waiting-ask", f"{text} {link['url'] if link else ''}")
     record = {
         "id": new_ask_id(),
@@ -667,6 +685,8 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
     }
     if link:
         record["link"] = link
+    if person:
+        record["for"] = person
     old_id = str(args.replace or "").strip()
     if old_id:
         records = read_asks(path)
@@ -674,6 +694,8 @@ def main_waiting_ask(argv: list[str] | None = None) -> int:
             print(f"waiting-ask: no ask with id {old_id} to replace", file=sys.stderr)
             return 1
         for r in records:
+            if r.get("id") == old_id and r.get("for"):
+                record.setdefault("for", r["for"])   # a new version stays theirs
             if r.get("id") == old_id and not r.get("resolved"):
                 r.update(resolved=True, resolved_at=record["created"], resolution="superseded")
         record["supersedes"] = old_id

@@ -856,7 +856,7 @@ KEPT_MODES = (None, "ptt", "conv", "table", "transcript")
 
 
 @router.post("/transcribe")
-async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> JSONResponse:
+async def voice_transcribe(request: Request, audio: UploadFile, meta: str | None = Form(None)) -> JSONResponse:
     _require()
     suffix = Path(audio.filename or "clip.webm").suffix[:8] or ".webm"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
@@ -868,18 +868,22 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
                 path.unlink(missing_ok=True)
                 raise HTTPException(status_code=413, detail="recording too long")
             tmp.write(chunk)
-    return JSONResponse(await transcribe_file(path, suffix, n, meta))
+    return JSONResponse(await transcribe_file(path, suffix, n, meta, of=_clips.whose(request)))
 
 
 async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
-                          judge: Callable[[Any, float], dict[str, Any] | None] | None = None) -> dict[str, Any]:
+                          judge: Callable[[Any, float], dict[str, Any] | None] | None = None,
+                          of: str | None = None) -> dict[str, Any]:
     """The whole /transcribe pipeline on a clip already on disk (deleted
     after): Silero gate + trim, STT, speaker ID / diarization, names, clip
     log, voice token. Also conversation mode's final pass on a streamed
     utterance (stream_stt.py), so both paths send exactly the same thing.
 
     ``judge``: a call says whose voice it is (calls/voices.py): the trimmed sound and
-    its seconds of speech → what ``_identify_and_diarize`` returns."""
+    its seconds of speech → what ``_identify_and_diarize`` returns.
+
+    ``of``: who is signed in, so in whose folder the clip goes ("" = the primary
+    owner's; None = nobody knows, then it isn't kept)."""
     stt, _ = _require()
     stt_path = path
     x = vinfo = None
@@ -887,7 +891,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
     mode = _clips.client_meta(meta).get("mode")
     # Fireside talks and phone calls: nothing is kept, nothing is learned. The
     # same for a mode this version doesn't know (a page from another version).
-    private = mode not in KEPT_MODES
+    private = mode not in KEPT_MODES or of is None
     on_call = mode == "call"
     try:
         # Silero first (~20-30 ms): a squeal / laugh / TV clip never reaches
@@ -998,10 +1002,11 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
             rec["speaker"] = {k: who[k] for k in ("speaker", "score", "speech_s") if k in who}
             if who.get("emb") is not None:
                 rec["emb"] = [round(float(v), 5) for v in who["emb"]]
-        clip_id = await asyncio.to_thread(_clips.save, wav, rec)
+        clip_id = await asyncio.to_thread(_clips.save, wav, rec, of or "")
     if who is not None and _clips_on() and not private:   # learn only where clips are kept
         try:
-            await asyncio.to_thread(_learn, who, clip_id, _clips.client_meta(meta).get("mode"))
+            # "Who is this?" plays a sample of a voice to the primary owner: only his own clips.
+            await asyncio.to_thread(_learn, who, None if of else clip_id, _clips.client_meta(meta).get("mode"))
         except Exception as e:  # learning never costs the message
             log.warning("voice: clustering failed: %s", e)
     # ``ms``: model time only (no upload / queueing) — the browser's

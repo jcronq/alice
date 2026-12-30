@@ -145,14 +145,12 @@ def _req(port, method, path, body=None, headers=None):
 
 def test_get_status_empty(site):
     _, port = site
-    status, body = _req(port, "GET", "/api/presence/status")
+    status, body = _req(port, "GET", f"/api/presence/status?k={KEY}")
     assert status == 200
     data = json.loads(body)
     assert data["focused"] is False
     assert data["window_s"] == PRESENCE_WINDOW_S
-    # No laptop-activity telemetry on the unauth endpoint.
     assert "last_presence_at" not in data
-    assert "focused_within_s" not in data
 
 
 def test_get_status_with_key_unlocks_focused_within_s(site):
@@ -167,16 +165,12 @@ def test_get_status_with_key_unlocks_focused_within_s(site):
     assert isinstance(data["focused_within_s"], (int, float))
 
 
-def test_get_status_wrong_key_falls_back_to_minimal(site):
+def test_get_status_needs_the_key(site):
     cfg, port = site
     cfg.presence.record(focused=True)
-    status, body = _req(port, "GET", "/api/presence/status?k=wrong")
-    assert status == 200
-    data = json.loads(body)
-    assert data["focused"] is True
-    # Wrong key: no secondary field. Still 200 — the minimal shape
-    # is the always-available LAN read.
-    assert "focused_within_s" not in data
+    for q in ("", "?k=", "?k=wrong"):
+        status, body = _req(port, "GET", "/api/presence/status" + q)
+        assert status == 403 and b"focused" not in body
 
 
 def test_post_presence_happy_path(site):
@@ -192,12 +186,11 @@ def test_post_presence_happy_path(site):
     # knowledge of the key via the body; no new exposure.
     assert data["focused_within_s"] is not None
     assert data["focused_within_s"] < 1.0
-    # And the GET sees the same state (minimal shape).
-    status2, body2 = _req(port, "GET", "/api/presence/status")
+    # And the GET sees the same state.
+    status2, body2 = _req(port, "GET", f"/api/presence/status?k={KEY}")
     assert status2 == 200
     data2 = json.loads(body2)
     assert data2["focused"] is True
-    assert "focused_within_s" not in data2
 
 
 def test_post_presence_rejects_bad_key(site):
@@ -239,17 +232,6 @@ def test_post_presence_rejects_malformed_json(site):
         headers={"Content-Type": "application/json"},
     )
     assert status == 400
-
-
-def test_get_status_no_auth_required(site):
-    # The GET is deliberately unauthenticated — status-site is LAN-
-    # only and the shape carries no PII. A missing / wrong key must
-    # not 403.
-    _, port = site
-    status, _ = _req(port, "GET", "/api/presence/status")
-    assert status == 200
-    status, _ = _req(port, "GET", "/api/presence/status?k=wrong")
-    assert status == 200
 
 
 def test_presence_state_ages_out(site):

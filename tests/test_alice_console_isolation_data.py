@@ -116,11 +116,11 @@ def test_a_message_lands_in_ones_own_chat_whatever_it_says(house, multipart):
 def test_a_todo_is_named_only_by_who_has_it(house):
     c = house.as_("sam")
     for i, (kind, item) in enumerate([("ask", "ask-robin"), ("ask", "ask-kim"),
-                                      *(("task", house.tasks()[p].parent.name) for p in ("robin", "kim", "sam"))]):
+                                      *(("task", house.tasks()[p].parent.name) for p in ("robin", "kim", "sam")), ("ask", "ask-sam")]):
         said = f"about number {i}."
         assert c.post("/api/chat", json={"text": said, "about": {"kind": kind, "id": item, "title": "x"}}).status_code == 200
         (surface,) = [s for s in house.surfaces() if f"message:\n{said}" in s or f"\n\n{said}" in s]
-        assert nothing_of_others("sam", surface) and (item in surface) == (i == 4), item
+        assert nothing_of_others("sam", surface) and (item in surface) == (i >= 4), item
 
 
 @pytest.mark.parametrize("person", ["sam", "kim", "alex"])
@@ -223,6 +223,33 @@ def test_signing_out_everywhere_and_a_new_password_touch_only_oneself(house):
     assert house.as_(None).post("/login", data={"username": "robin", "password": new["new"]}).status_code == 401
 
 
+def test_signing_out_ends_the_session_and_not_only_the_cookie(house):
+    c, tablet = house.as_(None), house.as_(None)
+    for x in (c, tablet):
+        assert x.post("/login", data={"username": "sam", "password": PASSWORD}).status_code == 200
+    copy = house.as_(None)
+    copy.cookies.set(COOKIE, c.cookies[COOKIE])
+    assert copy.get("/api/me").status_code == 200
+    ended = threading.Event()
+
+    def listen() -> None:
+        with copy.stream("GET", "/api/chat/stream") as r:
+            for _ in r.iter_lines():
+                pass
+        ended.set()
+
+    threading.Thread(target=listen, daemon=True).start()
+    time.sleep(0.5)
+    assert c.post("/logout").status_code == 200
+    assert {copy.get(p).status_code for p in ("/api/me", "/api/chat", "/api/voice/clips/list")} == {401}
+    assert ended.wait(15), "what the copy had open goes on"
+    assert tablet.get("/api/me").json()["principal"] == "sam"
+    assert house.as_("robin").get("/api/me").status_code == 200
+    # And they can sign in again there.
+    assert c.post("/login", data={"username": "sam", "password": PASSWORD}).status_code == 200
+    assert c.get("/api/me").status_code == 200 and copy.get("/api/me").status_code == 401
+
+
 def _png(colour) -> bytes:
     from PIL import Image
 
@@ -256,7 +283,13 @@ def test_a_picture_is_ones_own(house):
 @pytest.mark.parametrize("person", HOUSEHOLD)
 def test_todos_are_ones_own(house, person):
     r = house.as_(person).get("/api/nav/tasks")
-    assert [w["id"] for w in r.json()["waiting"]] == [house.tasks()[person].parent.name] and nothing_of_others(person, r)
+    assert {w["id"] for w in r.json()["waiting"]} == {house.tasks()[person].parent.name, f"ask-{person}"}
+    assert nothing_of_others(person, r)
+
+
+def test_the_owner_sees_what_is_for_the_others_too(house):
+    ids = {w["id"] for w in house.as_("robin").get("/api/nav/tasks").json()["waiting"]}
+    assert ids == {f.parent.name for f in house.tasks().values()} | {f"ask-{p}" for p in PEOPLE}
 
 
 @pytest.mark.parametrize("action", ["done", "snooze"])
@@ -273,9 +306,10 @@ def test_and_so_is_finishing_them(house, action):
     assert all_() == before
     if action == "snooze":                     # their own they can put off
         mine = house.tasks()["sam"].parent.name
-        assert c.post("/api/nav/task-action", json={"kind": "woy", "task_id": mine, "action": action}).status_code == 200
+        for kind, item in (("woy", mine), ("ask", "ask-sam")):
+            assert c.post("/api/nav/task-action", json={"kind": kind, "task_id": item, "action": action}).status_code == 200
         after = all_()
-        assert after.pop("sam") != before.pop("sam") and after == before
+        assert after.pop("sam") != before.pop("sam") and after.pop("ask-sam") != before.pop("ask-sam") and after == before
 
 
 # -- voice ---------------------------------------------------------------------------
@@ -295,11 +329,14 @@ def test_a_recording_goes_in_and_no_other_comes_out(house):
     robin, sam = house.as_("robin"), house.as_("sam")
     r = robin.post("/api/voice/transcribe", files={"audio": ("clip.wav", _wav())}, data={"meta": "{}"})
     assert r.status_code == 200 and (clip := r.json().get("clip_id")), r.text
-    for method, path in (("GET", "/api/voice/clips"), ("DELETE", "/api/voice/clips"), ("POST", f"/api/voice/clips/{clip}/speaker"),
-                         ("POST", f"/api/voice/clips/{clip}/outcome"), ("GET", "/api/voice/speakers"), ("DELETE", "/api/voice/speakers/robin"),
+    for method, path in (("POST", f"/api/voice/clips/{clip}/speaker"), ("GET", "/api/voice/speakers"), ("DELETE", "/api/voice/speakers/robin"),
                          ("GET", "/api/voice/clusters"), ("GET", "/api/voice/transcripts"), ("GET", "/api/voice/conversation"),
                          ("GET", "/api/voice/conversation/audio/x")):
         assert sam.request(method, path).status_code == 403, path
+    for method, path in (("GET", f"/api/voice/clips/{clip}/audio"), ("DELETE", f"/api/voice/clips/{clip}"),
+                         ("POST", f"/api/voice/clips/{clip}/outcome")):
+        assert sam.request(method, path, json={"outcome": "sent"}).status_code == 404, path
+    assert sam.delete("/api/voice/clips").json()["deleted"] == 0
     assert list((house.tmp / "clips").rglob(f"{clip}.wav"))
     # A message that says it follows his clip isn't his.
     mine = sam.post("/api/voice/transcribe", files={"audio": ("clip.wav", _wav())}).json()
@@ -307,6 +344,55 @@ def test_a_recording_goes_in_and_no_other_comes_out(house):
     assert sam.post("/api/chat", json=body).status_code == 200
     row = house.chat("sam")[-1]
     assert "robin" not in json.dumps(row) and clip not in json.dumps(row)
+
+
+PTT = {"meta": json.dumps({"mode": "ptt"})}
+
+
+def _says(c) -> str:
+    r = c.post("/api/voice/transcribe", files={"audio": ("clip.wav", _wav())}, data=PTT)
+    assert r.status_code == 200, r.text
+    return r.json()["clip_id"]
+
+
+def test_a_recording_is_in_ones_own_folder_and_only_there(house):
+    pytest.importorskip("numpy")
+    people = {p: house.as_(p) for p in ("robin", "alex", "sam", "kim")}
+    said = {p: _says(c) for p, c in people.items()}
+    where = {p: [f.relative_to(house.tmp).parts[:-2] for f in house.tmp.rglob(f"{i}.wav")] for p, i in said.items()}
+    assert where == {"robin": [("clips",)], **{p: [("clips-people", p)] for p in ("alex", "sam", "kim")}}
+    for p, c in people.items():                # a second owner is one of the others here
+        listed = c.get("/api/voice/clips/list")
+        assert said[p] in listed.text and not [q for q in said if q != p and said[q] in listed.text]
+        assert c.get(f"/api/voice/clips/{said[p]}/audio").content == _wav()
+        assert ("path" in c.get("/api/voice/clips").json()) == (p == "robin")
+        for q in said:
+            if q != p:
+                assert c.get(f"/api/voice/clips/{said[q]}/audio").status_code == 404
+                assert c.delete(f"/api/voice/clips/{said[q]}").status_code == 404
+                assert c.post(f"/api/voice/clips/{said[q]}/outcome", json={"outcome": "sent"}).status_code == 404
+    # "Who is this?" plays samples to the owner: none of the others'.
+    clusters = house.tmp / "cfg/voice-clusters.json"
+    assert not clusters.exists() or not [i for p, i in said.items() if p != "robin" and i in clusters.read_text()]
+
+    assert people["robin"].delete("/api/voice/clips").json()["deleted"] >= 1
+    assert people["alex"].delete("/api/voice/clips").json()["deleted"] == 1
+    assert people["sam"].get(f"/api/voice/clips/{said['sam']}/audio").status_code == 200
+    assert people["sam"].delete(f"/api/voice/clips/{said['sam']}").status_code == 200
+    assert not list(house.tmp.rglob(f"{said['sam']}.*")) and list(house.tmp.rglob(f"{said['kim']}.wav"))
+
+
+def test_what_was_kept_before_is_counted_for_the_owner_and_not_played(house):
+    """It may be somebody else's: until then everybody's went into his folder."""
+    old = "20261101T120000-0a0a0a0a"
+    d = house.tmp / "clips/2026-11-01"
+    d.mkdir(parents=True)
+    (d / f"{old}.wav").write_bytes(_wav())
+    (d / f"{old}.json").write_text(json.dumps({"id": old, "ts": 1, "text": "words of long ago"}))
+    c = house.as_("robin")
+    r = c.get("/api/voice/clips/list")
+    assert r.json()["older"] == 1 and old not in r.text and "long ago" not in r.text
+    assert c.get(f"/api/voice/clips/{old}/audio").status_code == 404
 
 
 # -- alerts on a phone ---------------------------------------------------------------

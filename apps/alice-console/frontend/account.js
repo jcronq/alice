@@ -120,6 +120,55 @@
     }
   });
 
+  // ---- your recordings (backend/clips.py: only the caller's own) ----
+  const recMsg = $("#recordingsMsg");
+  async function loadRecordings() {
+    const sec = $("#recordingsSection");
+    if (!sec) return;
+    let j;
+    try {
+      const r = await fetch("/api/voice/clips/list", { credentials: "same-origin" });
+      if (!r.ok) throw new Error(r.status);
+      j = await r.json();
+    } catch { sec.hidden = true; return; }
+    const none = !j.clips.length && !j.older;
+    sec.hidden = false;
+    $("#recordingsCount").textContent = none ? "Nothing is kept right now."
+      : j.older ? `${j.older} older ${j.older === 1 ? "one isn't" : "ones aren't"} listed: it isn't certain who said ${j.older === 1 ? "it" : "them"}.` : "";
+    $("#recordingsDeleteAll").hidden = none;
+    $("#recordingsList").replaceChildren(...j.clips.map((c) => {
+      const li = document.createElement("li");
+      const what = document.createElement("span");
+      const when = new Date(c.at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+      what.textContent = `${when} · ${c.text || "no words"}`;
+      const play = document.createElement("audio");
+      play.controls = true;
+      play.preload = "none";
+      play.src = `/api/voice/clips/${encodeURIComponent(c.id)}/audio`;
+      play.setAttribute("aria-label", `Recording from ${when}`);
+      const del = document.createElement("button");
+      del.className = "btn-link btn-danger";
+      del.textContent = "Delete";
+      del.setAttribute("aria-label", `Delete the recording from ${when}`);
+      del.addEventListener("click", () => removeRecordings(`/${encodeURIComponent(c.id)}`));
+      li.append(what, play, del);
+      return li;
+    }));
+  }
+  async function removeRecordings(which) {
+    recMsg.hidden = true;
+    let ok = false;
+    try { ok = (await fetch("/api/voice/clips" + which, { method: "DELETE", credentials: "same-origin" })).ok; } catch {}
+    if (!ok) say(recMsg, false, "It couldn't be deleted. Please try again.");
+    loadRecordings();
+  }
+  $("#recordingsDeleteAll")?.addEventListener("click", () => {
+    if (confirm("Delete all your recordings? This can't be undone.")) removeRecordings("");
+  });
+
+  document.addEventListener("console-tab", (e) => { if (e.detail.name === "account") loadRecordings(); });
+  if (document.querySelector('.tab-panel[data-panel="account"]')?.classList.contains("active")) loadRecordings();
+
   // ---- sessions ----
   const revokeMsg = $("#revokeMsg");
   $("#revokeBtn")?.addEventListener("click", async () => {

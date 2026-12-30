@@ -11,13 +11,19 @@ features, and the first one when an update needs real work from you.
 
 ### Safer
 
-- **The status page** gives threads, notes, histories and review pages only to who has its key, also on the home
-  network. Opened with the link Alice sent you it works as before. A program of yours that reads `/api/threads`,
-  `/api/note`, `/api/history` or `/api/review` has to send the key, as `?k=` or in the header `X-Status-Key`.
+- **The status page** gives nothing to who doesn't have its key, also on the home network. Opened with the link
+  Alice sent you it works as before. A program of yours that reads anything from it (pages, lists, pictures) has to
+  send the key, as `?k=` or in the header `X-Status-Key`; only `/api/health` is open.
   Create its container again instead of only restarting it, or Docker will call it unhealthy (it works all the
   same): the command is under "Operations" in `docs/designs/status-site.md`.
 - **Signed out means signed out.** A chat or a voice conversation that is still open somewhere ends within seconds
   when you sign out everywhere else or remove that person. Before, it went on until it was closed.
+- **Sign out** ends the session on the server too, so a copy of its cookie is worth nothing. Your other devices stay
+  signed in.
+- **Recordings from the microphone button** are kept in a folder of whoever is signed in. Under Profile & sign-in
+  everybody can listen to and delete their own, and nobody else's. Older ones stay where they are, in yours:
+  `apps/alice-console/scripts/count_foreign_clips.py` counts how many of them came from somebody else's sign-in.
+- **An ask for somebody else** (`waiting-ask "…" --for katie`) is on that person's list and yours. The mark got lost.
 - **Prepared, and off:** keeping your notes, private files and commands out of turns for other people.
   See `docs/components/other_people.md`.
 

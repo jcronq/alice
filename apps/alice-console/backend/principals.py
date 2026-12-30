@@ -222,6 +222,11 @@ HOUSEHOLD_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     # Push-to-talk in chat: speech → text, replies read aloud.
     (frozenset({"GET"}), _R(r"/api/voice/status")),
     (frozenset({"POST"}), _R(r"/api/voice/(?:transcribe|speakable|speak)")),
+    # Their own recordings from it (backend/clips.py: a folder per person).
+    (frozenset({"GET", "DELETE"}), _R(r"/api/voice/clips")),
+    (frozenset({"GET"}), _R(r"/api/voice/clips/(?:list|[0-9A-Za-z-]+/audio)")),
+    (frozenset({"DELETE"}), _R(r"/api/voice/clips/[0-9A-Za-z-]+")),
+    (frozenset({"POST"}), _R(r"/api/voice/clips/[0-9A-Za-z-]+/outcome")),
 )
 
 def _match(rules: tuple, method: str, path: str) -> bool:

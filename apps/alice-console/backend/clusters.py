@@ -284,10 +284,10 @@ def apply_relabels(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return msgs
 
 
-def _clip_embedding(clip_id: str):
+def _clip_embedding(clip_id: str, of: str = ""):
     """The clip's stored embedding, or computed now from its audio (clips
     kept before embeddings were stored)."""
-    rec_path = _clips._path_of(clip_id).with_suffix(".json")
+    rec_path = _clips._path_of(clip_id, of).with_suffix(".json")
     try:
         rec = json.loads(rec_path.read_text())
     except (OSError, ValueError):
@@ -308,7 +308,7 @@ def _clip_embedding(clip_id: str):
     return emb_.embed(x), rec
 
 
-def label_clip(clip_id: str, display: str) -> dict[str, Any]:
+def label_clip(clip_id: str, display: str, of: str = "") -> dict[str, Any]:
     if not _clips.ID_RE.match(clip_id or ""):
         raise HTTPException(status_code=404, detail="clip not found")
     display = " ".join((display or "").split())
@@ -317,7 +317,7 @@ def label_clip(clip_id: str, display: str) -> dict[str, Any]:
     slug = _slug(display)
     if not _speaker.person_slug_ok(slug):
         raise HTTPException(status_code=400, detail="name must start with a letter (and not be reserved)")
-    emb, rec = _clip_embedding(clip_id)
+    emb, rec = _clip_embedding(clip_id, of)
     existing = _speaker.load_store()["speakers"].get(slug)
     shown = (existing or {}).get("display") or display
     if rec.get("lines"):
@@ -342,7 +342,8 @@ async def clip_speaker(clip_id: str, request: Request) -> JSONResponse:
     body = await request.json()
     import asyncio
 
-    return JSONResponse(await asyncio.to_thread(label_clip, clip_id, str((body or {}).get("display") or "")))
+    return JSONResponse(await asyncio.to_thread(label_clip, clip_id, str((body or {}).get("display") or ""),
+                                                _clips.whose(request)))
 
 
 router = APIRouter(prefix="/api/voice/clusters")

@@ -45,7 +45,7 @@ def surface_with(cfg: Config, text: str) -> str:
 
 
 def get_chat(port, query=""):
-    status, body, _ = req(port, "GET", "/api/chat" + query)
+    status, body, _ = req(port, "GET", "/api/chat" + query, headers={"X-Status-Key": KEY})
     return status, json.loads(body or b"{}")
 
 

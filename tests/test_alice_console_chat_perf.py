@@ -68,6 +68,7 @@ def test_status_trace_read_folds_appends_incrementally(tmp_path, monkeypatch):
 class _Req:
     def __init__(self, inm=None):
         self.headers = {"if-none-match": inm} if inm else {}
+        self.query_params = {}
 
 
 def test_chat_get_revalidates(monkeypatch):

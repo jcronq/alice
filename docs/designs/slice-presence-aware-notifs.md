@@ -59,15 +59,12 @@ POST /api/presence
        stops reading as focused immediately, not after 45 s)
 
 GET  /api/presence/status
-     unauth : 200 {"focused": bool, "window_s": 45}
+     without the key: 403
      ?k=<key>: 200 {"focused": bool, "window_s": 45,
                     "focused_within_s": float|null}
-     - minimal shape is the always-available LAN read; no auth
-       because the bool alone is what the suppression gate reads
-     - focused_within_s is key-gated — it's seconds-since-blur,
-       i.e. activity telemetry — so a shared-WiFi guest can't poll
-       Jason's at-keyboard pattern; alice-speaking has the key in
-       the sibling container and loads it from the mounted key file
+     - whether he sits at the page is nobody else's business;
+       alice-speaking has the key in the sibling container and
+       loads it from the mounted key file
 ```
 
 ### Failure modes (fail OPEN)

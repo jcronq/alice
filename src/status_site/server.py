@@ -2,12 +2,14 @@
 
 Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
 
-    GET  /, /index.html, /marked.min.js, /chat-ux.js   packaged frontend (status_site/static/)
-    GET  /<page>.md, /pages.json, images  content, read from STATUS_DIR (top level only)
+  Every GET but the first two lines wants the shared key, as ``?k=`` or in an
+  ``X-Status-Key`` header, and so does every POST (``open_to_all``).
+
+    GET  /, /index.html, /marked.min.js, /chat-ux.js, /history/<item>, /shared/alice-chat/*
+                                          packaged frontend (status_site/static/); no key
     GET  /api/health                      {"ok": true}: the server answers (container health check; no key)
-    GET  /api/threads                     {thread_id: [message, ...]} for every thread (shared-key
-                                          auth, like /api/note, /api/history and /api/review below:
-                                          ``?k=`` or an ``X-Status-Key`` header)
+    GET  /<page>.md, /pages.json, images  content, read from STATUS_DIR (top level only)
+    GET  /api/threads                     {thread_id: [message, ...]} for every thread
     GET  /api/pages                       slugs of all markdown pages (for item detail links)
     GET  /api/note?slug=<s>               leaf-item write-up from STATUS_DIR/notes/<s>.md (item modal)
     GET  /api/history?slug=<s>            {events, thread, extra} for one item (item modal timeline):
@@ -72,7 +74,7 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
     GET  /api/activity                    what Alice is doing right now (shared-key auth; generic
                                           unless ``view=full``)
     GET  /api/presence/status             {focused, focused_within_s, last_presence_at, window_s}
-                                          — no auth (LAN-only). ``focused`` is True when the
+                                          ``focused`` is True when the
                                           most recent heartbeat is within PRESENCE_WINDOW_S.
 
 Anything else is a 404: dotfiles (``.replies.jsonl``, ``.item-state.json``, ``.chat.jsonl``,
@@ -249,9 +251,15 @@ _ALICE_CHAT_FILES = {
     "manifest.json",
 }
 
-#: What people wrote to each other, and what is written about them. The rest of the
-#: site is for anybody on the home network.
-KEYED_READS = frozenset({"/api/threads", "/api/note", "/api/history", "/api/review"})
+
+def open_to_all(path: str) -> bool:
+    """What a GET gives without the key: that the server answers, and the site's own
+    code, which has nobody's words in it (the page needs it to take the key from its
+    address). Everything else asks for the key, also an address nobody has thought of."""
+    return (path in ("/", "/api/health") or path.startswith((_ALICE_CHAT_PREFIX, "/history/"))
+            or unquote(path).lstrip("/") in STATIC_FILES)
+
+
 # Content files served from STATUS_DIR: flat names only (no '/', no leading dot).
 CONTENT_NAME_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\.(md|json|png|jpe?g|gif|webp|txt)$"
@@ -3320,6 +3328,8 @@ def section_renderers(cfg: "Config") -> dict[str, Callable[[], dict]]:
                 "created": r.get("created", ""),
                 "urgency": rank,
             }
+            if owner := str(r.get("for") or "").strip().lower():
+                row["for"] = owner   # whose list it is on, besides the owner's
             link = _ask_link(r)
             if link and not _gh_links.is_github(link["url"]):
                 row["link"] = link
@@ -6649,7 +6659,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/health":
             return self._json(200, {"ok": True}, head=head)
-        if path in KEYED_READS and not self._has_key():
+        if not open_to_all(path) and not self._has_key():
             # Before anything that depends on what is there.
             return self._json(403, {"error": "bad key"}, head=head)
         if path == "/api/note":
@@ -6683,16 +6693,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/effort":
             # Read-only companion to the POST handler. Returns the
             # whole slug→level map; the UI picks its slug out client-
-            # side. No key required — the levels themselves are
-            # non-sensitive, same trust surface as /api/pages.
+            # side.
             return self._json(
                 200, read_woy_effort(self.cfg.status_dir), head=head
             )
         if path.startswith("/api/item-timeline/"):
             # Slice-timeline: GET /api/item-timeline/<slug> returns the
-            # five-stage rollup for the expanded card's dots. No auth —
-            # stage attribution is non-sensitive, same trust surface as
-            # /api/history. Unknown slugs return the five empty-stage
+            # five-stage rollup for the expanded card's dots.
+            # Unknown slugs return the five empty-stage
             # envelope so the client can render dim/grey dots without
             # branching on 404 vs 200.
             raw = unquote(path[len("/api/item-timeline/"):])
@@ -6710,20 +6718,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/item-state":
             return self._json(200, read_item_state(self.cfg.status_dir), head=head)
         if path == "/api/presence/status":
-            # No auth needed for the minimal ``{focused, window_s}``
-            # shape — LAN-only endpoint, same trust surface as the
-            # rest of the site. The shared key unlocks
-            # ``focused_within_s`` for alice-speaking's log line,
-            # which would otherwise leak seconds-since-blur on an
-            # unauth GET. See docs/designs/slice-presence-aware-notifs.md.
-            q = parse_qs(urlsplit(self.path).query)
-            key = (q.get("k") or [""])[0]
-            detailed = bool(key) and hmac.compare_digest(
-                key.encode(), self.cfg.key.encode()
-            )
+            # alice-speaking asks before a Signal ping; ``focused_within_s`` is
+            # for its log line. See docs/designs/slice-presence-aware-notifs.md.
             return self._json(
                 200,
-                self.cfg.presence.snapshot(detailed=detailed),
+                self.cfg.presence.snapshot(detailed=True),
                 head=head,
             )
         if path == "/api/chat/voice-modes":

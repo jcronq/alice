@@ -628,6 +628,10 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
     cache: dict[str, Any] = {"at": 0.0, "snap": None}
     lock = asyncio.Lock()
 
+    def reading() -> dict[str, str]:
+        """Pages and pictures too: the status site gives them only to who has its key."""
+        return {"X-Status-Key": status_key()}
+
     async def snapshot() -> dict:
         async with lock:
             if cache["snap"] is not None and time.monotonic() - cache["at"] < SNAPSHOT_TTL_S:
@@ -751,7 +755,7 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
                 # Household accounts don't get here (principals.HOUSEHOLD_ROUTES);
                 # should that ever change, the reviews still stay his.
                 listed, mine = await asyncio.gather(
-                    c.get("/pages.json"), no_reviews() if viewer_of(_s) else reviews(c, done))
+                    c.get("/pages.json", headers=reading()), no_reviews() if viewer_of(_s) else reviews(c, done))
                 raw = listed.json()
         except Exception:
             return {"pages": [], "reviews": NO_REVIEWS, "error": "status site unreachable"}
@@ -768,7 +772,7 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
             raise HTTPException(400, "bad slug")
         try:
             async with httpx.AsyncClient(base_url=status_site_url, timeout=5) as c:
-                resp = await c.get(f"/{slug}.md")
+                resp = await c.get(f"/{slug}.md", headers=reading())
         except httpx.HTTPError as e:
             raise HTTPException(502, "status site unreachable") from e
         if resp.status_code != 200:
@@ -782,7 +786,7 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
             raise HTTPException(400, "bad asset path")
         try:
             async with httpx.AsyncClient(base_url=status_site_url, timeout=10) as c:
-                resp = await c.get(f"/assets/{path}")
+                resp = await c.get(f"/assets/{path}", headers=reading())
         except httpx.HTTPError as e:
             raise HTTPException(502, "status site unreachable") from e
         if resp.status_code != 200:

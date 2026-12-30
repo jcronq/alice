@@ -400,6 +400,16 @@
         <p id="notifyMsg" class="account-msg" hidden></p>
         <ul class="passkey-list" id="notifyDevices"></ul>
       </section>
+      <section id="recordingsSection" hidden>
+        <h2>Your recordings</h2>
+        <p class="muted">What you say in the chat here is kept, so that a mistake can be looked into. Fireside talks and calls are not. In the console only you can see, hear or delete it.</p>
+        <p class="muted" id="recordingsCount"></p>
+        <ul class="passkey-list recordings" id="recordingsList"></ul>
+        <div class="account-actions">
+          <button class="btn-link btn-danger" id="recordingsDeleteAll">Delete all of them</button>
+        </div>
+        <p id="recordingsMsg" class="account-msg" hidden></p>
+      </section>
       <section>
         <h2>Sessions</h2>
         <p class="muted">Lost a device or think a session leaked? Signs out every other browser and device. This one stays signed in.</p>

@@ -391,7 +391,7 @@ def site(tmp_path):
 
 def _get_json(port: int, path: str) -> tuple[int, dict]:
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    c.request("GET", path)
+    c.request("GET", path, headers={"X-Status-Key": HTTP_KEY})
     r = c.getresponse()
     code = r.status
     raw = r.read()

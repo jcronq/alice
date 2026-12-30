@@ -58,6 +58,8 @@ CONSOLE = {
         GET /api/account/avatar/preview/{token}  POST /api/account/avatar/save  POST /api/account/avatar/delete
         GET /api/nav/tasks  POST /api/nav/task-action
         GET /api/voice/status  POST /api/voice/transcribe  POST /api/voice/speakable  POST /api/voice/speak
+        GET /api/voice/clips  DELETE /api/voice/clips  GET /api/voice/clips/list  GET /api/voice/clips/{clip_id}/audio
+        DELETE /api/voice/clips/{clip_id}  POST /api/voice/clips/{clip_id}/outcome
     """,
     OWNER: """
         POST /api/chat/mutate  POST /api/chat/cancel-queued  POST /api/chat/send-now  POST /api/chat/cut  POST /api/chat/react
@@ -67,6 +69,7 @@ CONSOLE = {
         GET /api/config/principals/structured  POST /api/config/principals/apply
         GET /api/model-options  GET /api/models  GET /api/credentials  POST /api/credentials/{key}
         GET /api/secrets  POST /api/secrets/save  POST /api/secrets/delete
+        POST /api/secrets/service/save  POST /api/secrets/service/test  POST /api/secrets/service/delete  POST /api/secrets/service/old
         POST /api/account/fresh/options  POST /api/account/fresh/verify  POST /api/account/fresh/password
         GET /api/services  POST /api/services/{name}/{action}  POST /api/alice/restart
         GET /api/inference/state  GET /api/inference/history  GET /api/inference/cache
@@ -76,7 +79,6 @@ CONSOLE = {
         GET /api/voice/listening  GET /api/voice/listening/{name}.wav
         GET /api/voice/speakers  PUT /api/voice/speakers/{name}  DELETE /api/voice/speakers/{name}
         DELETE /api/voice/speakers/{name}/phone
-        GET /api/voice/clips  DELETE /api/voice/clips  POST /api/voice/clips/{clip_id}/outcome
         POST /api/voice/clips/{clip_id}/speaker
         GET /api/voice/clusters  GET /api/voice/clusters/{cid}/sample  POST /api/voice/clusters/{cid}/confirm
         POST /api/voice/clusters/{cid}/ignore  POST /api/voice/clusters/{cid}/claim
@@ -239,14 +241,11 @@ def test_the_pages_built_elsewhere_are_the_owners(home, tmp_path, monkeypatch, n
 
 # -- the status site ----------------------------------------------------------------
 #
-# It doesn't know who is asking: there is one key, and the console has it. Without it, on the home
-# network, reading is open for what is on its pages (docs/designs/status-site.md).
+# It doesn't know who is asking: there is one key, and the console has it. Without it there is only
+# the site's own code (docs/designs/status-site.md).
 
 WITH_KEY = "only with the key"
-OPEN = "open on the home network"
-#: Open too, and it holds what people wrote. findings: hole 2, being closed on fix/close-data-holes
-#: and fix/private-calls-own-view. Both answers pass until then; afterwards these belong in WITH_KEY.
-TO_CLOSE = "open on the home network, and shouldn't be"
+OPEN = "open on the home network: code, and that the server is up"
 
 SITE = {
     WITH_KEY: """
@@ -256,15 +255,13 @@ SITE = {
         POST /api/waiting-order  POST /api/woy-action  POST /api/woy-steer  POST /api/woy/action  POST _TODO_ROUTE_RE
         GET /api/events  GET /api/chat/stream  GET /api/activity  GET /api/review-items  GET /chat-upload/
         GET /review-file/([^/]+)/([^/]+)
-    """,
-    TO_CLOSE: """
         GET /api/chat  GET /api/threads  GET /api/history  GET /api/note  GET /api/review  GET /api/reviews  GET /index.md
+        GET /api/pages  GET /api/effort  GET /api/item-timeline/  GET /api/item-state
+        GET /api/waiting-order  GET /api/presence/status  GET /api/chat/voice-modes  GET /api/surfaces
+        GET /api/pipeline-history  GET /bugs.md  GET /resources.md  GET CONTENT_NAME_RE  GET ASSET_PATH_RE
     """,
     OPEN: """
-        GET /  GET /history/  GET /api/pages  GET /api/effort  GET /api/item-timeline/  GET /api/item-state
-        GET /api/waiting-order  GET /api/presence/status  GET /api/chat/voice-modes  GET /api/surfaces
-        GET /api/pipeline-history  GET /bugs.md  GET /resources.md
-        GET STATIC_FILES  GET _ALICE_CHAT_PREFIX  GET CONTENT_NAME_RE  GET ASSET_PATH_RE
+        GET /  GET /history/  GET /api/health  GET STATIC_FILES  GET _ALICE_CHAT_PREFIX
     """,
 }
 SITE_TABLE = table(SITE)

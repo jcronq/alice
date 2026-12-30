@@ -564,7 +564,7 @@ def test_push_recent_rows_uses_paged_statussite(monkeypatch):
             return {"messages": [alice(1)]}
 
     class C:
-        async def get(self, path, params=None):
+        async def get(self, path, params=None, headers=None):
             seen["path"], seen["params"] = path, params
             return R()
 

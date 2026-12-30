@@ -12,15 +12,23 @@ later the clips teach speaker ID new voices (clustering, "Who is this?").
                                         sent / held / dropped / tap-sent /
                                         discarded)
 
-Dir 700, files 600, outside the deployed tree (default
-``~/.local/share/alice-console/voice-clips``). Behind the session like every
-/api/voice route; no route serves the audio (the stats route only counts).
-Capped at CAP_BYTES: the oldest clips go first. Config → Voice has
-"Delete all clips" (DELETE /api/voice/clips).
+Whose: the folder goes by who is signed in, never by whose voice it sounds like.
+The primary owner's is CLIPS_DIR; everybody else has their own, ``people_dir()/<id>``,
+beside it (not inside: "delete all" removes CLIPS_DIR as a whole). Every route here is
+about the caller's own folder, whoever they are, an owner too.
 
-    GET    /api/voice/clips            → {count, bytes, cap_bytes, oldest, newest, path}
+Dir 700, files 600, outside the deployed tree (default
+``~/.local/share/alice-console/voice-clips``). Each folder is capped at CAP_BYTES:
+the oldest clips go first.
+
+    GET    /api/voice/clips            → {count, bytes, cap_bytes, oldest, newest} (+ path for the primary owner)
+    GET    /api/voice/clips/list       → {clips: [{id, at, text}], older}: the newest first; ``older``
+                                         counts those without ``of``, from before folders were per
+                                         person: some were said by somebody else, so only counted
+    GET    /api/voice/clips/<id>/audio → the sound (audio/wav), of the clips in that list
+    DELETE /api/voice/clips/<id>       → delete one of them
     POST   /api/voice/clips/<id>/outcome  {outcome, reason}
-    DELETE /api/voice/clips            → delete everything
+    DELETE /api/voice/clips            → delete everything in the caller's folder
 """
 from __future__ import annotations
 
@@ -36,7 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 log = logging.getLogger("alice-console.clips")
 
@@ -51,7 +59,31 @@ META_KEYS = {"mode": str, "speech_ms": int, "preroll_ms": int, "trail_ms": int,
              # streamed utterances (stream_stt.py): partials run, when the
              # last word ended (ms into the clip), median partial model time
              "partials": int, "last_word_ms": int, "partial_ms": int}
+LIST_MAX = 200
 _lock = threading.Lock()
+
+
+def whose(conn: Any) -> str:
+    """Whose recordings this request is about ("" = the primary owner's), as main found
+    from the session. Never a default: a route wired without it mustn't reach the owner's."""
+    of = getattr(conn.state, "recordings_of", None)
+    if of is None:
+        raise HTTPException(status_code=403, detail="whose recordings?")
+    return of
+
+
+def people_dir() -> Path:
+    return CLIPS_DIR.with_name(CLIPS_DIR.name + "-people")
+
+
+def folder(of: str) -> Path:
+    from .principals import ID_RE as PERSON_RE
+
+    if not of:
+        return CLIPS_DIR
+    if not PERSON_RE.fullmatch(of):
+        raise ValueError(f"no person's id: {of!r}")
+    return people_dir() / of
 
 
 def _mkdir(p: Path) -> None:
@@ -86,34 +118,36 @@ def client_meta(raw: str | None) -> dict[str, Any]:
     return out
 
 
-def _path_of(clip_id: str) -> Path:
+def _path_of(clip_id: str, of: str = "") -> Path:
     day = f"{clip_id[:4]}-{clip_id[4:6]}-{clip_id[6:8]}"
-    return CLIPS_DIR / day / clip_id
+    return folder(of) / day / clip_id
 
 
-def save(wav: bytes, meta: dict[str, Any]) -> str | None:
+def save(wav: bytes, meta: dict[str, Any], of: str = "") -> str | None:
     """Store a clip + its metadata; returns the clip id (None on failure,
     which never costs the transcript)."""
     clip_id = time.strftime("%Y%m%dT%H%M%S") + "-" + secrets.token_hex(4)
     try:
         with _lock:
-            base = _path_of(clip_id)
-            _mkdir(CLIPS_DIR)
+            base = _path_of(clip_id, of)
+            if of:
+                _mkdir(people_dir())
+            _mkdir(folder(of))
             _mkdir(base.parent)
             _write_600(base.with_suffix(".wav"), wav)
             _write_600(base.with_suffix(".json"),
-                       json.dumps({"id": clip_id, "ts": time.time(), "bytes": len(wav), **meta}).encode())
-        _enforce_cap()
+                       json.dumps({"id": clip_id, "ts": time.time(), "bytes": len(wav), **meta, "of": of}).encode())
+        _enforce_cap(of=of)
         return clip_id
     except OSError as e:
         log.warning("clips: save failed: %s", e)
         return None
 
 
-def set_outcome(clip_id: str, outcome: str, reason: str) -> bool:
+def set_outcome(clip_id: str, outcome: str, reason: str, of: str = "") -> bool:
     if not ID_RE.match(clip_id or "") or outcome not in OUTCOMES:
         return False
-    path = _path_of(clip_id).with_suffix(".json")
+    path = _path_of(clip_id, of).with_suffix(".json")
     with _lock:
         try:
             d = json.loads(path.read_text())
@@ -126,16 +160,16 @@ def set_outcome(clip_id: str, outcome: str, reason: str) -> bool:
     return True
 
 
-def _all_wavs() -> list[Path]:
-    if not CLIPS_DIR.exists():
+def _all_wavs(of: str = "") -> list[Path]:
+    if not folder(of).exists():
         return []
-    return sorted(CLIPS_DIR.glob("*/*.wav"), key=lambda p: p.name)
+    return sorted(folder(of).glob("*/*.wav"), key=lambda p: p.name)
 
 
-def _enforce_cap(cap: int | None = None) -> None:
+def _enforce_cap(cap: int | None = None, of: str = "") -> None:
     cap = CAP_BYTES if cap is None else cap
     with _lock:
-        wavs = _all_wavs()
+        wavs = _all_wavs(of)
         sizes = {p: p.stat().st_size + _json_size(p) for p in wavs}
         total = sum(sizes.values())
         for p in wavs:  # oldest first (ids sort by time)
@@ -144,7 +178,7 @@ def _enforce_cap(cap: int | None = None) -> None:
             total -= sizes[p]
             p.unlink(missing_ok=True)
             p.with_suffix(".json").unlink(missing_ok=True)
-        for d in CLIPS_DIR.glob("*"):
+        for d in folder(of).glob("*"):
             if d.is_dir() and not any(d.iterdir()):
                 d.rmdir()
 
@@ -156,21 +190,49 @@ def _json_size(wav: Path) -> int:
         return 0
 
 
-def stats() -> dict[str, Any]:
-    wavs = _all_wavs()
+def stats(of: str = "") -> dict[str, Any]:
+    wavs = _all_wavs(of)
     return {"count": len(wavs),
             "bytes": sum(p.stat().st_size + _json_size(p) for p in wavs),
             "cap_bytes": CAP_BYTES,
             "oldest": wavs[0].stem if wavs else None,
             "newest": wavs[-1].stem if wavs else None,
-            "path": str(CLIPS_DIR)}
+            **({} if of else {"path": str(CLIPS_DIR)})}
 
 
-def delete_all() -> int:
+def _own(wav: Path, of: str) -> dict[str, Any] | None:
+    """What is written about a clip, if it is known to be this person's."""
+    try:
+        d = json.loads(wav.with_suffix(".json").read_text())
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and d.get("of") == of else None
+
+
+def listing(of: str) -> dict[str, Any]:
+    out, older = [], 0
+    for wav in reversed(_all_wavs(of)):
+        d = _own(wav, of)
+        if d is None:
+            older += 1
+        elif len(out) < LIST_MAX:
+            out.append({"id": wav.stem, "at": d.get("ts"), "text": str(d.get("lines") or d.get("text") or "")})
+    return {"clips": out, "older": older}
+
+
+def one(clip_id: str, of: str) -> Path:
+    """The sound of one of their own, or 404: the same for somebody else's and for none."""
+    wav = _path_of(clip_id, of).with_suffix(".wav") if ID_RE.fullmatch(clip_id) else None
+    if wav is None or not wav.is_file() or _own(wav, of) is None:
+        raise HTTPException(status_code=404, detail="no such recording")
+    return wav
+
+
+def delete_all(of: str = "") -> int:
     with _lock:
-        n = len(_all_wavs())
-        if CLIPS_DIR.exists():
-            shutil.rmtree(CLIPS_DIR)
+        n = len(_all_wavs(of))
+        if folder(of).exists():
+            shutil.rmtree(folder(of))
     return n
 
 
@@ -178,8 +240,28 @@ router = APIRouter(prefix="/api/voice/clips")
 
 
 @router.get("")
-async def clip_stats() -> JSONResponse:
-    return JSONResponse(stats())
+async def clip_stats(request: Request) -> JSONResponse:
+    return JSONResponse(stats(whose(request)))
+
+
+@router.get("/list")
+def clip_list(request: Request) -> JSONResponse:
+    return JSONResponse(listing(whose(request)))
+
+
+@router.get("/{clip_id}/audio")
+def clip_audio(clip_id: str, request: Request) -> FileResponse:
+    return FileResponse(one(clip_id, whose(request)), media_type="audio/wav",
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.delete("/{clip_id}")
+def clip_delete(clip_id: str, request: Request) -> JSONResponse:
+    wav = one(clip_id, whose(request))
+    with _lock:
+        wav.unlink(missing_ok=True)
+        wav.with_suffix(".json").unlink(missing_ok=True)
+    return JSONResponse({"ok": True})
 
 
 @router.post("/{clip_id}/outcome")
@@ -188,16 +270,19 @@ async def clip_outcome(clip_id: str, request: Request) -> JSONResponse:
         body = await request.json()
     except ValueError:
         raise HTTPException(status_code=400, detail="json body required")
-    if not set_outcome(clip_id, str((body or {}).get("outcome") or ""), str((body or {}).get("reason") or "")):
+    if not set_outcome(clip_id, str((body or {}).get("outcome") or ""), str((body or {}).get("reason") or ""),
+                       whose(request)):
         raise HTTPException(status_code=404, detail="unknown clip or outcome")
     return JSONResponse({"ok": True})
 
 
 @router.delete("")
-async def clip_delete_all() -> JSONResponse:
-    n = delete_all()
-    from . import clusters  # samples are gone, and the clusters were learned from them
+async def clip_delete_all(request: Request) -> JSONResponse:
+    of = whose(request)
+    n = delete_all(of)
+    if not of:                 # the clusters' samples are the primary owner's clips
+        from . import clusters
 
-    clusters.clear()
-    log.info("clips: deleted all (%d)", n)
+        clusters.clear()
+    log.info("clips: deleted all of %s (%d)", of or "the primary owner", n)
     return JSONResponse({"ok": True, "deleted": n})
