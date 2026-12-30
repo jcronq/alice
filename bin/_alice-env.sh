@@ -92,6 +92,13 @@ if [ -f "$_alice_env_file" ]; then
 fi
 unset _alice_env_file
 
+# ALICE_PORTS=local: the ports without a sign-in of their own (viewer 7777, Signal
+# 8080, status page 8095, models 4000) answer on this computer only. Unset: on every
+# network, as before 0.44.
+if [ "${ALICE_PORTS:-}" = local ]; then
+    export ALICE_PORTS_PREFIX="127.0.0.1:"
+fi
+
 # Compose file stack. The base file always applies; the personal override
 # (compose's auto-loaded second file) is included when present so we
 # don't lose it by setting COMPOSE_FILE explicitly. docker-compose.gpu.yml
@@ -110,6 +117,9 @@ if [ -z "${COMPOSE_FILE:-}" ]; then
     fi
     if [ "$ALICE_HOTSWAP_ACTIVE" = 1 ]; then
         _compose_files="$_compose_files:$ALICE_ROOT/sandbox/docker-compose.hotswap.yml"
+    fi
+    if [ "${ALICE_APP:-}" = on ] && [ -f "$ALICE_ROOT/sandbox/docker-compose.app.yml" ]; then
+        _compose_files="$_compose_files:$ALICE_ROOT/sandbox/docker-compose.app.yml"
     fi
     if [ "${SIGNAL_CALLS:-0}" = 1 ]; then
         _compose_files="$_compose_files:$ALICE_ROOT/sandbox/docker-compose.calls.yml"

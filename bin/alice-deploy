@@ -272,6 +272,21 @@ post_up_verify() {
     fi
 }
 
+follow_with_app() {
+    # The app runs from the same image and checkout, so it changes with them. An
+    # owner may have no other way in: if it doesn't come up, neither did this.
+    [ "${ALICE_APP:-}" = on ] || return 0
+    if [ ! -f "$SANDBOX_DIR/docker-compose.app.yml" ]; then
+        log "This version has no app; removing its container (the sign-in is kept) ..."
+        run docker rm -f alice-app >/dev/null 2>&1 || true
+        return 0
+    fi
+    log "Starting the app from this version ..."
+    if [ "$DRY_RUN" != 1 ]; then
+        ALICE_DEPLOY_ROOT="$ALICE_ROOT" "$ALICE_ROOT/bin/alice-app" refresh || die "$1 aborted: the app did not start"
+    fi
+}
+
 stage_hotswaps() {
     # Must run before any `compose up` that may create a container: the
     # bind sources have to exist (docker would otherwise create directories
@@ -354,6 +369,7 @@ deploy() {
     compose up -d --no-build alice
 
     post_up_verify "deploy"
+    follow_with_app "deploy"
     [ -z "$staged" ] || run docker rmi "$staged" >/dev/null || true
     log "Deploy complete. $IMAGE is live; previous image preserved as $PREMIG_IMAGE."
     replace_hook after
@@ -379,6 +395,7 @@ rollback() {
     compose up -d --no-build --force-recreate alice
 
     post_up_verify "rollback"
+    follow_with_app "rollback"
     log "Rollback complete. $IMAGE now points at the prior image."
     replace_hook after
 }
