@@ -757,7 +757,7 @@ def test_dedupe_picks_older_canonical_and_merges(mind: pathlib.Path):
         title="Foo",
         tags=["reference"],
         created="2026-05-01",
-        body="Newer duplicate content.\n",
+        body="Original content.\n",
     )
 
     n = stage_c.dedupe_merge(mind, max_items=10, journal_path=None)
@@ -767,7 +767,7 @@ def test_dedupe_picks_older_canonical_and_merges(mind: pathlib.Path):
     assert not newer.is_file()
     canon_text = older.read_text(encoding="utf-8")
     assert "## Merged from foo (2026-05-01)" in canon_text
-    assert "Newer duplicate content." in canon_text
+    assert canon_text.count("Original content.") == 2
 
 
 def test_dedupe_tie_breaks_on_inbound_links(mind: pathlib.Path):
@@ -807,7 +807,7 @@ def test_dedupe_tie_breaks_on_inbound_links(mind: pathlib.Path):
         "reference/widgets.md",
         title="Widgets",
         created="2026-04-01",
-        body="B body\n",
+        body="A body\n",
     )
     # Two inbound to widget, none to widgets → canonical = widget.
     _write_note(mind, "research/ref1.md", title="R1", body="See [[widget]].\n")
@@ -833,7 +833,7 @@ def test_dedupe_redirects_wikilinks_to_canonical(mind: pathlib.Path):
         "reference/canon.md",
         title="Canon",
         created="2026-05-01",
-        body="D\n",
+        body="C\n",
     )
     referrer = _write_note(
         mind,
@@ -982,7 +982,7 @@ def test_run_invokes_auto_propagate_when_unpropagated(
 
     calls: list[tuple] = []
 
-    def _spy(passed_mind, passed_report):
+    def _spy(passed_mind, passed_report, **_kw):
         calls.append((passed_mind, passed_report))
         return {"slug-a": 2, "slug-b": 1}
 
