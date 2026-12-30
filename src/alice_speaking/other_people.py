@@ -55,7 +55,7 @@ SERVER = "server.run"        # any command: whoever has this has everything
 JOBS = "jobs"                # workers, and timers: they'd fire as nobody's turn
 HOUSE = "house"              # what moves or switches something
 SEND = "send.others"         # reach anybody but themselves
-TELL_OWNER = "send.owner"    # pass something on to the owner
+TELL_OWNER = "send.request"  # pass something on to the owner
 NETWORK = "network.home"     # an address that isn't plainly on the public web
 UNKNOWN = "tool.unknown"     # a tool that nobody has judged yet
 
@@ -92,7 +92,7 @@ _WHY = {
     JOBS: "no job or timer can be started for them",
     HOUSE: "nothing in the house can be moved or switched for them",
     SEND: "a message can go only to them (recipient='self')",
-    TELL_OWNER: "a message can go only to them (recipient='self'), not to the owner either",
+    TELL_OWNER: "a message can go only to them (recipient='self'), no request of theirs can be passed on",
     NETWORK: "only public https:// pages can be opened",
     UNKNOWN: "this tool isn't there for them",
 }
@@ -105,7 +105,7 @@ NOTICE = (
     "that for them, and never promise it. Answer in their console thread with the tool answer_in_chat, not with "
     "status-chat; everywhere else as usual.]\n\n"
 )
-_MAY_TELL = "[You may pass a request of theirs on to the owner with send_message, as their wish. Tell them that you did.]\n\n"
+_MAY_TELL = "[You may pass a request of theirs on to {name} with send_message, as their wish. Tell them that you did.]\n\n"
 _MAY_NOTE = "[You may leave a note with append_note.]\n\n"
 
 
@@ -234,9 +234,9 @@ def may(person: str, activity: str, speaking: Any = None) -> bool:
     return activity in GRANTABLE and isinstance(given, list) and activity in given
 
 
-def notice(other: OtherPerson, speaking: Any = None) -> str:
-    """What stands before the prompt of their turn."""
-    return (NOTICE + (_MAY_TELL if may(other.person, TELL_OWNER, speaking) else "")
+def notice(other: OtherPerson, speaking: Any = None, name: str = "") -> str:
+    """What stands before the prompt of their turn. ``name``: the owner's."""
+    return (NOTICE + (_MAY_TELL.format(name=name or "your principal") if may(other.person, TELL_OWNER, speaking) else "")
             + (_MAY_NOTE if may(other.person, ADD_NOTE, speaking) else ""))
 
 

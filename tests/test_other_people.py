@@ -442,7 +442,7 @@ def test_what_somebody_can_be_given(world):
     speaking["other_people"]["allow"] = {"friend": [TELL_OWNER, SERVER, NOTES]}
     by_signal(w, FRIEND)
     assert w.got["mcp__alice__send_message"] == "" and w.got["mcp__alice__append_note"] and w.got["Bash"]
-    assert "pass a request of theirs on to the owner" in w.prompts[0] and "append_note" not in w.prompts[0]
+    assert "pass a request of theirs on to Olive" in w.prompts[0] and "append_note" not in w.prompts[0]
     speaking["other_people"]["allow"] = {"friend": [ADD_NOTE]}
     by_signal(w, FRIEND)
     assert w.got["mcp__alice__append_note"] == "" and w.got["mcp__alice__send_message"]

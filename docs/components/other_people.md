@@ -10,7 +10,7 @@ nothing else: `needed()` lists what is talking, and whatever isn't on that list 
 `refused: false`. No text, no path.
 
 ```json
-{"speaking": {"other_people": {"lock": true, "allow": {"friend": ["send.owner"]}}}}
+{"speaking": {"other_people": {"lock": true, "allow": {"friend": ["send.request"]}}}}
 ```
 
 `lock` is read when the daemon starts, `allow` at the next turn.
@@ -51,7 +51,7 @@ Who it is comes from the way in: the number, the sign-in, the token. Nothing in 
 | `jobs` | `Agent`, `Task`, `steer_worker`, `list_workers`, timers (`CronCreate`, `ScheduleWakeup`) |
 | `house` | the arm. Everything else in the house goes through commands |
 | `send.others` | `send_message` to anybody else, a number or a group; `call_person` |
-| `send.owner` | `send_message` to the owner |
+| `send.request` | `send_message` to the owner |
 | `network.home` | `WebFetch` of anything that isn't plainly public |
 | `tool.unknown` | everything else: a new tool, a skill, a connector |
 
@@ -59,7 +59,7 @@ A correction the owner sends with "Send now" waits for a turn of his own.
 
 ## Exceptions
 
-`allow` gives a person (by address book id) `send.owner`, so that Alice can pass a request on, or `notes.add`. Nothing else
+`allow` gives a person (by address book id) `send.request`, so that Alice can pass a request on, or `notes.add`. Nothing else
 can be given, whatever stands there. `may(person, activity)` decides, and permissions per person go there and nowhere else.
 
 ## What it doesn't cover

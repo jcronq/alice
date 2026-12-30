@@ -196,7 +196,7 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
     # Everybody but the owner and the ``private_principals`` above. ``lock``: in a turn for
     # one of them she only talks: reply, react, look something up on the web, look at files
     # they sent. Off: nothing is refused, and the event log gets who and which tool. Read
-    # when the daemon starts. ``allow``: person id -> what else, of ``send.owner`` (pass a
+    # when the daemon starts. ``allow``: person id -> what else, of ``send.request`` (pass a
     # request on to the owner) and ``notes.add``. See alice_speaking.other_people.
     "other_people": {"lock": False, "allow": {}},
     # A small model reads what others will read before it goes out, and stops

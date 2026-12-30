@@ -1230,7 +1230,8 @@ class SpeakingDaemon:
         self._turn_voice = voice_mode
         self._turn_other = other
         if other is not None and other.held and self._others_locked:
-            prompt = other_people_module.notice(other, self.cfg.speaking) + prompt
+            name = getattr(getattr(getattr(self, "_personae", None), "user", None), "name", "")
+            prompt = other_people_module.notice(other, self.cfg.speaking, name) + prompt
         # A fork deals with one thing; what is new goes to the live session.
         forks = getattr(self, "forks", None) if getattr(self, "_fork", None) is None else None
         if forks is not None:
