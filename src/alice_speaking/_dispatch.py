@@ -1996,7 +1996,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
             **audience,
             **other_people.kwargs(other),
             **(home_box.kwargs(ctx, home_box.for_chat, body=body, thread=chat["thread"], status_dir=chat["status_dir"]) if _is_chat_surface(body)
-               else home_box.kwargs(ctx, home_box.FREE)),
+               else home_box.kwargs(ctx, home_box.for_surface, body)),
             **({"on_call": on_call} if on_call is not None else {}),
         )
         turn_ok = True

@@ -36,6 +36,8 @@ class Later:
     at: float
     every: str = ""
     kind: str = REMINDER
+    #: The way and address it came by, while it isn't known whose it is.
+    came_by: tuple[str, str] = ("", "")
     tries: int = 0
     made: float = field(default_factory=time.time)
     id: str = field(default_factory=lambda: f"r-{uuid.uuid4().hex[:8]}")
@@ -57,15 +59,15 @@ class Laters:
             json.dump({**asdict(r), "whose": to_json(r.whose)}, fh, ensure_ascii=False)
         os.replace(tmp, self._path(r.id))
 
-    def add(self, whose: Whose, text: str, at: float, *, every: str = "", kind: str = REMINDER) -> Later:
-        r = Later(whose, text, at, every, kind)
+    def add(self, whose: Whose, text: str, at: float, *, every: str = "", kind: str = REMINDER, came_by: tuple[str, str] = ("", "")) -> Later:
+        r = Later(whose, text, at, every, kind, came_by)
         self._save(r)
         return r
 
     def _read(self, path: pathlib.Path) -> Optional[Later]:
         try:
             doc: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-            whose = from_json(doc.pop("whose"))
+            whose, doc["came_by"] = from_json(doc.pop("whose")), tuple(doc.get("came_by") or ("", ""))
             return Later(whose, **doc) if whose is not None and not whose.free else None
         except Exception:  # noqa: BLE001 — whose it is can't be told, so nobody's turn comes of it
             log.exception("%s can't be read; left where it is", path.name)
@@ -95,6 +97,10 @@ class Laters:
                 self._out.add(r.id)
                 out.append(r)
         return out
+
+    def wait(self, r: Later) -> None:
+        """It can't be told now whose it is, or how to reach them: it stays as it is, and is looked at again."""
+        self._out.discard(r.id)
 
     def there(self, r: Later) -> bool:
         return self._path(r.id).is_file()

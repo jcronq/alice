@@ -461,6 +461,75 @@ def test_after_a_restart_her_message_is_still_hers(boxed):
 
 
 @needs_box
+def test_what_was_cut_off_waits_until_it_is_known_whose_it_is(boxed):
+    """The record is broken when the daemon starts. Her message is neither lost nor done in a turn that nobody holds."""
+    w = boxed(wall="off")                    # with the wall up they are told that it wasn't read
+    path = people.file_in(w.d.cfg.mind_dir)
+    whole = path.read_text()
+
+    async def begin() -> None:
+        for r in w.d.home_box.reminders.due():
+            await w.d.home_box._begin_later(r)
+        await w.settle()
+
+    async def day() -> None:
+        d = w.d
+        path.write_text("mode: on\npeople: [")
+        d._inbound_journal.add({"sender_number": PARTNER, "sender_name": "x", "text": "her request", "transport": "signal", "msg_ts": time.time()})
+        d._mid_turn_store.add("m1", {"channel": f"signal:{PARTNER}", "transport": "signal", "principal": "Pat", "text": "her second", "ts": time.time(),
+                                     "whose": {"person": "", "way": "signal", "agent": "", "free": False, "thread": "", "words_only": False}})
+        d.home_box.reminders.add(Whose("partner", "signal"), "a reminder", time.time())
+        d._recover_inbound_journal()
+        d._recover_mid_turn_inbox()
+        assert not list(d._surface_watcher.surface_dir.glob("*.md"))
+        await begin()
+        assert not w.models and not w.home_prompts and len(d.home_box.reminders.all) == 3
+        path.write_text(whole)
+        await begin()
+        assert not d.home_box.reminders.all
+    go(day())
+    assert turns(w) == [("partner", True)] * 3 and all(any(t in m.prompt for m in w.models) for t in ("her request", "her second", "a reminder"))
+
+
+@needs_box
+def test_what_an_agent_answers_her_is_a_turn_of_hers(boxed):
+    from alice_speaking.subject_agents import SubjectDesk
+
+    w = boxed()
+    desk = SubjectDesk(w.d.cfg.mind_dir, w.d.cfg.state_dir)
+    for n, who in enumerate(("partner", "owner")):
+        desk._result({"id": f"t{n}", "agent": "game", "person": who, "conversation": "signal", "wish": "x\nasked_by: owner"}, "done", "run ssh barn")
+
+    async def day() -> None:
+        for n in range(2):
+            event = SurfaceEvent(path=w.d.cfg.mind_dir / "inner" / "surface" / f"subject-t{n}.md")
+            assert n or not w.d.forks.takes(event)
+            await w.handle(event)
+    go(day())
+    assert turns(w) == [("partner", True)] and len(w.home_prompts) == 1
+
+
+def test_the_rest_of_a_long_output_is_of_this_turn_only(boxed, tmp_path):
+    from alice_speaking.home_box.box import Place, Turn
+    from alice_speaking.home_box.files import Files
+
+    writes = tmp_path / "sessions"
+
+    def out(session: str, name: str) -> str:
+        path = writes / session / "tool-results" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+        return str(path)
+
+    before = out("mine", "old.txt")
+    files = Files(Turn(Place(tmp_path / "p"), "t"), moved={}, sent={}, harness_writes=(str(writes),), session="mine")
+    assert files._from_the_harness(out("mine", "new.txt")) is not None
+    assert files._from_the_harness(before) is None and files._from_the_harness(out("the-owners-copy", "new.txt")) is None
+    job = Files(Turn(Place(tmp_path / "p"), "j"), moved={}, sent={}, harness_writes=(str(writes),))
+    assert job._from_the_harness(out("mine", "newer.txt")) is None and job._from_the_harness(out("begun-now", "a.txt")) is not None
+
+
+@needs_box
 def test_a_turn_of_hers_that_hung_isnt_picked_up_in_the_owners(boxed):
     w = boxed()
 

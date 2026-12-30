@@ -136,6 +136,14 @@ def _files_of_chat(thread: Optional[str], status_dir: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(_attached(cue_query.chat_messages(status_dir, thread, "")[0])))
 
 
+def for_surface(ctx: Any, body: str) -> Whose:
+    """A thought of hers is nobody's. One that brings back what somebody asked an agent for has their words in it, so it is theirs."""
+    from ..internal.activity import _front
+
+    asked_by = _front(body.split("\n---", 1)[0], "asked_by") if body.startswith("---\n") else ""
+    return for_person(ctx, asked_by, "voice") if asked_by else FREE
+
+
 def for_person(ctx: Any, person: str, way: str) -> Whose:
     """Somebody code knows by their id: whose conversation, whose reminder."""
     people = _record(ctx)
@@ -190,4 +198,4 @@ def from_json(doc: Any) -> Optional[Whose]:
 
 
 __all__ = ["COMPARE", "FREE", "NOBODY_KNOWN", "OFF", "ON", "WORDS_ONLY", "Whose", "for_chat", "for_event", "for_job", "for_message", "for_person",
-           "from_json", "kwargs", "mode", "mode_of", "to_json", "together"]
+           "for_surface", "from_json", "kwargs", "mode", "mode_of", "to_json", "together"]

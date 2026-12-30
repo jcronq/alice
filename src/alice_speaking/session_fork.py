@@ -333,6 +333,13 @@ class Forks:
         """Does this run in a fork? No: it has its turn in the main session, as always."""
         if not self.on or not _may_fork(event):
             return False
+        if isinstance(event, SurfaceEvent) and self._d.home_box.on:
+            # Its record comes when the file is gone and nothing says any more whose words were in it.
+            try:
+                if not home_box.for_surface(self._d, event.path.read_text(encoding="utf-8")).free:
+                    return False
+            except (OSError, ValueError):
+                return False
         left = self._left.get(Fork("", event).key)
         if left is not None and (left.problem or left.runs >= MAX_RUNS):
             return False

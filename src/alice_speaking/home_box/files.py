@@ -30,9 +30,12 @@ class Files:
     where their copies are."""
 
     def __init__(self, turn: Turn, *, moved: Mapping[str, str], sent: Mapping[str, str], harness_writes: tuple[str, ...] = (),
-                 pi: bool = False) -> None:
+                 pi: bool = False, session: str = "") -> None:
         self._turn, self._moved, self._sent, self._harness_writes = turn, dict(moved), sent, harness_writes
-        self._there_before = {str(f) for d in harness_writes for f in pathlib.Path(d).glob("*/tool-results/*")}
+        #: Of this session, or one that begins now: a turn of the owner's may be running beside it in another.
+        self._session = session
+        self._there_before = {str(f) for d in harness_writes for f in pathlib.Path(d).rglob("*") if _ITS_OWN.search(str(f))}
+        self._sessions_before = {f.name for d in harness_writes for f in pathlib.Path(d).glob("*") if f.is_dir()}
         self._n, self._pi = 0, pi
 
     def _path(self, raw: Any) -> str:
@@ -52,6 +55,10 @@ class Files:
         """The rest of a long output of this very turn. Nothing in the box can write in those folders."""
         if not _ITS_OWN.search(path) or path in self._there_before or os.path.islink(path) or not os.path.isfile(path):
             return None
+        if "/tool-results/" in path:
+            of = path.split("/tool-results/")[0].rsplit("/", 1)[-1]
+            if of != self._session if self._session else of in self._sessions_before:
+                return None
         real = os.path.realpath(path)
         return pathlib.Path(real) if any(real.startswith(os.path.realpath(d) + "/") for d in self._harness_writes) else None
 

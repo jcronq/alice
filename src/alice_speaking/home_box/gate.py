@@ -277,6 +277,7 @@ class HomeBox:
                 room.turn = turn
                 room.files = Files(turn, moved={vault: str(place.notes), f"{mind}/{notes.EVENTS}": str(place.notes / "events.jsonl"),
                                                 str(self.daemon._skills_cwd): str(turn.work)}, sent=sent, pi=pi,
+                                   session="" if job else str(getattr(view, "session_id", None) or ""),
                                    harness_writes=(str(place.harness_tmp),) if pi else (str(project_folder(self.daemon._skills_cwd)), str(place.harness_tmp)))
         except Exception as exc:  # noqa: BLE001 — no box, no shell
             log.exception("home box: no room for this turn")
@@ -569,8 +570,8 @@ class HomeBox:
         whose = for_message(self.daemon, transport=person_way[0], native_id=person_way[1], voice=voice)
         if whose.free:
             return False
-        if whose.person:
-            self.reminders.add(whose, text, time.time(), kind=CUT_OFF)
+        # Kept in any case. If it can't be told now whose it is (the record is broken, say), it waits until it can; never as a turn of nobody's.
+        self.reminders.add(whose, text, time.time(), kind=CUT_OFF, came_by=person_way)
         return True
 
     def was_interrupted(self, whose: Whose, inbound: list[tuple[str, str]]) -> None:
@@ -599,8 +600,8 @@ class HomeBox:
                 if way in ("signal", "discord", "gmail") and self.cut_off((way, str(r.get("channel") or "").partition(":")[2]), str(r.get("text") or "")):
                     store.remove([str(r["id"])])
             elif not whose.free:
-                if whose.person and r.get("text"):
-                    self.reminders.add(whose, str(r["text"]), time.time(), kind=CUT_OFF)
+                if r.get("text"):
+                    self.reminders.add(whose, str(r["text"]), time.time(), kind=CUT_OFF, came_by=(way, str(r.get("channel") or "").partition(":")[2]))
                 store.remove([str(r["id"])])
 
     async def watch(self) -> None:
@@ -617,6 +618,18 @@ class HomeBox:
             await asyncio.sleep(LOOK_S)
 
     async def _begin_later(self, r: Later) -> None:
+        from .whose import for_message
+
+        people = self.people
+        if people is None or people.mode != people_file.ON or people.record.broken:
+            return self.reminders.wait(r)                    # nobody can be told apart at the moment
+        if not r.whose.person:
+            whose = for_message(self.daemon, transport=r.came_by[0], native_id=r.came_by[1])
+            if not whose.person:                             # still a stranger, or the owner by now: never wider than it was
+                return self.reminders.wait(r)
+            r.whose = whose
+        if self.daemon.wall.on and not self.daemon.wall.router.is_home(people.again(r.whose.person, r.whose.way, r.whose.agent)):
+            return self.reminders.over(r, True)              # a guest by now: their words don't come into this session
         to = self.daemon.address_book.preferred_channel(r.whose.person)
         if to is None:
             log.warning("home box: nowhere to tell somebody of their reminder")
