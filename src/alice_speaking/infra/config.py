@@ -196,6 +196,9 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
     # Agents that look after one subject each, in a process of their own (docs/components/subject_agents.md).
     # Counts for the daemon from its next start; the service looks every half minute.
     "subject_agents": False,
+    # Public Alice, walled off from Admin Alice: "off", "compare" or "on" (docs/designs/public-alice.md).
+    # Read at every message; the admin session's two tools for it are there from the next start.
+    "public_alice": "off",
     # Everybody but the owner and the ``private_principals`` above. ``lock``: in a turn for
     # one of them she only talks: reply, react, look something up on the web, look at files
     # they sent. Off: nothing is refused, and the event log gets who and which tool. Read

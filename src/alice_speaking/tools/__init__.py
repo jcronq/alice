@@ -40,6 +40,7 @@ from . import (
     search_notes,
     subject_agents as subject_agents_tool,
     workers,
+    wall as wall_tool,
 )
 
 
@@ -140,6 +141,7 @@ def build(
     answer_in_chat: Optional[answer_in_chat_tool.Post] = None,
     refuses: Optional[Callable[[str, dict], str]] = None,
     subject_agents: Optional[subject_agents_tool.Agents] = None,
+    wall: Optional[wall_tool.Wall] = None,
 ) -> tuple[
     dict[str, McpSdkServerConfig],
     list[str],
@@ -212,6 +214,8 @@ def build(
         tool_list.extend(answer_in_chat_tool.build(answer_in_chat))
     if subject_agents is not None:
         tool_list.extend(subject_agents_tool.build(subject_agents))
+    if wall is not None:
+        tool_list.extend(wall_tool.build(wall))
     if refuses is not None:
         # The daemon's gate has asked already. Not every harness has one.
         tool_list = [_asks_first(t, refuses) for t in tool_list]

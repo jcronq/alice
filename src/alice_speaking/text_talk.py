@@ -81,14 +81,14 @@ def settings(speaking: dict[str, Any]) -> dict[str, Any]:
 
 def allowed_people(speaking: dict[str, Any], book: AddressBook) -> list[PrincipalRecord]:
     """Who may. Empty when it is off. By id only: people choose their names themselves."""
-    from .calls import may_talk, signal_ids
+    from .calls import may_talk, signal_ids, wall_lets_talk
 
     s = settings(speaking)
     listed = s.get("allow")
     if not (isinstance(s.get("socket"), str) and s["socket"].strip()):
         return []
     listed = listed if isinstance(listed, (list, tuple)) else ()
-    return [r for r in book.all_principals() if may_talk(book, r, "text_talk", r.id in listed) and r.allowed and not r.acts_on_behalf_of and signal_ids(r)]
+    return [r for r in book.all_principals() if wall_lets_talk(speaking, book, r) and may_talk(book, r, "text_talk", r.id in listed) and r.allowed and not r.acts_on_behalf_of and signal_ids(r)]
 
 
 def quick_model(speaking: dict[str, Any]) -> str:

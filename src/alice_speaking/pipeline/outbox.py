@@ -70,6 +70,7 @@ class OutboxRouter:
         quiet_queue: QuietQueue,
         speaking_cfg: dict,
         check: Optional[Check] = None,
+        wall: Optional[Callable[[str, str], None]] = None,
     ) -> None:
         # ``transport_for`` is a callable rather than a mapping so
         # the router always sees the daemon's current transport
@@ -81,9 +82,11 @@ class OutboxRouter:
         self._quiet_queue = quiet_queue
         self._speaking_cfg = speaking_cfg
         self._check = check
+        #: May whoever is speaking write there at all? Raises if not (:mod:`alice_speaking.wall`).
+        self._wall = wall
         self._closed: Optional[Callable[[], Exception]] = None
 
-    def with_check(self, check: Check) -> "OutboxRouter":
+    def with_check(self, check: Optional[Check]) -> "OutboxRouter":
         """The same way out, for another turn with a check of its own."""
         new = copy.copy(self)
         new._check = check
@@ -133,6 +136,8 @@ class OutboxRouter:
         """
         if self._closed is not None:
             raise self._closed()
+        if self._wall is not None:
+            self._wall(channel.transport, channel.address)
         transport = self.transport_for(channel.transport)
         if transport is None:
             raise RuntimeError(

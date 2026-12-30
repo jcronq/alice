@@ -221,9 +221,13 @@ class JournaledQueue(asyncio.Queue):
     def __init__(self, journal: Optional[InboundJournal], maxsize: int = 0) -> None:
         super().__init__(maxsize=maxsize)
         self.journal = journal
+        #: Takes what belongs somewhere else (:meth:`alice_speaking.wall.Wall.takes`).
+        self.divert: Optional[Callable[[Any], bool]] = None
         self._entries: dict[int, str] = {}
 
     def put_nowait(self, item: Any) -> None:
+        if self.divert is not None and self.divert(item):
+            return
         super().put_nowait(item)
         if self.journal is None or id(item) in self._entries:
             return

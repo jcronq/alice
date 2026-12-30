@@ -66,7 +66,7 @@ class _Take(AgentExecutor):
         why = self._refusal(asker, text)
         task.status.CopyFrom(status(DECLINED, why) if why else status(WAITING, "accepted"))
         task.metadata.Clear()       # what the caller put there counts for nothing
-        task.metadata.update({k: asker[k] for k in ("asked_by", "way", "agent", "conversation", "kind")} | {"at": time.time()})
+        task.metadata.update({k: asker[k] for k in ("asked_by", "way", "agent", "conversation", "kind", "out_to")} | {"at": time.time()})
         self._events.emit("subject_request", agent=self._subject.name, request=task.id, person=asker["asked_by"],
                           kind=asker["kind"], outcome="declined" if why else "accepted", why=why)
         await event_queue.enqueue_event(task)       # the server saves it, and that wakes her

@@ -44,6 +44,10 @@ class Asker:
     person: str
     way: str
     conversation: str
+    #: For whoever gets the result: where it belongs. Kept, not sent.
+    back: str = ""
+    #: The ring of whoever else reads the answer, if that is a group.
+    out_to: str = ""
 
 
 def asker(daemon: Any) -> Asker:
@@ -91,14 +95,15 @@ class SubjectDesk:
         if kind not in subject.kinds:
             raise CantAsk(f"{name} can be asked: {', '.join(subject.kinds)}")
         try:
-            task = await self._line.ask(subject, text, asked_by=who.person, way=who.way, conversation=who.conversation, kind=kind)
+            task = await self._line.ask(subject, text, asked_by=who.person, way=who.way, conversation=who.conversation, kind=kind,
+                                         **({"out_to": who.out_to} if who.out_to else {}))
         except client.Unreachable as exc:
             raise CantAsk(f"the agent for {name} doesn't answer ({exc}). Nothing was handed over") from exc
         state = task["status"]["state"]
         if state in _OVER:
             return f"{_OVER[state]}: {client.said(task)}. Tell them so."
         self._keep(self._asked / f"{task['id']}.json", {
-            "id": task["id"], "agent": name, "kind": kind, "person": who.person, "conversation": who.conversation,
+            "id": task["id"], "agent": name, "kind": kind, "person": who.person, "conversation": who.conversation, "back": who.back,
             "wish": " ".join(text.split())[:200], "at": time.time()})
         return f"accepted as {task['id']}. Tell them it is being worked on. You hear of it when it is over."
 
