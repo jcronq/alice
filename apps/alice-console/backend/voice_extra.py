@@ -36,10 +36,10 @@ APP = Path(__file__).resolve().parents[1]
 REQUIREMENTS = APP / "requirements-voice.txt"
 MB = 1_000_000
 #: On disk when all is there, measured 2026-12-30 (x86-64, Python 3.13).
-PACKAGES_MB = 600
-MODELS_MB = {"parakeet": 1090, "whisper": 910}
+PACKAGES_MB = 480
+MODELS_MB = {"parakeet": 1000, "whisper": 850}
 #: To download, the same day: packages are compressed, models hardly.
-DOWNLOAD_MB = {"parakeet": 1260, "whisper": 1080}
+DOWNLOAD_MB = {"parakeet": 1130, "whisper": 980}
 
 
 def folder() -> Path:
@@ -127,8 +127,8 @@ def machine() -> dict[str, Any]:
         cores = os.cpu_count() or 1
     engine = "parakeet" if flags & {"avx_vnni", "avx512_vnni"} else "whisper"
     return {"cores": cores, "engine": engine, "free_mb": free // MB,
-            # What the engines' x86 builds are made for; on ARM there is nothing to miss.
-            "too_old": bool(flags) and "sse4_2" in flags and "avx2" not in flags}
+            # Tried down to an Ivy Bridge of 2012 (AVX, no AVX2). On ARM there is nothing to miss.
+            "too_old": "sse2" in flags and "avx" not in flags}
 
 
 #: Runs apart, so that a busy test never holds up the app: how many billion multiplications a second.
@@ -141,10 +141,14 @@ print(2 * 1024**3 * n / (time.perf_counter() - t) / 1e9)
 """
 
 
-def verdict(speed: float) -> str:
-    """From the test (billions a second) to what an owner can expect. The marks come from
-    measuring both engines on the same virtual computer with 1, 2 and 4 processors."""
-    return "good" if speed >= 180 else "ok" if speed >= 80 else "slow"
+def verdict(speed: float, engine: str) -> str:
+    """From the test (billions a second) to what an owner can expect. Measured on 2026-12-30 in a
+    virtual computer, for a sentence of 3.75 s, seconds to understand + to speak: Parakeet on four
+    new cores 0.4 + 1.7; Whisper with an old processor's instructions 2.8 + 1.6 (four cores, 361),
+    4.0 + 1.8 (four, 240) and 3.7 + 2.4 (two, 175)."""
+    if engine == "parakeet":
+        return "good" if speed >= 180 else "ok" if speed >= 80 else "slow"
+    return "ok" if speed >= 120 else "slow"
 
 
 # ─── fetching, in a process of its own ───────────────────────────────
@@ -252,7 +256,7 @@ class Extra:
             "have": doc.get("fits") == _fits() and bool(doc.get("measured")),
         }
         if self.speed is not None:
-            out["verdict"] = "slow" if m["too_old"] else verdict(self.speed)
+            out["verdict"] = "slow" if m["too_old"] else verdict(self.speed, engine)
         if state == "working":
             size = await asyncio.to_thread(_size, folder())
             out.update(step=self.step, percent=min(99, round(100 * size / (out["disk_mb"] * MB))))

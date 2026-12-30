@@ -51,7 +51,7 @@ can stand before it (Caddy, a tunnel). Point it at `http://127.0.0.1:8088`, let 
 `X-Forwarded-Proto` and `X-Forwarded-For` itself, and tell the app the address. With a
 tunnel the app is on the internet with only its sign-in in front.
 
-**Voice** is under Config → Talking: a download of a little over a gigabyte. It says
+**Voice** is under Config → Talking: a download of about a gigabyte. It says
 beforehand whether your computer is fast enough. What you say is turned into text on
 your computer.
 
