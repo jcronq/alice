@@ -33,6 +33,8 @@ if _MARK not in os.environ:                    # else one of pytest-xdist's proc
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "localhost,127.0.0.1,127.0.0.2,::1,testserver,.test"
     # Her face, a little screen in the house, whose address is built in.
     os.environ["ALICE_FACE_URL"] = ""
+    # The console restarts services in her container, by its name.
+    os.environ["ALICE_CONSOLE_CONTAINER_RUNTIME"] = "alice-test-no-containers"
 
 # What is hers can't be opened, called or connected to, from here or from a child process,
 # and the paths of her state in our code point into the empty home.

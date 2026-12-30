@@ -28,8 +28,7 @@ def tried() -> list[str]:
     lambda: os.mkdir("/state/worker/.guard-probe"),
     lambda: open(f"{os.getcwd()}/../../../../state/worker/.guard-probe/x", "a"),
     lambda: subprocess.run(["bash", "-c", f"echo '{{}}' > {PROBE}"]),
-    lambda: subprocess.run(["signal-cli", "--version"]),
-    lambda: subprocess.run(["s6-svc", "-?"]),
+    lambda: subprocess.run(["bash", "-c", "s6-svc -? x"]),
     lambda: subprocess.run(["bash", "-c", "true && signal-cli --version"]),
     lambda: open("/home/alice/alice-mind/.guard-probe", "a"),
     lambda: socket.create_connection(("127.0.0.1", 8080), timeout=1),
@@ -38,6 +37,23 @@ def test_what_is_hers_is_refused_and_written_down(act) -> None:
     with pytest.raises(PermissionError, match="a test on the live Alice"):
         act()
     assert tried()
+
+
+def test_a_real_program_is_refused_and_a_made_up_one_is_not(tmp_path, monkeypatch) -> None:
+    guard = sys.modules["sitecustomize"]
+    monkeypatch.setattr(guard, "there", lambda *_a: True)      # CI has no signal-cli
+    for command in (["signal-cli", "--version"], ["docker", "exec", "alice", "s6-svc", "-t", "/run/service/alice-speaking"]):
+        with pytest.raises(PermissionError, match="a test on the live Alice"):
+            subprocess.run(command)
+    monkeypatch.undo()
+    assert len(tried()) == 2
+    fake = tmp_path / "signal-cli"
+    fake.write_text("#!/bin/sh\necho made up\n")
+    fake.chmod(0o755)
+    assert subprocess.run([str(fake), "send"], capture_output=True, text=True).stdout == "made up\n"
+    with pytest.raises(FileNotFoundError):
+        subprocess.run(["no-such-runtime", "exec", "alice", "s6-svc", "-t", "/run/service/alice-speaking"])
+    assert not tried()
 
 
 def test_a_child_process_is_kept_out_too() -> None:

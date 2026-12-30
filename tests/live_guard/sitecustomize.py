@@ -18,12 +18,15 @@ import functools
 import importlib.machinery
 import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = str(Path(__file__).resolve().parents[2])
 # Reading there is refused, and the code goes on as where there is no Alice; nobody is told. A test that writes there fails.
-QUIET = ("/home/alice/alice-mind", "/home/alice/.alice-secrets", "/home/alice/.claude", "/home/alice/.claude.json",
+MIND = "/home/alice/alice-mind"
+QUIET = (MIND, "/home/alice/.alice-secrets", "/home/alice/.claude", "/home/alice/.claude.json",
          "/state/calls", "/state/text")
 # What she runs on: requests to restart, logs, locks, the lists of workers, what was sent.
 STATE = ("/state/worker", "/state/daemon", "/run/service")
@@ -52,7 +55,7 @@ def moved(value: object) -> object:
     """The same, with paths of her state in the tests' own folder."""
     if isinstance(value, (str, Path)):
         path = os.fspath(value)
-        if path.startswith("/state/") and not re.search(r"\s", path) and is_state(path):
+        if not re.search(r"\s", path) and (path.startswith("/state/") and is_state(path) or under(path, (MIND + "/inner",))):
             return type(value)(f"{own()}{path}")
     elif type(value) in (tuple, list, set, frozenset):
         new = type(value)(moved(v) for v in value)
@@ -123,6 +126,12 @@ def refuse(what: str) -> None:
     raise PermissionError(13, "a test on the live Alice", what[:300])
 
 
+def there(program: str, env: object) -> bool:
+    """Is it a real one? A test may have put its own in place of it, or a name that doesn't exist."""
+    at = shutil.which(program, path=(env if env is not None else os.environ).get("PATH", os.defpath))
+    return at is not None and not under(os.path.realpath(at), (os.path.realpath(tempfile.gettempdir()),))
+
+
 def keep_out(event: str, args: tuple) -> None:
     if event in OPENS:
         for given in args[:2]:
@@ -141,10 +150,12 @@ def keep_out(event: str, args: tuple) -> None:
     elif event == "subprocess.Popen":
         given = args[1] if isinstance(args[1], (list, tuple)) else [args[1]]
         words = [os.fsdecode(w) for w in given if isinstance(w, (str, bytes, os.PathLike))]
-        if words and words[0] in COMMANDS:
+        if not words or not there(words[0], args[3]):
+            return
+        if os.path.basename(words[0]) in COMMANDS:
             refuse(" ".join(words))
         for w in words:
-            if any(is_state(p) for p in _IN_A_COMMAND.findall(w)) or " " in w and _RUNS.search(w):
+            if any(is_state(p) for p in _IN_A_COMMAND.findall(w)) or "\n" not in w and _RUNS.search(w):
                 refuse(w)
 
 
