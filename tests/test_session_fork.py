@@ -475,7 +475,7 @@ def test_a_copy_may_do_no_more_for_somebody_else_than_she_may(told, tmp_path) ->
 
 def test_whose_it_was_is_still_known_after_a_restart(tmp_path) -> None:
     other = other_people.OtherPerson("sam", files=frozenset({"/a", "/b"}), thread="sam")
-    fork = session_fork.Fork("fork-1", job(other=other, noted=note_owner.NoteFields(("sam", "pat"), ("group",), ("g=",))))
+    fork = session_fork.Fork("fork-1", job(other=other, noted=note_owner.NoteFields(("sam", "pat"), ("group",), ("g=",), "home", True)))
     again = session_fork.Fork.from_json(json.loads(json.dumps(fork.to_json())))
     assert again.event == fork.event and again.event.other == other
     assert session_fork.Fork.from_json(json.loads(json.dumps(session_fork.Fork("fork-2", job()).to_json()))).event.other is None

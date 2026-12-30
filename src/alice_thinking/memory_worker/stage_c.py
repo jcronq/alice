@@ -1636,6 +1636,8 @@ def dedupe_merge(
                         )
                         continue
                     dup_fm, dup_body = split_frontmatter(dup_text)
+                    if not whose.may_join(note_fields.read(dup_fm)):
+                        continue                  # personal, and not of the same people
                     dup_created = str(dup_fm.get("created", "unknown"))
                     section = (
                         f"\n## Merged from {dup.stem} ({dup_created})"

@@ -210,6 +210,13 @@ def apply_action(
         if target.exists():
             existing = target.read_text(encoding="utf-8")
             page = note_fields.read(_parse_frontmatter(existing))
+            if not page.may_join(whose):
+                # Personal, and not of the same people: a note beside it.
+                n = 2
+                while (beside := target.with_stem(f"{target.stem}-v{n}")).exists():
+                    n += 1
+                beside.write_text(note_fields.stamped(action.new_content, whose), encoding="utf-8")
+                return None
             both = note_fields.added_to(page, whose)
             if both != page:
                 existing = note_fields.stamped(existing, both)
@@ -421,6 +428,8 @@ def apply_diff(target_path: pathlib.Path, diff: Diff) -> bool:
     for fix in diff.wikilink_fixes:
         body = _replace_wikilinks(body, fix.old_target, fix.new_target)
     new_text = _serialize_frontmatter(fm) + body
+    if note_fields.widens(original, new_text):
+        new_text = note_fields.stamped(new_text, note_fields.read(_parse_frontmatter(original)))
     if new_text == original:
         return False
     target_path.write_text(new_text, encoding="utf-8")

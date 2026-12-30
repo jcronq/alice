@@ -48,6 +48,7 @@ from claude_agent_sdk import HookMatcher
 from core import send_log
 from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent
 from core.note_fields import NOBODY_KNOWS, NoteFields
+from core.note_fields import read as read_note_fields
 from prompts import load as load_prompt
 
 from . import context_rewind, note_owner, other_people, soul, text_talk
@@ -200,13 +201,13 @@ class Fork:
         else:
             job = doc.pop("job")
             channel, audience, other = job.pop("channel"), job.pop("audience"), job.pop("other", None)
-            noted = {k: tuple(v) for k, v in job.pop("noted", {}).items()}
+            noted = read_note_fields(job.pop("noted", {}))
             event = BackgroundTaskCompleteEvent(
                 **job,
                 channel=ChannelRef(**channel) if channel else None,
                 audience=soul.Audience(**audience) if audience else None,
                 other=other_people.OtherPerson(**{**other, "files": frozenset(other["files"])}) if other else None,
-                noted=NoteFields(**noted) if noted else NOBODY_KNOWS,
+                noted=noted or NOBODY_KNOWS,
             )
         doc["sent"] = [tuple(x) for x in doc.get("sent", ())]
         return cls(event=event, **doc)

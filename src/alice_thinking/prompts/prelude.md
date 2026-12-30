@@ -74,6 +74,18 @@ Null-analysis case: if the issue body is too vague (< 10 words, pure question wi
 - An event's `subject` is the person in `of:`. Several people, `system`, or no `of:` at all: `subject` is `unknown`. (An `error` of the machine's own is `system`.) Never put it down as the owner's because nothing else is said.
 - An old note without these lines stays without them. Don't guess an owner from what it says.
 
+**How far out it may go.** `ring:` in a note is one of these, innermost first:
+
+{NOTE_RINGS}
+
+Somebody in a ring may later see the notes of that ring and of every ring further out. So:
+
+- Carry `ring:`, `between_us:` and `confidential:` on as they are. The last two stay together.
+- You may move a note inwards, never outwards. Only whoever told it can do that. In doubt, the inner ring.
+- A note without a ring, or with one that isn't in the list: `parents` if it is of `system` or `unknown`, else `personal`. An old note without `of:` stays without both.
+- When notes come together, the innermost ring wins. What is `personal` never goes into a note of other people, nor on a page without `of:`: make it a note of its own that links to the page.
+- Behind a line in a daily the ring stands beside the name, unless it is `personal`: `— pancakes on Sunday (pat, home)`, `— (home)` for the owner's own. For `between_us`: `(pat, between us)`.
+
 Move consumed files into `inner/notes/.consumed/<YYYY-MM-DD>/` with a short processing trailer appended (`processed_at`, `became:` with wikilinks to every vault file the note produced or updated).
 
 ## Step 4 — if something is sharp, surface it

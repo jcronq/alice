@@ -1,17 +1,35 @@
 # Whose a note is
 
 Every note carries who it came from and in what setting, so that notes can later be shown by person.
-**It only records.** Nothing is hidden, refused or locked by it.
+**It only records.** Nothing is hidden from anybody by it.
 
 | Field | Says |
 |---|---|
 | `of` | The person's principal id; `system` when nobody was behind it; `unknown` for somebody Alice couldn't tell. A list if there were several. |
 | `heard` | `alone`, `group`, `call`, `voice`, `game` or `system`. In the vault it can be a list. |
 | `group` | Which group: the Signal group id, or `channel:<id>` on Discord. |
+| `ring` | How far out it may go (below). |
+| `between_us` | They said it is between them and Alice. Then `ring` is the innermost, and `confidential: true` stands beside it, by which `outbound_privacy` knows a confidence. |
 
 `principal:` (the display name, on notes from the game) is as before.
 
-## Who sets them
+## The rings
+
+`src/core/note_rings.yaml` holds them in order, with a sentence and two examples each: personal, parents, home,
+family, friends, contributors, public. Somebody in a ring may later see the notes of that ring and of every ring further
+out; `personal` is only for the person in `of`. Another ring can be put in anywhere in that file. Notes store the
+name, never the position.
+
+* The model chooses the ring (`append_note`), and code checks it. None, or one that isn't in the list, is
+  `personal`; for a note of `system` or `unknown` it is `parents`.
+* `between_us: true` makes it personal, whatever ring was given.
+* A ring only moves inwards. An edit of a note or a vault page with Alice's file tools, or a job's, that would move
+  it out is refused, as is one that takes `between_us` off or gives something personal to somebody else. An old note
+  counts as `parents` here.
+* Outwards only for the person in `of`, or all of them if there are several: `core.note_fields.moved_out`. There is
+  no page for it yet, so nothing calls it. What is of `unknown` or `system` can't be moved out.
+
+## Who sets the others
 
 Code, from the running turn: `src/alice_speaking/note_owner.py`. The model can't choose them; a tag with a line
 break in it, or a note written as a file with its own `of:`, changes nothing.
@@ -43,12 +61,18 @@ A job begun in a private conversation leaves no pending-verify note, and its mar
 ## On the way into the vault
 
 * A new vault note gets the note's fields. Splitting, merging and combining notes keeps them and lists everybody.
-* A line in a daily, or a section added to a page, names the person unless it is the owner's own.
+* Together, the innermost ring wins. What is personal never becomes part of a note of other people, nor of a page
+  without `of`: a `Target:` note then becomes a note of its own beside the page, with a link. Notes that are personal and
+  of different people aren't merged or combined either.
+* Behind a line in a daily or a section heading stand the name (unless it is the owner's) and the ring (unless it is
+  personal): `(pat, home)`, `(home)`, `(pat, between us)`. No mark means personal, as in a note.
+* An event carries `ring`, `between_us` and `confidential` beside its `subject`.
 * A page without `of` stays without it when something is added: with only the new name on it, it would look like that
   person's. If the page has one and the addition doesn't, `unknown` joins the list.
 * An event's `subject` is the one person of the note. Otherwise it is `unknown`, never silently the owner. With
   several people they stand in the event's `of`.
-* Thinking, when it drains instead of the memory worker, is told the same in its prompt.
+* Thinking, when it drains instead of the memory worker, is told the same in its prompt
+  (`src/alice_thinking/prompts/prelude.md`). There it is an instruction: code doesn't check its edits.
 
 ## What stays without
 

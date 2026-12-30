@@ -410,6 +410,27 @@ def test_a_job_may_no_more_than_the_turn_that_began_it(world, lock):
     asyncio.run(go())
 
 
+def test_their_job_moves_no_note_further_out_also_while_the_lock_is_off(world):
+    """Both gates hold for it: this one, and that of core.note_fields.widens."""
+    w = world(False)
+    w.note.write_text("---\nof: owner\nring: home\n---\n\nx\n")
+    w.tries = [("Write", {"file_path": str(w.note), "content": "---\nof: owner\nring: public\n---\n\nx\n"})]
+
+    async def go():
+        async def start(spec):
+            w.inside = None
+            await w.daemon._pretooluse_hook({"tool_name": "Agent", "tool_input": {"description": "look", "prompt": "look"}}, "t", None)
+
+        w.inside = start
+        await _dispatch.handle_signal(w.ctx, [_signal(FRIEND, ASKED)])
+        w.got.clear()
+        await next(iter(w.daemon._subagent_tasks.values()))
+        assert "from home to public" in w.got["Write"]
+        assert [n["person"] for n in w.noticed()] == ["friend"] * len(w.noticed()) and w.noticed()
+
+    asyncio.run(go())
+
+
 def test_the_owners_job_is_free(world):
     w = world(True)
     d = w.daemon
@@ -422,7 +443,7 @@ def test_the_owners_job_is_free(world):
         w.inside = start
         await _dispatch.handle_signal(w.ctx, [_signal(OWNER, ASKED)])
         await next(iter(d._subagent_tasks.values()))
-        assert "PreToolUse" not in w.specs[-1].hooks and d._queue.get_nowait().other is None
+        assert w.got and not any(w.got.values()) and d._queue.get_nowait().other is None
 
     asyncio.run(go())
 

@@ -1,31 +1,44 @@
-"""Whose a note is, and where it was heard: the fields ``of``, ``heard`` and ``group``.
+"""Whose a note is, where it was heard, and how far out it may go.
 
 * ``of``: the principal id of the person (a list when there were several), :data:`SYSTEM` when
   nobody was behind it, :data:`UNKNOWN` for somebody she couldn't tell.
 * ``heard``: one of :data:`HEARD` (in the vault a list, when notes came together).
 * ``group``: which group, when it was one.
+* ``ring``: how far out it may go, one name of the ordered list in ``note_rings.yaml``. The model
+  chooses it, and it is checked. None, or none of these: the innermost, only the person in ``of``.
+* ``between_us``: they said so. Always the innermost ring, and ``confidential: true`` beside it, by
+  which :mod:`alice_speaking.outbound_privacy` knows a confidence.
 
-They only record. Nothing here hides or refuses anything. A note without them is an old one, or was
+A ring only ever moves inwards: in a merge the innermost wins, and an edit that would move it out is
+refused (:func:`widens`). Outwards goes only by those in ``of`` (:func:`moved_out`).
+
+They only record: nothing is hidden by them. A note without them is an old one, or was
 written past the code that sets them: nobody guesses whose it is (``docs/components/note_owner.md``).
 """
 
 from __future__ import annotations
 
+import functools
 import json
+import logging
 import pathlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping
 
 SYSTEM = "system"
 UNKNOWN = "unknown"
 #: From the least company to the most.
 HEARD = ("system", "alone", "game", "voice", "call", "group")
-KEYS = ("of", "heard", "group")
+_LISTS = ("of", "heard", "group")
+KEYS = (*_LISTS, "ring", "between_us", "confidential")
+RINGS_FILE = pathlib.Path(__file__).with_name("note_rings.yaml")
+
+log = logging.getLogger(__name__)
 
 _PLAIN = re.compile(r"[A-Za-z_][\w.-]*")
 _NOT_A_STRING = frozenset({"true", "false", "null", "yes", "no", "on", "off", "y", "n"})
-_FIELD = re.compile(r"^(of|heard|group)\s*:")
+_FIELD = re.compile(rf"^({'|'.join(KEYS)})\s*:")
 
 
 def _scalar(value: str) -> str:
@@ -44,6 +57,53 @@ def _values(raw: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(s for x in items if (s := str(x).strip().strip("\"'"))))
 
 
+@dataclass(frozen=True)
+class Ring:
+    name: str
+    who: str = ""
+    examples: tuple[str, ...] = ()
+
+
+@functools.cache
+def _rings_file() -> tuple[tuple[Ring, ...], str]:
+    import yaml
+
+    try:
+        doc = yaml.safe_load(RINGS_FILE.read_text(encoding="utf-8"))
+        rings = tuple(Ring(str(r["name"]), str(r["who"]), tuple(map(str, r["examples"]))) for r in doc["rings"])
+        names = [r.name for r in rings]
+        if rings and doc["nobody_told"] in names and len(set(names)) == len(names):
+            return rings, doc["nobody_told"]
+        log.error("%s doesn't hold together: every note counts as personal", RINGS_FILE)
+    except (OSError, yaml.YAMLError, KeyError, TypeError):
+        log.exception("%s can't be used: every note counts as personal", RINGS_FILE)
+    return (Ring("personal"),), "personal"
+
+
+def rings() -> tuple[Ring, ...]:
+    """Innermost first."""
+    return _rings_file()[0]
+
+
+def _names() -> list[str]:
+    return [r.name for r in rings()]
+
+
+def checked_ring(raw: Any) -> str:
+    """``raw`` if it is a ring, else "" (the default then holds: :attr:`NoteFields.effective_ring`)."""
+    name = raw.strip().lower() if isinstance(raw, str) else ""
+    return name if name in _names() else ""
+
+
+def innermost(*names: str) -> str:
+    return min(names, key=_names().index)
+
+
+def yes(raw: Any) -> bool:
+    """A mark is set, however it is written. In doubt it is."""
+    return bool(raw) and str(raw).strip().lower() not in ("", "false", "no", "0", "none", "null")
+
+
 def _together(a: tuple[str, ...], b: tuple[str, ...]) -> tuple[str, ...]:
     both = tuple(dict.fromkeys((*a, *b)))
     return tuple(x for x in both if x != SYSTEM) or both
@@ -54,26 +114,58 @@ class NoteFields:
     of: tuple[str, ...] = ()
     heard: tuple[str, ...] = ()
     group: tuple[str, ...] = ()
+    #: As it was given; "" if it wasn't, or isn't a ring.
+    ring: str = ""
+    between_us: bool = False
 
     def __bool__(self) -> bool:
-        return bool(self.of or self.heard)
+        return self != NoteFields()
+
+    @property
+    def people(self) -> tuple[str, ...]:
+        return tuple(p for p in self.of if p not in (SYSTEM, UNKNOWN))
+
+    @property
+    def effective_ring(self) -> str:
+        if self.between_us:
+            return rings()[0].name
+        return self.ring or (rings()[0].name if self.people else _rings_file()[1])
+
+    @property
+    def personal(self) -> bool:
+        return self.effective_ring == rings()[0].name
+
+    def told(self, ring: Any = None, between_us: Any = False) -> "NoteFields":
+        """With what the model says about it."""
+        return replace(self, ring=checked_ring(ring), between_us=yes(between_us))
 
     def plus(self, other: "NoteFields") -> "NoteFields":
-        """Both in one note: everybody is listed."""
-        return NoteFields(*(_together(getattr(self, k), getattr(other, k)) for k in KEYS))
+        """Both in one note: everybody is listed, and the innermost ring wins."""
+        ring = innermost(self.effective_ring, other.effective_ring) if self.ring or other.ring else ""
+        return NoteFields(*(_together(getattr(self, k), getattr(other, k)) for k in _LISTS), ring=ring,
+                          between_us=self.between_us or other.between_us)
+
+    def may_join(self, other: "NoteFields") -> bool:
+        """May the two become one note? Not what is personal, with anything of somebody else's."""
+        return bool(self.of) and set(self.of) == set(other.of) or not (self.personal or other.personal)
 
     def as_dict(self) -> dict[str, Any]:
         """For a frontmatter mapping or a JSON note."""
-        found = {k: getattr(self, k) for k in KEYS if getattr(self, k)}
-        return {k: v[0] if len(v) == 1 else list(v) for k, v in found.items()}
+        found = {k: getattr(self, k) for k in _LISTS if getattr(self, k)}
+        out: dict[str, Any] = {k: v[0] if len(v) == 1 else list(v) for k, v in found.items()}
+        if self.of or self.ring or self.between_us:
+            out["ring"] = self.effective_ring
+        if self.between_us:
+            out.update(between_us=True, confidential=True)
+        return out
 
     def lines(self) -> str:
         """Frontmatter lines, each with its newline; "" without fields."""
         out = ""
-        for k in KEYS:
-            values = [_scalar(v) for v in getattr(self, k)]
-            if values:
-                out += f"{k}: {values[0] if len(values) == 1 else '[' + ', '.join(values) + ']'}\n"
+        for k, v in self.as_dict().items():
+            if isinstance(v, list):
+                v = "[" + ", ".join(map(_scalar, v)) + "]"
+            out += f"{k}: {'true' if v is True else v if v[:1] == '[' else _scalar(v)}\n"
         return out
 
     @property
@@ -88,13 +180,14 @@ NOBODY_KNOWS = NoteFields(of=(UNKNOWN,), heard=(SYSTEM,))
 
 
 def read(frontmatter: Mapping[str, Any]) -> NoteFields:
-    return NoteFields(*(_values(frontmatter.get(k)) for k in KEYS))
+    marked = yes(frontmatter.get("between_us")) or yes(frontmatter.get("confidential"))
+    return NoteFields(*(_values(frontmatter.get(k)) for k in _LISTS), ring=checked_ring(frontmatter.get("ring")), between_us=marked)
 
 
 def added_to(page: NoteFields, note: NoteFields) -> NoteFields:
     """What ``page`` carries once ``note`` is part of it. An old page stays without an owner: with
     only the new name on it, it would look as if it were all that person's."""
-    return page.plus(note if note.of else NoteFields(of=(UNKNOWN,), heard=note.heard)) if page.of else page
+    return page.plus(note if note.of else replace(note, of=(UNKNOWN,))) if page.of else page
 
 
 def made_from(notes: Iterable[NoteFields]) -> NoteFields:
@@ -136,6 +229,74 @@ def stamped(text: str, fields: NoteFields) -> str:
     return "\n".join(["---", *_without(front), *fields.lines().splitlines(), *rest])
 
 
+def _head(text: str) -> NoteFields:
+    front, _rest = _frontmatter(text)
+    return read(_parsed(front))
+
+
+def chosen(text: str) -> tuple[str, bool]:
+    """The ring and the mark a note written as a file has given itself."""
+    said = _head(text)
+    return said.ring, said.between_us
+
+
+def _parsed(front: list[str]) -> dict[str, Any]:
+    """The fields of these frontmatter lines, also as a list over several lines."""
+    out: dict[str, Any] = {}
+    key = ""
+    for line in front:
+        if m := _FIELD.match(line):
+            key = m[1]
+            out[key] = line[m.end():].split(" #")[0].strip().strip("\"'") if "[" not in line else line[m.end():].strip()
+        elif key and line.strip().startswith("- "):
+            out[key] = [*(out[key] or ()), line.strip()[2:]]
+        elif line[:1].strip():
+            key = ""
+    return out
+
+
+def widens(before: str, after: str) -> str:
+    """Why the note may not be changed from ``before`` to ``after`` by anybody but those who told it,
+    or "". An old note counts as :func:`_rings_file`'s ``nobody_told``."""
+    old, new = _head(before), _head(after)
+    if innermost(old.effective_ring, new.effective_ring) != old.effective_ring:
+        return ""                                     # inwards
+    if old.effective_ring != new.effective_ring:
+        return f"it would move the note out from {old.effective_ring} to {new.effective_ring}"
+    if old.between_us and not new.between_us:
+        return "it would take off that this was said between the two of you"
+    if old.personal and set(old.of) != set(new.of):
+        return "it is personal, and it would become somebody else's"
+    return ""
+
+
+def moved_in(text: str, ring: str = "", *, between_us: bool = False) -> str:
+    """The note in a ring further in. Anybody may."""
+    old = _head(text)
+    new = replace(old, ring=checked_ring(ring) or old.effective_ring, between_us=old.between_us or between_us)
+    if innermost(old.effective_ring, new.effective_ring) != new.effective_ring:
+        raise PermissionError(f"{ring} is further out than {old.effective_ring}")
+    return stamped(text, new)
+
+
+def moved_out(text: str, ring: str, asked_by: Iterable[str]) -> str:
+    """The note in a ring further out, no longer between us, because the person who told it asks. If
+    several did, all of them. ``asked_by``: principal ids, from a sign-in or a turn, never from a model.
+
+    Nothing calls this yet: there is no page for it."""
+    old = _head(text)
+    if not checked_ring(ring):
+        raise ValueError(f"no such ring: {ring}")
+    if not old.people or set(old.of) != set(old.people) or not set(old.of) <= set(asked_by):
+        raise PermissionError("only those who told it can move it out")
+    return stamped(text, replace(old, ring=checked_ring(ring), between_us=False))
+
+
+def explained() -> str:
+    """The rings, for a prompt or a tool's description."""
+    return "\n".join(f"- {r.name}: {r.who}. For example: " + "; ".join(f'"{x}"' for x in r.examples) for r in rings())
+
+
 def owner_names(mind: pathlib.Path) -> frozenset[str]:
     """How the owner may stand in ``of``: principal id and name, in lower case. Empty if it can't be
     told; the owner is then named like everybody else."""
@@ -158,9 +319,14 @@ def owner_names(mind: pathlib.Path) -> frozenset[str]:
 
 
 def named(fields: NoteFields, owner: frozenset[str]) -> str:
-    """What goes behind a line in a daily or an existing note: `` (pat)``. "" if it is the owner's,
-    nobody's, or from an old note."""
+    """What goes behind a line in a daily or an existing note: `` (pat, home)``. The owner isn't named,
+    nor the innermost ring: a line without one belongs there, like a note. "" for an old note."""
     people = [p for p in fields.of if p != SYSTEM]
-    if not people or all(p.lower() in owner for p in people):
-        return ""
-    return f" ({', '.join('somebody unknown' if p == UNKNOWN else p for p in people)})"
+    if all(p.lower() in owner for p in people):
+        people = []
+    marks = ["somebody unknown" if p == UNKNOWN else p for p in people]
+    if fields.between_us:
+        marks.append("between us")
+    elif (fields.of or fields.ring) and not fields.personal:
+        marks.append(fields.effective_ring)
+    return f" ({', '.join(marks)})" if marks else ""

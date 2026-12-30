@@ -240,7 +240,7 @@ def test_a_job_is_of_the_person_it_was_started_for(noting, monkeypatch):
 
     asyncio.run(go())
     box = d.cfg.mind_dir / "inner" / "notes"
-    theirs = {"of": "partner", "heard": "group", "group": GROUP}
+    theirs = {"of": "partner", "heard": "group", "group": GROUP, "ring": "personal"}
     assert read(split_frontmatter((box / "from-the-job.md").read_text())[0]).as_dict() == theirs
     (box / "from-the-job.md").unlink()
     asyncio.run(_dispatch.handle_background_task_complete(noting.ctx, done[0]))
@@ -295,7 +295,7 @@ def test_a_note_written_as_a_file_is_stamped(noting, tool, key):
         asyncio.run(hook(p))
     for name in ("a.md", "b.md"):
         fm, body = split_frontmatter((box / name).read_text())
-        assert read(fm).as_dict() == {"of": "friend", "heard": "alone"}, name
+        assert read(fm).as_dict() == {"of": "friend", "heard": "alone", "ring": "personal"}, name
         assert body.strip() in ("soup", "just text")
     assert elsewhere.read_text() == "other"
 
@@ -325,7 +325,7 @@ def test_a_private_call_leaves_no_note_as_before(phone, owner, folder):  # noqa:
     assert seen["none"] == []
     [path] = notes_in(owner)
     fm, _ = split_frontmatter(path.read_text())
-    assert read(fm).as_dict() == {"of": "owner", "heard": "call"} and "marzipan" not in path.read_text()
+    assert read(fm).as_dict() == {"of": "owner", "heard": "call", "ring": "personal"} and "marzipan" not in path.read_text()
 
 
 @pytest.mark.parametrize("mode", ["fireside", "table", "conversation"])
@@ -350,9 +350,9 @@ def mind(tmp_path):
     return root
 
 
-PAT = "of: partner\nheard: alone\n"
-MINE = "of: owner\nheard: voice\n"
-BOTH = "of: [owner, partner]\nheard: group\ngroup: \"R3JvdXA=\"\n"
+PAT = "of: partner\nheard: alone\nring: home\n"
+MINE = "of: owner\nheard: voice\nring: home\n"
+BOTH = "of: [owner, partner]\nheard: group\ngroup: \"R3JvdXA=\"\nring: home\n"
 
 
 def drained(mind, front, body="had pancakes", name="n.md"):
@@ -368,16 +368,19 @@ def daily(mind):
 
 
 @pytest.mark.parametrize("front, subject, behind", [
-    (MINE, "owner", ""), (PAT, "partner", " (partner)"), (BOTH, "unknown", " (owner, partner)"),
-    ("of: unknown\nheard: voice\n", "unknown", " (somebody unknown)"), ("of: system\nheard: system\n", "unknown", ""),
-    ("", "unknown", ""), ('principal: "Pat"\n', "unknown", ""), (PAT + "subject: sam\n", "sam", " (partner)"),
+    (MINE, "owner", " (home)"), (PAT, "partner", " (partner, home)"), (BOTH, "unknown", " (owner, partner, home)"),
+    ("of: owner\nheard: alone\n", "owner", ""), ("of: partner\nheard: alone\n", "partner", " (partner)"),
+    ("of: partner\nring: home\nbetween_us: true\n", "partner", " (partner, between us)"),
+    ("of: unknown\nheard: voice\n", "unknown", " (somebody unknown, parents)"), ("of: system\nheard: system\n", "unknown", " (parents)"),
+    ("", "unknown", ""), ('principal: "Pat"\n', "unknown", ""), (PAT + "subject: sam\n", "sam", " (partner, home)"),
 ])
 @pytest.mark.parametrize("tag", ["meal", "workout", "weight", "reminder"])
 def test_an_event_is_the_persons(mind, tag, front, subject, behind):
     drained(mind, f"tag: {tag}\nnote_type: fleeting\n{front}")
     [row] = map(json.loads, (mind / "memory/events.jsonl").read_text().splitlines())
     assert row["subject"] == subject and row.get("of") == (["owner", "partner"] if front == BOTH else None)
-    assert not {"of", "heard", "group"} & row["data"].keys()
+    assert not {"of", "heard", "group", "ring", "between_us", "confidential"} & row["data"].keys()
+    assert ("confidential" in row, "between_us" in row) == (("between_us" in front),) * 2
     assert daily(mind).endswith(f"{tag}: had pancakes{behind}")
 
 
@@ -399,8 +402,8 @@ def test_events_there_are_stay_as_they_are(mind):
 @pytest.mark.parametrize("tag", ["log", "noise"])
 def test_a_line_in_the_daily_names_the_person(mind, tag):
     drained(mind, f"tag: {tag}\n{PAT}")
-    assert daily(mind).endswith("had pancakes (partner)")
-    drained(mind, f"tag: {tag}\n{MINE}")
+    assert daily(mind).endswith("had pancakes (partner, home)")
+    drained(mind, f"tag: {tag}\nof: owner\nheard: alone\n")
     assert daily(mind).endswith("had pancakes")
 
 
@@ -414,9 +417,9 @@ def test_a_new_vault_note_has_the_fields(mind, tag, where, front):
 
 
 @pytest.mark.parametrize("page, added, after", [
-    (PAT, MINE, "of: [partner, owner]\nheard: [alone, voice]\n"),
+    (PAT, MINE, "of: [partner, owner]\nheard: [alone, voice]\nring: home\n"),
     (MINE, MINE, MINE),
-    (MINE, "", "of: [owner, unknown]\nheard: voice\n"),
+    (MINE, "", "of: [owner, unknown]\nheard: voice\nring: parents\n"),
     ("", PAT, ""),                                               # an old page stays without an owner
 ])
 def test_adding_to_a_page_lists_everybody(mind, page, added, after):
@@ -426,45 +429,45 @@ def test_adding_to_a_page_lists_everybody(mind, page, added, after):
     fm, body = split_frontmatter(target.read_text())
     assert read(fm).lines() == after and fm["title"] == "Barn" and "Old text." in body
     [heading] = [x for x in body.splitlines() if x.startswith("## Update")]
-    assert heading.endswith("(from n.md)" + (" (partner)" if added == PAT else ""))
+    assert heading.endswith("(from n.md)" + (" (partner, home)" if added == PAT else " (home)" if added else ""))
 
 
 def test_merging_splitting_and_combining_keep_it(mind):
     research = mind / "cortex-memory/research"
-    for name, of in (("red-barn-door", PAT), ("red-barn-doors", MINE)):
+    for name, of in (("red-barn-door", PAT), ("red-barn-doors", MINE.replace("home", "parents"))):
         (research / f"{name}.md").write_text(f"---\ntitle: The red barn door\ncreated: 2026-01-01\n{of}---\n\n{name}\n")
     assert stage_c.dedupe_merge(mind, 5, None) == 1
     [left] = research.glob("*.md")
     fm, body = split_frontmatter(left.read_text())
-    assert set(read(fm).of) == {"owner", "partner"} and "## Merged from" in body
+    assert set(read(fm).of) == {"owner", "partner"} and "## Merged from" in body and fm["ring"] == "parents"
 
     left.write_text(f"---\ntitle: T\n{PAT}---\n\n## One\n\n" + "x\n" * 200 + "\n## Two\n\n" + "y\n" * 200)
     assert stage_c._atomize_one(left, vault=mind / "cortex-memory", today_iso="2026-01-02", journal_path=None, slug_index={},
                                 disambiguate_on_collision=False)
     assert len(list(research.glob("*.md"))) == 3
-    assert all(read(split_frontmatter(p.read_text())[0]).of == ("partner",) for p in research.glob("*.md"))
+    assert all(read(split_frontmatter(p.read_text())[0]).lines() == PAT for p in research.glob("*.md"))
 
-    fields = {"a": {"of": "partner", "heard": "alone"}, "b": {"of": ["owner"], "heard": "call"}}
+    fields = {"a": {"of": "partner", "heard": "alone", "ring": "friends"}, "b": {"of": ["owner"], "heard": "call", "ring": "home"}}
     text = stage_d._build_synthesis_note(title="T", body="b", note_a_stem="a", note_b_stem="b", note_a_fm=fields["a"],
                                          note_b_fm=fields["b"], today=datetime.date(2026, 1, 2))
-    assert read(split_frontmatter(text)[0]) == NoteFields(("partner", "owner"), ("alone", "call"))
+    assert read(split_frontmatter(text)[0]) == NoteFields(("partner", "owner"), ("alone", "call"), ring="home")
 
 
 def test_the_other_drain_copies_them_whatever_the_model_writes(mind):
-    whose, today = NoteFields(("partner",), ("alone",)), datetime.date(2026, 1, 2)
+    whose, today = NoteFields(("partner",), ("alone",), ring="home"), datetime.date(2026, 1, 2)
 
     def apply(action):
         steps.apply_action(action, mind_dir=mind, today=today, whose=whose)
 
     page = pathlib.Path("cortex-memory/research/x.md")
-    apply(PromoteToVault(target_path=page, new_content="---\ntitle: X\nof: owner\n---\n\nText\n"))
+    apply(PromoteToVault(target_path=page, new_content="---\ntitle: X\nof: owner\nring: public\n---\n\nText\n"))
     assert read(split_frontmatter((mind / page).read_text())[0]) == whose
     steps.apply_action(PromoteToVault(target_path=page, new_content="More\n"), mind_dir=mind, today=today,
-                       whose=NoteFields(("owner",), ("alone",)))
+                       whose=NoteFields(("owner",), ("alone",), ring="family"))
     fm, body = split_frontmatter((mind / page).read_text())
-    assert read(fm).of == ("partner", "owner") and body.count("---") == 0
+    assert read(fm).of == ("partner", "owner") and fm["ring"] == "home" and body.count("---") == 0
     apply(AppendToDaily(line="ate soup"))
-    assert (mind / "cortex-memory/dailies/2026-01-02.md").read_text() == "- ate soup (partner)\n"
+    assert (mind / "cortex-memory/dailies/2026-01-02.md").read_text() == "- ate soup (partner, home)\n"
     apply(CreateConflictNote(slug="s", body="Odd"))
     [conflict] = (mind / "cortex-memory/conflicts").glob("*.md")
     assert read(split_frontmatter(conflict.read_text())[0]) == whose
@@ -489,24 +492,24 @@ def test_programs_say_that_nobody_is_behind_it(tmp_path):
     now = datetime.datetime(2026, 1, 2)
     texts = [render_study_hint_note_body({"number": 1, "title": "t", "body": "b"}),
              verify.write_conflict_note(tmp_path, "b", now=now).read_text()]
-    assert all(read(split_frontmatter(t)[0]) == BY_SYSTEM for t in texts)
-    assert read(json.loads(backup.append_backup_note(tmp_path, {"a": 1}, now=now).read_text())) == BY_SYSTEM
+    assert all(read(split_frontmatter(t)[0]).lines() == BY_SYSTEM.lines() for t in texts)
+    assert read(json.loads(backup.append_backup_note(tmp_path, {"a": 1}, now=now).read_text())).lines() == BY_SYSTEM.lines()
     assert BY_SYSTEM.lines() in github.write_note(tmp_path, "s", "b").read_text().split("\n\n")[0] + "\n"
 
 
 def test_awkward_names_survive():
     import yaml
 
-    odd = NoteFields(("true", "a b", 'x"y\nof: owner', "1000"), ("group",), ("a+/b=",))
+    odd = NoteFields(("true", "a b", 'x"y\nof: owner', "1000"), ("group",), ("a+/b=",), "home")
     text = stamped("---\ntitle: T\nof: z\n---\nbody", odd)
-    clean = NoteFields(("true", "a b", "xyof: owner", "1000"), ("group",), ("a+/b=",))
+    clean = NoteFields(("true", "a b", "xyof: owner", "1000"), ("group",), ("a+/b=",), "home")
     assert read(split_frontmatter(text)[0]) == clean == read(yaml.safe_load(text.split("---")[1]))
     assert stamped(text, clean) == text
 
 
 def test_putting_fields_together():
     pat, me, old = NoteFields(("pat",), ("alone",)), NoteFields(("me",), ("call",)), NoteFields()
-    assert added_to(pat, BY_SYSTEM) == pat and BY_SYSTEM.plus(pat) == pat
+    assert added_to(pat, BY_SYSTEM) == pat == BY_SYSTEM.plus(pat)
     assert added_to(old, pat) == old
     assert made_from([old, pat]).of == ("pat", "unknown") and made_from([old, old]) == old and made_from([me, me]) == me
     assert (pat.person, pat.plus(me).person, BY_SYSTEM.person, old.person) == ("pat", "unknown", "unknown", "unknown")
@@ -534,8 +537,8 @@ def test_the_count_reads_only_and_names_nobody(mind):
                               capture_output=True, text=True, check=True).stdout
 
     found = json.loads(count("--json"))
-    assert found["waiting"] == {"one person": 1, "without": 1, "system": 2, "unreadable": 1, "heard alone": 1, "heard system": 2}
-    assert found["vault/research"] == {"several": 1, "heard group": 1} and found["events"] == {"one person": 1, "unknown": 1}
+    assert found["waiting"] == {"one person": 1, "without": 1, "system": 2, "unreadable": 1, "heard alone": 1, "heard system": 2, "ring home": 1, "ring parents": 2}
+    assert found["vault/research"] == {"several": 1, "heard group": 1, "ring home": 1} and found["events"] == {"one person": 1, "unknown": 1}
     text = count()
     assert "waiting: 3 with, 1 without" in text and "partner" not in text and "Private" not in text
     assert before == {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in mind.rglob("*") if p.is_file()}
