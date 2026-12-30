@@ -448,7 +448,7 @@ def test_a_draft_survives_a_restart_but_not_a_change_on_the_disk(world):
     async def day() -> None:
         w.home = [draft]
         await w.says(OWNER, "tell them")
-        path = w.d.wall.drafts._path
+        path = w.d.wall.drafts._file._path
         w.d.wall.drafts._all = None                                  # a restart
         assert [x.over.text for x in w.d.wall.drafts.all] == ["Dinner is at six."]
         path.write_text(path.read_text().replace("six", "nine"))

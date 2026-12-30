@@ -95,7 +95,8 @@ class Box:
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1", "TERM": "dumb",
                 "GIT_AUTHOR_NAME": f"agent for {self.subject.name}", "GIT_AUTHOR_EMAIL": "agent@localhost",
                 "GIT_COMMITTER_NAME": f"agent for {self.subject.name}", "GIT_COMMITTER_EMAIL": "agent@localhost",
-                "GIT_TERMINAL_PROMPT": "0",
+                # /etc/gitconfig can't be read in here, and git gives up over that where there is one.
+                "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
             },
         }
 

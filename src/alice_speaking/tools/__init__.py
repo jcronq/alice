@@ -37,6 +37,7 @@ from . import (
     inner,
     memory,
     messaging,
+    moving_out as moving_out_tool,
     search_notes,
     subject_agents as subject_agents_tool,
     workers,
@@ -142,6 +143,7 @@ def build(
     refuses: Optional[Callable[[str, dict], str]] = None,
     subject_agents: Optional[subject_agents_tool.Agents] = None,
     wall: Optional[wall_tool.Wall] = None,
+    moving_out: Optional[moving_out_tool.Asks] = None,
 ) -> tuple[
     dict[str, McpSdkServerConfig],
     list[str],
@@ -216,6 +218,8 @@ def build(
         tool_list.extend(subject_agents_tool.build(subject_agents))
     if wall is not None:
         tool_list.extend(wall_tool.build(wall))
+    if moving_out is not None:
+        tool_list.extend(moving_out_tool.build(moving_out))
     if refuses is not None:
         # The daemon's gate has asked already. Not every harness has one.
         tool_list = [_asks_first(t, refuses) for t in tool_list]

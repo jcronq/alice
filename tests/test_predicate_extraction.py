@@ -353,7 +353,7 @@ def test_redos_budget_bounded(mind: pathlib.Path, tmp_path: pathlib.Path) -> Non
 # ---------- indexer produces v3 schema ----------
 
 
-def test_build_index_produces_schema_v3_with_typed_edges(mind: pathlib.Path) -> None:
+def test_build_index_produces_the_schema_with_typed_edges(mind: pathlib.Path) -> None:
     _drop_note(mind, "reference", "root", "just a note")
     db = _build_db(mind)
     conn = sqlite3.connect(str(db))
@@ -366,7 +366,7 @@ def test_build_index_produces_schema_v3_with_typed_edges(mind: pathlib.Path) -> 
         ).fetchall()
     finally:
         conn.close()
-    assert version == 3
+    assert version == build_index.SCHEMA_VERSION
     assert rows == [("typed_edges",)]
 
 

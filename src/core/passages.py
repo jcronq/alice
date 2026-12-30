@@ -21,13 +21,14 @@ inner ring wins.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 from dataclasses import dataclass, replace
 from typing import Iterable, Optional
 
 from core import note_fields
-from core.note_fields import NoteFields, SYSTEM, UNKNOWN, checked_ring, innermost, line_fields, rings
+from core.note_fields import NoteFields, SYSTEM, UNKNOWN, checked_ring, innermost, line_fields, rings, who_decides
 
 KIND = "[!told]"
 BETWEEN_US = "between us"
@@ -244,19 +245,111 @@ def innermost_fields(text: str) -> Optional[NoteFields]:
     return now
 
 
-def for_the_page(text: str) -> str:
-    """The page without what is meant for fewer people than it is. As it is, if it doesn't say."""
-    page = page_fields(text)
-    if page is None:
-        return text
-    lines: list[Optional[str]] = list(text.split("\n"))
-    for p in read(text):
-        if p.fields != page and not (p.fields and not p.fields.personal and innermost(p.ring, page.effective_ring) == page.effective_ring):
-            lines[p.first - 1:p.last] = [None] * (p.last - p.first + 1)
-    return "\n".join(x for x in lines if x is not None)
+def combined(*texts: str) -> tuple[NoteFields, list[str]]:
+    """For a new page made from these: what it carries, and what of each may go into it, marks and all.
+
+    Everything goes in, and the new page is in the innermost ring of it all. Whoever told a part of it may know the
+    whole only by their ring, unless they told all of it. What is personal goes in only if all the rest is of the
+    same people: else it stays out, and so does a passage that can't be read."""
+    pages = [page_fields(t) for t in texts]
+    base = note_fields.made_from(p or NoteFields() for p in pages)
+    if not any(_ANY_MARK.search(t) for t in texts):
+        return base, list(texts)
+    found = [read(t) for t in texts]
+    everything = [*pages, *(p.fields for ps in found for p in ps if not p.broken)]
+    of = set(everything[0].of) if everything[0] else set()
+    alike = bool(of) and UNKNOWN not in of and all(f is not None and set(f.of) == of for f in everything)
+    theirs = next((set(p.of) for p in pages if p is not None and p.personal), None)
+
+    def goes_in(p: Passage) -> bool:
+        if p.broken:
+            return False
+        if alike:
+            return True
+        return p.fields is None or not p.fields.personal if theirs is None else p.fields is not None and set(p.fields.of) == theirs
+
+    out, parts, marked = [], [p or NoteFields() for p in pages], False
+    for text, ps in zip(texts, found):
+        lines: list[Optional[str]] = list(text.split("\n"))
+        for p in ps:
+            if goes_in(p):
+                parts.append(p.fields or NoteFields())
+                marked = marked or p.marked
+            else:
+                lines[p.first - 1:p.last] = [None] * (p.last - p.first + 1)
+        out.append("\n".join(x for x in lines if x is not None))
+    if not marked:
+        return base, out
+    whole = parts[0]
+    for f in parts[1:]:
+        whole = whole.plus(f)
+    told_all = [x for x in whole.of if x != UNKNOWN and all(x in f.of for f in parts)]
+    everybody = {x for f in parts for x in f.of or (UNKNOWN,)}
+    ring = innermost(*(f.effective_ring for f in parts))
+    return replace(whole, of=(*told_all, *((UNKNOWN,) if everybody - set(told_all) else ())), ring=ring), out
 
 
 # -- changes ------------------------------------------------------------------------
+
+
+def key(p: Passage) -> str:
+    """This passage and no other: its words and its whole mark."""
+    f = p.fields or NoteFields()
+    return hashlib.sha256("\n".join((f.effective_ring, str(f.between_us), *f.of, p.day, p.note, "", p.text)).encode()).hexdigest()
+
+
+def title_of(text: str) -> str:
+    front, _rest = note_fields._frontmatter(text)
+    return next((m[1].strip().strip("\"'") for line in front if (m := re.match(r"title\s*:(.*)", line))), "")
+
+
+def unmarked(text: str) -> str:
+    """What of the page goes by its own fields: its title and all that has no mark."""
+    front, rest = note_fields._frontmatter(text)
+    title = title_of(text)
+    lines: list[Optional[str]] = list(text.split("\n"))
+    for p in read(text):
+        if p.marked:
+            lines[p.first - 1:p.last] = [None] * (p.last - p.first + 1)
+    body = "\n".join(x for x in lines[len(front) + 2 if rest else 0:] if x is not None)
+    return "\n\n".join(x for x in (title, re.sub(r"\n{3,}", "\n\n", body).strip()) if x)
+
+
+def page_key(text: str) -> str:
+    """The page as :func:`key`: by its fields and :func:`unmarked`. Not by dates and counters, which change by themselves."""
+    return hashlib.sha256(f"{(page_fields(text) or NoteFields()).lines()}\n{unmarked(text)}".encode()).hexdigest()
+
+
+def whole_key(text: str) -> str:
+    """A note that isn't filed yet, to the letter: nothing in it is a mark."""
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def moved_out(text: str, which: str, ring: str, asked_by: Iterable[str], owner: str = "") -> str:
+    """The page with the one passage ``which`` (:func:`key`) in a ring further out, no longer between us. Everything else has to
+    stay exactly as it is. The rest as :func:`core.note_fields.moved_out`."""
+    before = read(text)
+    at = [i for i, p in enumerate(before) if p.marked and not p.broken and key(p) == which]
+    if len(at) != 1:
+        raise LookupError("the passage isn't there any more as it was")
+    p = before[at[0]]
+    lines = text.split("\n")
+    found = _HEAD.search(lines[p.first - 1])
+    fields = p.fields or CLOSED
+    if not checked_ring(ring) or innermost(fields.effective_ring, ring) != fields.effective_ring or checked_ring(ring) == fields.effective_ring:
+        raise ValueError(f"not further out: {ring}")
+    if not (needed := who_decides(fields, owner)) or not needed <= set(asked_by):
+        raise PermissionError("only those who told it can move it out")
+    if found is not None:
+        head = lines[p.first - 1]
+        lines[p.first - 1] = f"{head[:found.start('ring')]}{checked_ring(ring)}{head[found.end('ring'):]}"
+    after = "\n".join(lines)
+    now = read(after)
+    want = replace(fields, ring=checked_ring(ring), between_us=False)
+    if len(now) != len(before) or any(
+            (n.text, n.fields) != (b.text, want if i == at[0] else b.fields) for i, (b, n) in enumerate(zip(before, now))):
+        raise ValueError("it can't be moved out by itself: something else on the page depends on it, or holds it in")
+    return after
 
 
 def _words(line: str) -> str:
@@ -334,4 +427,5 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["CLOSED", "KIND", "Passage", "block", "defused", "for_the_page", "innermost_fields", "is_open", "page_fields", "read", "refuses", "tighter", "widens"]
+__all__ = ["CLOSED", "KIND", "Passage", "block", "defused", "combined", "innermost_fields", "is_open", "key", "moved_out", "page_fields", "page_key", "read", "refuses", "tighter",
+           "title_of", "unmarked", "whole_key", "widens"]

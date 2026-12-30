@@ -26,8 +26,8 @@ name, never the position.
 * A ring only moves inwards. An edit of a note or a vault page with Alice's file tools, or a job's, that would move
   it out is refused, as is one that takes `between_us` off or gives something personal to somebody else. An old note
   counts as `parents` here.
-* Outwards only for the person in `of`, or all of them if there are several: `core.note_fields.moved_out`. There is
-  no page for it yet, so nothing calls it. What is of `unknown` or `system` can't be moved out.
+* Outwards only for the person in `of`, or all of them if there are several, by saying so to Alice; what is of `system`, for the
+  owner ([`passages.md`](passages.md#further-out)). What is of `unknown` can't be moved out.
 
 ## Who sets the others
 
@@ -62,9 +62,14 @@ talk leaves nothing. A job begun in a private conversation leaves no pending-ver
 ## On the way into the vault
 
 * A new vault note gets the note's fields. Splitting, merging and combining notes keeps them and lists everybody.
-* Together, the innermost ring wins. What is personal never becomes part of a note of other people, nor of a page
-  without `of`: a `Target:` note then becomes a note of its own beside the page, with a link. Notes that are personal and
-  of different people aren't merged or combined either.
+* Nothing goes on a page that more people may see than it (`NoteFields.may_go_on`; a page without fields counts as
+  `parents`): a `Target:` note then becomes a note of its own beside the page, with a link. With `memory_worker.mark_passages`
+  it stays on the page, as a passage with a ring of its own, unless it is personal. The other way round it goes
+  on, and the page keeps its ring. What is personal never becomes part of a note of other people, nor of a page without `of`.
+* Two notes are merged only if they are in the same ring, an old one only with an old one. A new note made of two gets the
+  innermost ring, that of its marked passages too; personal ones of different people aren't combined.
+* Nor does the name of a note stand where more people may see it: loose notes aren't linked from such a page, and it isn't
+  told that one of them corrects it.
 * Behind a line in a daily or a section heading stand the name (unless it is the owner's) and always the ring:
   `(pat, home)`, `(home)`, `(personal)`, `(pat, between us)`. A line without a ring is an old one.
 * An event carries `heard`, `ring`, `between_us` and `confidential` beside its `subject`, and what was said in `data.text`.

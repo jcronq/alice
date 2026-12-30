@@ -38,11 +38,12 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from marks import without as without_marks  # noqa: E402
 from yaml_lite import extract_wikilinks, split_frontmatter  # noqa: E402
 
 
-#: 3: whose a note is and how far out it may go (``fields_json``).
-SCHEMA_VERSION = 3
+#: 3: whose a note is and how far out it may go (``fields_json``). 4: the marks of its passages aren't searched (``search_text``).
+SCHEMA_VERSION = 4
 #: As in ``core.note_fields.KEYS``; this file needs nothing but the standard library.
 NOTE_FIELDS = ("of", "heard", "group", "ring", "between_us", "confidential")
 
@@ -96,8 +97,12 @@ CREATE TABLE notes (
     created TEXT,
     updated TEXT,
     body TEXT,
-    fields_json TEXT NOT NULL DEFAULT '{}'
+    fields_json TEXT NOT NULL DEFAULT '{}',
+    search_text TEXT            -- the body without the marks of its passages; NULL if it has none
 );
+
+CREATE VIEW notes_searched AS
+    SELECT rowid AS rowid, title, coalesce(search_text, body) AS body FROM notes;
 
 CREATE INDEX idx_notes_status ON notes(status);
 CREATE INDEX idx_notes_type ON notes(note_type);
@@ -125,10 +130,10 @@ CREATE TABLE note_metrics (
     speaking_accessed_at TEXT
 );
 
--- FTS5 external-content over notes.body
+-- FTS5 external-content over what of a note is searched
 CREATE VIRTUAL TABLE notes_fts USING fts5(
     title, body,
-    content='notes',
+    content='notes_searched',
     content_rowid='rowid',
     tokenize='porter unicode61'
 );
@@ -158,14 +163,14 @@ CREATE INDEX idx_typed_edges_type ON typed_edges(link_type);
 
 FTS_TRIGGERS_SQL = """
 CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN
-    INSERT INTO notes_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
+    INSERT INTO notes_fts(rowid, title, body) VALUES (new.rowid, new.title, coalesce(new.search_text, new.body));
 END;
 CREATE TRIGGER notes_ad AFTER DELETE ON notes BEGIN
-    INSERT INTO notes_fts(notes_fts, rowid, title, body) VALUES('delete', old.rowid, old.title, old.body);
+    INSERT INTO notes_fts(notes_fts, rowid, title, body) VALUES('delete', old.rowid, old.title, coalesce(old.search_text, old.body));
 END;
 CREATE TRIGGER notes_au AFTER UPDATE ON notes BEGIN
-    INSERT INTO notes_fts(notes_fts, rowid, title, body) VALUES('delete', old.rowid, old.title, old.body);
-    INSERT INTO notes_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
+    INSERT INTO notes_fts(notes_fts, rowid, title, body) VALUES('delete', old.rowid, old.title, coalesce(old.search_text, old.body));
+    INSERT INTO notes_fts(rowid, title, body) VALUES (new.rowid, new.title, coalesce(new.search_text, new.body));
 END;
 """
 
@@ -337,6 +342,7 @@ def collect_notes(vault: Path) -> list[dict]:
             continue
         fm, body = split_frontmatter(text)
         body = _FRONTMATTER_RE.sub("", body)
+        searched = without_marks(body)
         slug = slug_for(md, vault, colliding_stems)
         title = fm.get("title") or slug
         if isinstance(title, list):
@@ -363,9 +369,10 @@ def collect_notes(vault: Path) -> list[dict]:
             "speaking_accessed_at": fm.get("speaking_accessed_at") or None,
             "last_queried": fm.get("last_queried") or None,
             "body": body,
+            "search_text": searched if searched != body else None,
             "fields_json": json.dumps({k: fm[k] for k in NOTE_FIELDS if fm.get(k)}, ensure_ascii=False),
             "_aliases": aliases,
-            "_wikilink_targets": extract_wikilinks(body),
+            "_wikilink_targets": extract_wikilinks(searched),
             "_path_obj": md,
         }
         # Frontmatter `references:` lists declare wikilinks too (typical entry:
@@ -490,8 +497,8 @@ def build(vault: Path, db_path: Path) -> dict:
             conn.execute(
                 """
                 INSERT INTO notes(rowid, slug, path, folder, title, note_type, status,
-                                  tags_json, aliases_json, created, updated, body, fields_json)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  tags_json, aliases_json, created, updated, body, fields_json, search_text)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     idx,
@@ -507,6 +514,7 @@ def build(vault: Path, db_path: Path) -> dict:
                     r["updated"],
                     r["body"],
                     r["fields_json"],
+                    r["search_text"],
                 ),
             )
             r["rowid"] = idx

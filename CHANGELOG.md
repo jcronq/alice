@@ -38,12 +38,17 @@ features, and the first one when an update needs real work from you.
 - **Prepared, and off:** Public Alice. Guests and groups get sessions of their own that know nothing of your home, and the one you talk with can write to nobody but
   home admins. What you ask for in a group is still done, and answered there. See `docs/components/public_alice.md`.
   With `speaking.public_knows` they still know what your friends may know: what's new, your projects, what was said in that chat. See `docs/components/public_knows.md`.
-- **Prepared, and off:** each passage of a page in the notes keeps how far out it may go (`memory_worker.mark_passages`). See `docs/components/passages.md`.
+- **Prepared, and off:** each passage of a page in the notes keeps how far out it may go (`memory_worker.mark_passages`). Whoever told her something can then let it go
+  further out by saying so: she shows the exact words, and they say yes. See `docs/components/passages.md`.
 
 ### What's new
 
 - **A restart no longer swallows background work.** Jobs that were running when Alice restarts were put down as finished, and she didn't know. Now they
   count as cut off, and right after the restart she is told which ones, with what they had to do, so that she can take them up again.
+- **Her memory gets through its work again.** On a big collection of notes, tidying took longer than a run may and was broken off each time. A run now takes
+  seconds. She merges two notes only if their text is the same as well, not for a like title, and never notes that different people may see. An addition she
+  notes for a certain page (`Target: page. text`) lands on it. If her memory is on and doesn't get through for two hours, she tells you. Each step of the
+  tidying has a switch or a limit of its own: `docs/components/memory_worker.md`.
 - **Meals, workouts, weights and reminders you tell Alice are kept with what you said.** In `memory/events.jsonl` they often had nothing but
   `note_type: fleeting`; the text stood only in the daily. Now an event has the text, the fields you gave (calories, minutes, pounds), whose it is, and the
   time it happened. Older events stay as they are: `scripts/count_empty_events.py` counts them and says how many the dailies could fill again.
