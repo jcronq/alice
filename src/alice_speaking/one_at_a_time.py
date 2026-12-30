@@ -5,32 +5,48 @@ Before such a command runs, whoever wants to run it takes the :class:`Lock` and 
 until its turn is over, because a merge is followed by a deploy and a look whether it
 works. The other one is told who has it, and doesn't wait inside a tool call.
 
-It reads commands, so it is a guard against tripping over oneself, not a security
-boundary. Background workers are sessions of their own and don't pass here.
+It reads commands, and a script a command runs, so it is a guard against tripping over
+oneself, not a security boundary. What gets past it: a bare ``git push`` while on master,
+a name put together in the shell, a script on another machine or run by a program, and
+background workers, which are sessions of their own. A command that only mentions such a
+thing takes the lock too; that does no harm.
 """
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 #: The live session, as opposed to the handle of a fork.
 MAIN = "main"
 
+_END = r"(?=[\s;&|\"')]|$)"
 _COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern), what)
     for pattern, what in (
-        (r"\bgh\s+pr\s+merge\b|\bgh\s+api\b[^\n]*/pulls/\d+/merge\b", "a merge"),
-        (r"\bgit\b[^\n|;&]*\bpush\b[^\n|;&]*[\s:/](?:master|main)(?=[\s;&|\"')]|$)", "a push to master"),
-        (r"\balice-(?:deploy|update)\b", "a deploy"),
+        (r"\bgh\b[^\n|;&]*\bpr\s+(?:-\S+\s+\S+\s+)*merge\b|/pulls/[^\s/]+/merge\b|\bmergePullRequest\b", "a merge"),
+        (r"\bgit\b[^\n|;&]*\bpush\b[^\n|;&]*(?:[\s:/+\"'](?:master|main)" + _END + r"|\s--(?:all|mirror)\b)", "a push to master"),
+        # On master first, then a push that doesn't say where to.
+        (r"\bgit\b[^\n|;&]*\b(?:checkout|switch)\s+(?:master|main)" + _END + r"[\s\S]*\bgit\b[^\n|;&]*\bpush\b", "a push to master"),
+        (r"\balice-(?:deploy|update|migrate|release|hotswap-sync)\b", "a deploy"),
         (r"\breload-requested\b", "a reload"),
-        (r"\bs6-svc\b|\bsystemctl\b[^\n|;&]*\b(?:re)?(?:start|stop|load)\b", "a restart"),
-        (r"\b(?:docker|podman)\b[^\n|;&]*\b(?:restart|stop|up|down|rm)\b", "a restart"),
+        (r"\balice-(?:up|down|speaking-bounce)\b|\bs6-(?:svc|rc|svscanctl)\b", "a restart"),
+        (r"\bsystemctl\b[^\n|;&]*\b(?:re)?(?:start|stop|load|boot)\b|\bp?kill(?:all)?\b[^\n|;&]*\balice[_-]speaking\b", "a restart"),
+        (r"\b(?:docker|podman)\b[^\n|;&]*\b(?:restart|start|stop|kill|up|down|(?<!-)rm)\b", "a restart"),
     )
 )
 _TOOLS = {"request_worker_reload": "a reload", "request_cozylobe_reload": "a reload"}
+#: A script that is run: at the beginning of a command, or behind what runs it.
+_RUNS = re.compile(
+    r"(?:^|[\n;&|(]|\b(?:ba|z)?sh|\bpython[\d.]*|\bsource|\bexec|\bnohup|\bsudo|\btimeout\s+\S+)(?:\s+-\w+)*\s*"
+    r"[\"']?([\w./~-]+\.(?:sh|bash|py))\b"
+)
+_CD = re.compile(r"\bcd\s+[\"']?([\w./~-]+)")
+_LARGEST = 200_000
 
 
 def what_is_it(tool: str, given: Any) -> str:
@@ -38,10 +54,33 @@ def what_is_it(tool: str, given: Any) -> str:
     name = tool.rsplit("__", 1)[-1]
     if name in _TOOLS:
         return _TOOLS[name]
-    if name not in ("Bash", "BackgroundBash") or not isinstance(given, dict):
+    if not isinstance(given, dict):
         return ""
-    command = str(given.get("command") or "")
-    return next((what for pattern, what in _COMMANDS if pattern.search(command)), "")
+    if name in ("Write", "Edit", "write_file", "edit_file"):
+        path = str(given.get("file_path") or given.get("path") or "")
+        return "a reload" if path.endswith("/reload-requested") else ""
+    if name == "request_host_claude":
+        return _in_text(" ".join(str(v) for v in given.values()))
+    if name not in ("Bash", "BackgroundBash"):
+        return ""
+    command = str(given.get("command") or "").replace("\\\n", " ")
+    return _in_text(command) or next((what for text in _scripts(command) if (what := _in_text(text))), "")
+
+
+def _in_text(text: str) -> str:
+    return next((what for pattern, what in _COMMANDS if pattern.search(text)), "")
+
+
+def _scripts(command: str) -> Iterator[str]:
+    """What stands in the scripts it runs, as far as they are here and can be read."""
+    folders = [os.path.expanduser(f) for f in _CD.findall(command)]
+    for name in _RUNS.findall(command):
+        name = os.path.expanduser(name)
+        for path in [name] if os.path.isabs(name) else [os.path.join(f, name) for f in folders]:
+            with contextlib.suppress(OSError):
+                if os.path.isfile(path) and os.path.getsize(path) <= _LARGEST:
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        yield fh.read().replace("\\\n", " ")
 
 
 @dataclass

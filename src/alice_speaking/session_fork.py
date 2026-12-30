@@ -19,6 +19,7 @@ fork's turn goes through the very same code and checks as before, and can do no 
   a fork that fails hands its work to the main session, with what it had done. One that a
   restart cuts off goes on after it in its own session; the second time the main session
   takes it.
+* **No copies left behind** (:meth:`Forks._delete_copy`): a fork's session is as large as hers.
 
 One fork at a time: the next one waits. Nothing forks while there is no session to copy.
 """
@@ -34,6 +35,7 @@ import logging
 import os
 import pathlib
 import re
+import shutil
 import time
 import uuid
 from collections import deque
@@ -74,15 +76,16 @@ MAX_RUNS = 2
 AGAIN_S = 60.0
 KEEP_STEPS = 12
 MAX_WORDS = 2500
-#: Finished forks whose transcript stays, to look things up. One is as large as the session.
-KEEP_TRANSCRIPTS = 5
 #: What people wrote and she hasn't answered, or a call: the main session's.
 _PEOPLES_SURFACES = frozenset(
     {"status-chat", "cut-off-requests", "mid-turn-recovered", "mid-turn-recovered-summary", "call-not-answered"}
 )
+_SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _TYPE = re.compile(r"^type:\s*[\"']?([\w-]+)", re.M)
 
 WAITING, RUNNING, DONE = "waiting", "running", "done"
+#: The record is in the session, but a copy couldn't be deleted yet.
+OVER = "over"
 
 
 def idle_turn_state() -> dict[str, Any]:
@@ -128,6 +131,8 @@ class Fork:
     ended: float = 0.0
     #: The fork's own session, once it has one.
     session_id: str = ""
+    #: Every session it ever had, itself the last one: files to delete once it is over.
+    copies: list[str] = field(default_factory=list)
     steps: list[str] = field(default_factory=list)
     #: Its last text.
     words: str = ""
@@ -206,7 +211,6 @@ class Forks:
         self._told_of: set[str] = set()
         #: While a turn runs in the main session: where the turn before it ended.
         self._mark: Optional[tuple[Optional[tuple[str, str]], int]] = None
-        self._old_transcripts: deque[str] = deque()
 
     # -- the switch --------------------------------------------------------
 
@@ -530,6 +534,8 @@ class Forks:
                 log.exception("fork file %s can't be read; left where it is", path.name)
 
     def _recover(self, fork: Fork) -> None:
+        if fork.state == OVER:
+            return self._forget(fork)
         put = self._d._queue.put_nowait
         settled = isinstance(fork.event, SurfaceEvent) and not fork.event.path.is_file()
         if settled and fork.state == WAITING:
@@ -578,18 +584,55 @@ class Forks:
             log.exception("fork %s: a restart now would lose it", fork.handle)
 
     def _forget(self, fork: Fork) -> None:
-        for path in (self._file(fork), self.folder / f"{fork.handle}.session"):
-            path.unlink(missing_ok=True)
-        if not fork.session_id:
+        """It is over, and all it did is in the session. Its file goes last: as long as a copy
+        is left, the next start finds it there and tries again."""
+        fork.copies = [sid for sid in fork.copies if not self._delete_copy(sid)]
+        if fork.copies:
+            fork.state = OVER
+            self._save(fork)
             return
-        self._old_transcripts.append(fork.session_id)
-        while len(self._old_transcripts) > KEEP_TRANSCRIPTS:
-            old = self._old_transcripts.popleft()
-            store = self._store()
-            path = store.path(old) if store is not None and old != self._d.session_id else None
-            if path is not None:
-                with contextlib.suppress(OSError):
-                    path.unlink()
+        for path in (self.folder / f"{fork.handle}.session", self._file(fork)):
+            path.unlink(missing_ok=True)
+
+    def _delete_copy(self, sid: str) -> bool:
+        """Delete the transcript of a fork that is over. ``False``: it is still there.
+
+        Deleting the wrong one would cost her her memory. So only ids a fork was given when it
+        began get here, never what a search finds, and none that anything of the session names."""
+        try:
+            if not _SESSION_ID.fullmatch(sid) or self._session_names(sid):
+                log.error("the session of a fork is in use, or no session id; left where it is")
+                self._d.events.emit("session_fork_copy_kept", session_id=sid[:64], reason="in use")
+                return False
+            for harness in sorted(HARNESSES):            # it may have changed since
+                store = context_rewind.store_for_harness(harness, skills_cwd=self._d._skills_cwd)
+                path = store.path(sid)
+                if path is None:
+                    continue
+                size = path.stat().st_size
+                path.unlink()
+                if harness == "claude-code" and path.name == f"{sid}.jsonl":
+                    shutil.rmtree(path.with_suffix(""), ignore_errors=True)  # long tool results
+                self._d.events.emit("session_fork_copy_deleted", session_id=sid, bytes=size)
+        except (OSError, UnicodeError) as exc:
+            log.exception("the session of a fork can't be deleted now")
+            self._d.events.emit("session_fork_copy_kept", session_id=sid[:64], reason=type(exc).__name__)
+            return False
+        return True
+
+    def _session_names(self, sid: str) -> bool:
+        """Is it hers, or one she could go on with: after a restart, or by a rewind?"""
+        d = self._d
+        ends = (d.turn_runner.last_entry, self._mark and self._mark[0])
+        if sid == d.session_id or any(end and end[0] == sid for end in ends):
+            return True
+        backup = d._state_dir / context_rewind.BACKUP_DIR
+        for path in (d._session_path, d._state_dir / context_rewind.CHECKPOINT_FILE, backup / "meta.json",
+                     backup / context_rewind.CHECKPOINT_FILE):
+            with contextlib.suppress(FileNotFoundError):
+                if sid in path.read_text(encoding="utf-8"):
+                    return True
+        return False
 
     def step(self, fork: Fork, step: str) -> None:
         fork.steps = [*fork.steps, step][-KEEP_STEPS:]
@@ -598,6 +641,7 @@ class Forks:
     def session(self, fork: Fork, session_id: str) -> None:
         if fork.session_id != session_id:
             fork.session_id = session_id
+            fork.copies = [*(x for x in fork.copies if x != session_id), session_id]
             self._save(fork)
 
 
@@ -754,7 +798,8 @@ class ForkRunner(TurnRunner):
 
     def learned_session(self, session_id: Any) -> None:
         # Never the main session's, or the fork would go on in that after a restart.
-        if isinstance(session_id, str) and session_id and not (self._point and session_id == self._point[0]):
+        hers = {self._forks._d.session_id, self._point and self._point[0]}
+        if isinstance(session_id, str) and session_id and session_id not in hers:
             self.session_id = session_id
             self._forks.session(self._fork, session_id)
 

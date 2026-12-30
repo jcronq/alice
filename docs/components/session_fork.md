@@ -40,7 +40,10 @@ turns up in somebody's chat, and the other way round.
   the same. Each learns only what was said to the very person it is writing to.
 - **Merge, push to master, deploy, reload, restart** (`one_at_a_time.py`): whoever begins has the
   lock until its turn is over; a background command takes it along. The other one is told who has
-  it. This goes by the text of the command. Background workers don't pass here.
+  it. This goes by the text of the command, of a script it runs, of a file written by a tool and of
+  a task for the host's Claude. What still gets past it: a bare `git push` while on master, names put
+  together in the shell, scripts on another machine or run by a program, and background workers,
+  which are sessions of their own (so were they before).
 - **Steering**. The session is told once that a fork is at work, and reaches it with `steer_worker`.
   What came too late stands in the record.
 
@@ -53,7 +56,21 @@ Each fork has a file in `session-forks/` in the state folder (mode 600) until it
 - **A restart**: it gets 20 seconds, then it is cut off and goes on afterwards in its own session,
   told to look what is done already. The second time the session takes over.
 
-Events: `session_fork_start`, `_end`, `_record`, `_held_back`, `_lock_refused`, `_recovered`.
+## Its transcript
+
+A fork's transcript is a full copy of the session, tens of MB for a long one. It is deleted as soon as
+the fork's record is in the session, together with its folder of long tool results. Until then it is needed: to go on after a restart.
+The ids are in the fork's own file, which goes last. So a copy from before a restart, or one that couldn't be deleted, goes
+after the next start.
+
+Deleting the wrong file would cost her her memory. So only ids are deleted that a fork was given at its
+own beginning, never what a search finds; and none that is the live session, or that `session.json`, a rewind
+point or the rewind backup names (`session_fork_copy_kept` says so).
+
+One copy can remain: if the process is killed in the moment between the beginning of the file and hearing its id.
+The token statistics (`alice_resources`) don't count the turns a copy begins with a second time.
+
+Events: `session_fork_start`, `_end`, `_record`, `_held_back`, `_lock_refused`, `_recovered`, `_copy_deleted`, `_copy_kept`.
 
 ## Measured
 
@@ -73,5 +90,4 @@ request in the session. What the job's tools said doesn't stay in the session.
 ## Limits
 
 - If a long turn for somebody else is running, a record waits for its end, longer than a minute.
-- A fork's transcript is a full copy of the session, tens of MB for a long one. The five newest finished ones
-  since the start of the daemon are kept.
+- What a fork did in detail is gone with its transcript. The record, the turn log and the event log stay.

@@ -9,12 +9,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import threading
 import types
+import uuid
 
 import pytest
 
-from alice_speaking import one_at_a_time, said, session_fork, signal_group, soul
+from alice_speaking import context_rewind, one_at_a_time, said, session_fork, signal_group, soul
 from alice_speaking.internal import BackgroundTaskCompleteEvent, SurfaceEvent
 from alice_speaking.domain.principals import AddressBook, PrincipalChannel, PrincipalRecord
 from alice_speaking.outbound_privacy import OutboundRefused
@@ -120,6 +122,13 @@ async def running(home: House):
                 await asyncio.wait({task})
 
 
+def on_disk(d) -> list[str]:
+    """The files of all sessions."""
+    store = d.forks._store()
+    folder = store.project_dir if store.kind == "claude-code" else store.session_dir
+    return [p.name for p in folder.glob("*.jsonl")]
+
+
 async def until(true, limit: float = 30) -> None:
     async with asyncio.timeout(limit):
         while not true():
@@ -140,9 +149,12 @@ def test_nobody_waits_and_the_session_gets_a_record(house, harness) -> None:
             await asyncio.wait_for(write(home, "are you there?"), 20)
             assert [t for _, t in home.signal.sent] == ["answer 1", "answer 3"]
             assert d.forks.running is not None and d._list_workers()[0]["handle"] == d.forks.running.handle
+            assert len(on_disk(d)) == 2
             model.go.set()
             await until(lambda: home.events("session_fork_record"))
             assert d.session_id == session
+            # The copy is gone, and she goes on in her own session.
+            assert len(on_disk(d)) == 1 and session in on_disk(d)[0]
             await write(home, "and now?")
         assert not list(d.forks.folder.glob("fork-*"))
 
@@ -190,6 +202,12 @@ def test_a_fork_does_not_see_the_turn_that_is_running(house, harness) -> None:
     assert "plum" in model.fork[0] and "water the plants" not in model.fork[0]
 
 
+def _system(body: dict) -> str:
+    """Without the checksum that some versions of the CLI put into a header of theirs there. It is
+    another one in each request, also within one session."""
+    return re.sub(r"\bcch=[0-9a-f]+", "", json.dumps(body.get("system")))
+
+
 def _plain(messages: list) -> list:
     """Without what is no difference: marks for the cache, and one text as a list."""
     out = []
@@ -224,7 +242,7 @@ def test_a_fork_begins_like_the_session_so_the_cache_is_used(house, harness) -> 
         asyncio.run(go(home))
     first = next(i for i, b in enumerate(seen) if "copy of yourself" in json.dumps(b["messages"]))
     session, fork = seen[first - 1], seen[first]
-    assert fork["tools"] == session["tools"] and fork.get("system") == session.get("system")
+    assert fork["tools"] == session["tools"] and _system(fork) == _system(session)
     said_so_far = _plain(session["messages"])
     assert _plain(fork["messages"])[: len(said_so_far)] == said_so_far
 
@@ -261,9 +279,11 @@ def test_a_restart_in_the_middle_and_it_goes_on(house, harness) -> None:
 
     async def after(home: House) -> None:
         d = home.daemon
+        assert len(on_disk(d)) == 2
         d.forks.recover()
         async with running(home):
             await until(lambda: home.events("session_fork_record"))
+        assert len(on_disk(d)) == 1 and d.session_id in on_disk(d)[0]
 
     with house(harness, held_at_the_second_step) as home:
         asyncio.run(before(home))
@@ -519,6 +539,135 @@ def test_every_field_of_a_turn_is_a_forks_own(told) -> None:
     assert {k: vars(d)[k] for k in idle if k in vars(d)} == {k: v for k, v in idle.items() if k in vars(d)}
 
 
+# -- the copies on the disk ------------------------------------------------------
+
+
+@pytest.fixture
+def copies(told, monkeypatch, tmp_path):
+    """A daemon whose live session is ``HERS``, and files of sessions as Claude Code keeps them."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    t = told()
+    t.d.turn_runner.session_id = HERS
+    folder = context_rewind.ClaudeSessionStore(t.d._skills_cwd).project_dir
+
+    def file(sid: str):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{sid}.jsonl").write_text('{"type": "user"}\n')
+        return folder / f"{sid}.jsonl"
+
+    t.file, t.hers = file, file(HERS)
+    return t
+
+
+HERS, COPY, OTHER = (str(uuid.UUID(int=n)) for n in (1, 2, 3))
+
+
+def over(d, *copies: str, **kw) -> session_fork.Fork:
+    fork = session_fork.Fork("fork-1", job(), state="done", session_id=copies[-1], copies=list(copies), **kw)
+    d.forks._save(fork)
+    return fork
+
+
+def test_all_copies_of_a_fork_go_and_nothing_else(copies) -> None:
+    mine, second, other = copies.file(COPY), copies.file(str(uuid.UUID(int=4))), copies.file(OTHER)
+    results = mine.with_suffix("") / "tool-results"
+    results.mkdir(parents=True)
+    (results / "x.txt").write_text("long")
+    copies.d.forks._forget(over(copies.d, second.stem, COPY))
+    assert not mine.exists() and not second.exists() and not mine.with_suffix("").exists()
+    assert copies.hers.exists() and other.exists()
+    assert not list(copies.d.forks.folder.glob("fork-*"))
+
+
+@pytest.mark.parametrize("named_in", ["the daemon", "session.json", "a rewind point", "the rewind backup", "last entry"])
+def test_what_her_session_needs_is_never_deleted(copies, named_in) -> None:
+    """Even if a fork's list were wrong."""
+    d, path = copies.d, copies.file(COPY)
+    if named_in == "the daemon":
+        d.turn_runner.session_id = COPY
+    elif named_in == "session.json":
+        d._session_path.write_text(json.dumps({"session_id": COPY}))
+    elif named_in == "a rewind point":
+        (d._state_dir / context_rewind.CHECKPOINT_FILE).write_text(json.dumps({"session_after": COPY}) + "\n")
+    elif named_in == "the rewind backup":
+        (d._state_dir / context_rewind.BACKUP_DIR).mkdir()
+        (d._state_dir / context_rewind.BACKUP_DIR / "meta.json").write_text(json.dumps({"session_id": COPY}))
+    else:
+        d.turn_runner.last_entry = (COPY, "entry")
+    d.forks._forget(over(d, COPY))
+    assert path.exists() and copies.hers.exists()
+    assert copies.home.events("session_fork_copy_kept")
+
+
+@pytest.mark.parametrize("sid", ["", "*", "../x", "session-1", HERS[:-1] + "*"])
+def test_only_a_session_id_is_looked_for(copies, sid) -> None:
+    copies.d.forks._forget(over(copies.d, sid))
+    assert copies.hers.exists()
+
+
+def test_what_couldnt_be_deleted_goes_after_the_next_start(copies, monkeypatch) -> None:
+    d, path = copies.d, copies.file(COPY)
+    with monkeypatch.context() as m:
+        m.setattr(session_fork.pathlib.Path, "unlink", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError()))
+        d.forks._forget(over(d, COPY))
+    assert path.exists() and next(d.forks.folder.glob("fork-*.json"))
+    d.forks.recover()
+    assert not path.exists() and not list(d.forks.folder.glob("fork-*")) and copies.hers.exists()
+    assert d._queue.empty()                               # its record isn't told twice
+
+
+def test_a_copy_that_is_still_needed_stays(copies) -> None:
+    """After a restart: a fork that goes on, and one whose record isn't in the session yet."""
+    d = copies.d
+    runs, done = copies.file(COPY), copies.file(OTHER)
+    for handle, state, sid in (("fork-1", "running", COPY), ("fork-2", "done", OTHER)):
+        d.forks._save(session_fork.Fork(handle, job(handle), state=state, runs=1, session_id=sid, copies=[sid]))
+    d.forks.recover()
+    assert runs.exists() and done.exists()
+    d.forks._take(d.forks._records[0])
+    asyncio.run(_ends(d.forks, False))                    # the turn with the record failed
+    assert done.exists()
+    d.forks._take(d.forks._records[0])
+    asyncio.run(_ends(d.forks, True))
+    assert not done.exists() and runs.exists() and copies.hers.exists()
+
+
+async def _ends(forks, ok: bool) -> None:
+    forks.turn_over(ok)
+
+
+def test_the_session_is_never_taken_for_a_fork(copies) -> None:
+    fork = session_fork.Fork("fork-1", job())
+    runner = types.SimpleNamespace(_forks=copies.d.forks, _fork=fork, _point=(OTHER, "entry"), session_id=None)
+    for sid in (HERS, OTHER, None, ""):
+        session_fork.ForkRunner.learned_session(runner, sid)
+    assert fork.copies == []
+    session_fork.ForkRunner.learned_session(runner, COPY)
+    assert fork.copies == [COPY] and runner.session_id == COPY
+
+
+def test_self_is_another_one_in_another_turn(told) -> None:
+    """The same words to two people within half a minute: both get them. To one: once."""
+    t = told()
+    messaging._recent_sends.clear()
+    t.d.mcp_servers, *_ = t.d._build_tools()
+    sam = ChannelRef("signal", GUEST, durable=True)
+
+    async def go() -> list[str]:
+        out = []
+        for to in (ROBIN, ROBIN, sam):
+            t.d._current_reply_channel = to
+            got = await messaging.send_message_from_args(
+                {"recipient": "self", "message": "Good night"}, address_book=t.d.address_book,
+                sender=t.d._send_message, reply_to=lambda: t.d._current_reply_channel)
+            out.append(got["content"][0]["text"])
+        return out
+
+    first, second, third = asyncio.run(go())
+    assert "duplicate" in second and "duplicate" not in first + third
+    assert [to for to, _ in t.home.signal.sent] == [OWNER, GUEST]
+
+
 # -- the small parts -------------------------------------------------------------
 
 
@@ -529,6 +678,20 @@ def test_every_field_of_a_turn_is_a_forks_own(told) -> None:
     ("ssh host 'cd repo && bin/alice-deploy'", "a deploy"),
     ("echo '{}' > /state/worker/reload-requested", "a reload"),
     ("docker restart box", "a restart"),
+    ("gh pr -R a/b merge 12", "a merge"),
+    ("gh pr \\\n  merge 12 --admin", "a merge"),
+    ("curl -X PUT https://api.github.com/repos/a/b/pulls/$N/merge", "a merge"),
+    ("git push origin +HEAD:refs/heads/master", "a push to master"),
+    ('git push origin "master"', "a push to master"),
+    ("git checkout master && git merge feat/x\ngit push", "a push to master"),
+    ("git push --mirror", "a push to master"),
+    ("bin/alice-speaking-bounce", "a restart"),
+    ("ssh host sudo reboot-notice; systemctl --user restart box", "a restart"),
+    ("docker compose -f a.yml up -d", "a restart"),
+    ("pkill -f alice_speaking.daemon", "a restart"),
+    ("docker run --rm box ls", ""),
+    ("kill 1234", ""),
+    ("git checkout feat/x && git push", ""),
     ("git push -u origin fix/main-menu", ""),
     ("git fetch origin master && git push origin feat/x", ""),
     ("gh pr view 12", ""),
@@ -540,6 +703,18 @@ def test_what_only_one_may_do(command, what) -> None:
 def test_a_reload_tool_counts_too() -> None:
     assert one_at_a_time.what_is_it("mcp__alice__request_worker_reload", {"reason": "x"}) == "a reload"
     assert not one_at_a_time.what_is_it("Read", {"file_path": "/state/worker/reload-requested"})
+    assert one_at_a_time.what_is_it("Write", {"file_path": "/state/worker/reload-requested", "content": "{}"}) == "a reload"
+    assert one_at_a_time.what_is_it("mcp__alice__write_file", {"path": "/state/worker/reload-requested"}) == "a reload"
+    assert one_at_a_time.what_is_it("mcp__alice__request_host_claude", {"prompt": "run bin/alice-deploy"}) == "a deploy"
+
+
+def test_a_script_is_read_before_it_runs(tmp_path) -> None:
+    (tmp_path / "ship.sh").write_text("#!/bin/bash\ncd repo\ngh pr merge 12 --squash\n")
+    (tmp_path / "count.py").write_text("print(12)\n")
+    for command in (f"{tmp_path}/ship.sh", f"nice bash -x {tmp_path}/ship.sh 12", f"cd {tmp_path} && ./ship.sh"):
+        assert one_at_a_time.what_is_it("Bash", {"command": command}) == "a merge", command
+    for command in (f"cat {tmp_path}/ship.sh", f"python3 {tmp_path}/count.py", "bash /nowhere/ship.sh"):
+        assert not one_at_a_time.what_is_it("Bash", {"command": command}), command
 
 
 @pytest.mark.parametrize("command, post", [

@@ -1658,8 +1658,9 @@ class LastEntryHandler(NullHandler):
         self._runner = runner
 
     async def on_result(self, summary: TurnSummary) -> None:
-        if summary.session_id and summary.last_entry:
-            self._runner.last_entry = (summary.session_id, summary.last_entry)
+        last = getattr(summary, "last_entry", None)
+        if summary.session_id and last:
+            self._runner.last_entry = (summary.session_id, last)
 
 
 class ActivityHandler(NullHandler):

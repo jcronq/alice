@@ -1023,6 +1023,7 @@ class SpeakingDaemon:
                 else None
             ),
             current_acl=lambda: self._current_group_acl,
+            reply_to=lambda: self._current_reply_channel,
             may_see_notes=self._may_see_notes,
             is_private=lambda: self._calls.private_turn,
             place_call=self._place_call if self._calls_on else None,
@@ -1112,6 +1113,7 @@ class SpeakingDaemon:
                 address_book=self.address_book,
                 sender=self._send_message,
                 current_acl=lambda: self._current_group_acl,
+                reply_to=lambda: self._current_reply_channel,
             ),
             # Plan-pi Phase C: kernel cwd swaps to the per-hemisphere
             # rendered skills dir; the agent retains read access to
