@@ -1,5 +1,6 @@
 #!/command/with-contenv bash
-# alice-thinker — timer loop that fires alice-think on a mode-aware cadence.
+# alice-thinker — timer loop that fires alice-think on a mode-aware cadence,
+# if thinking is switched on.
 # Singleton enforced by `flock -n` on a shared lock; a second firing skips
 # rather than queues, matching the REM-cycle design where overlap is bad.
 #
@@ -26,6 +27,10 @@ NOTES_DIR=/home/alice/alice-mind/inner/notes
 DEFAULT_REM_CADENCE_MIN=5
 DEFAULT_ACTIVE_CADENCE_MIN=5
 MIN_WAKE_SPACING_S=30
+MIND="${ALICE_MIND:-/home/alice/alice-mind}"
+PARTS="${ALICE_SRC:-/home/alice/alice/src}/core/config/parts.py"
+PY=/opt/alice-venv/bin/python
+OFF_RECHECK_S=60
 
 mkdir -p "$(dirname "$LOCK")" "$NOTES_DIR"
 # We are root here. On a new mind this creates the notes folder, and Alice
@@ -54,6 +59,20 @@ wait $! 2>/dev/null || true
 
 while true; do
     [ -n "$STOPPING" ] && break
+
+    # Switched off (thinking.enabled in model.yml, and off if it doesn't say):
+    # look again in a minute, so that switching it on needs no restart. Exit
+    # status 3 is "off"; anything else, a broken setting too, goes on to the
+    # wake, which says what is wrong. The heartbeat is for the container's
+    # health check: this loop is well, it just has nothing to do.
+    off=0
+    "$PY" -I "$PARTS" --mind "$MIND" --is-on thinking 2>/dev/null || off=$?
+    if [ "$off" -eq 3 ]; then
+        s6-setuidgid alice touch /state/worker/thinking-alive || true
+        sleep "$OFF_RECHECK_S" &
+        wait $! 2>/dev/null || true
+        continue
+    fi
 
     hour=$(date +%H)
     hour=${hour#0}

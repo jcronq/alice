@@ -21,7 +21,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 FAKE_DOCKER = Path(__file__).parent / "fixtures" / "alice_update"
-SHIPPED = ("bin", "config", "migrations", "sandbox", "templates")
+SHIPPED = ("bin", "config", "migrations", "sandbox", "templates", "src/core/config")
 
 CHANGELOG = """# What's new
 

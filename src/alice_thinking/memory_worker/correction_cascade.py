@@ -60,7 +60,7 @@ from indexer.yaml_lite import _strip_code, split_frontmatter
 
 from core import note_fields
 
-from . import vault_index
+from . import today, vault_index
 from .vault_index import Note, VaultIndex
 
 
@@ -845,8 +845,8 @@ def run(
         except OSError as exc:
             logger.warning("correction_cascade: daily append failed: %s", exc)
 
-    # Surface high-severity findings to Speaking
-    if report.high_count > 0 and surface_path is not None:
+    # Surface high-severity findings to Speaking: a full turn of hers, so not every half hour the same
+    if report.high_count > 0 and surface_path is not None and today.take(mind, "turns", today.TURNS):
         high_items = [u for u in report.unpropagated if u.severity == "high"]
         high_desc = ", ".join(
             f"[[{u.referencing_slug}]] still cites [[{u.corrected_slug}]] "
@@ -870,7 +870,7 @@ def run(
             "\n"
             f"{high_desc}\n"
             "\n"
-            "Full report: [[correction-cascade-grooming-report]]\n"
+            f"Full report: `{surface_path}`\n"
         )
         surf_file.write_text(surf_text, encoding="utf-8")
 

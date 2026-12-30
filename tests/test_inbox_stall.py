@@ -20,7 +20,7 @@ def _mind(tmp_path: pathlib.Path) -> pathlib.Path:
         json.dumps({"memory_worker": {"enabled": False}})
     )
     (mind / "config" / "model.yml").write_text(
-        "speaking:\n  enabled: true\nthinking:\n  enabled: false  # off\n  model: x\n"
+        "speaking:\n  enabled: true\nthinking:\n  enabled: true  # and not getting anywhere\n  model: x\n"
     )
     return mind
 
@@ -69,8 +69,7 @@ def test_stale_note_alerts_once_with_drain_status(tmp_path):
     assert "type: inbox-drain-stall" in body
     assert "2 undrained notes" in body
     assert "2026-12-14-old.md" in body
-    assert "thinking.enabled (model.yml): false" in body
-    assert "memory_worker.enabled (alice.config.json): false" in body
+    assert "- thinking: on\n- memory: off\n" in body
     assert "last `.consumed/` day: 2026-12-14" in body
     ev = _events(mind)
     assert [e["event"] for e in ev] == ["inbox_drain_stalled"]
@@ -117,10 +116,30 @@ def test_sm_hint_and_hidden_files_ignored(tmp_path):
     assert inbox_stall.check(mind, tmp_path / "state", now=NOW) is None
 
 
-def test_thinking_enabled_defaults_true_when_absent(tmp_path):
-    mind = _mind(tmp_path)
-    (mind / "config" / "model.yml").write_text("thinking:\n  model: x\nviewer:\n  enabled: false\n")
-    assert inbox_stall._drain_status(mind)["thinking.enabled"] == "true (default)"
+def _switch(mind: pathlib.Path, *, thinking: bool, memory: bool) -> None:
+    (mind / "config" / "model.yml").write_text(f"thinking:\n  enabled: {str(thinking).lower()}\n")
+    (mind / "config" / "alice.config.json").write_text(json.dumps({"memory_worker": {"enabled": memory}}))
+
+
+def test_both_switched_off_is_no_stall(tmp_path):
+    mind, state = _mind(tmp_path), tmp_path / "state"
+    _note(mind, "old.md", 9 * 24 * HOUR)
+    _switch(mind, thinking=False, memory=True)
+    assert inbox_stall.check(mind, state, now=NOW) is not None
+    _switch(mind, thinking=False, memory=False)
+    assert inbox_stall.check(mind, state, now=NOW + 25 * HOUR) is None
+    assert len(_surfaces(mind)) == 1
+    _switch(mind, thinking=False, memory=True)             # on again and stuck: told at once
+    assert inbox_stall.check(mind, state, now=NOW + 26 * HOUR) is not None
+
+
+def test_job_records_wait_for_thinking_only_if_it_is_on(tmp_path):
+    mind, state = _mind(tmp_path), tmp_path / "state"
+    _note(mind, "worker-bg-1-done.json", 9 * HOUR)
+    _switch(mind, thinking=False, memory=True)
+    assert inbox_stall.check(mind, state, now=NOW) is None
+    _switch(mind, thinking=True, memory=True)
+    assert inbox_stall.check(mind, state, now=NOW) is not None
 
 
 def test_watchdog_main_runs_stall_check(tmp_path):

@@ -184,9 +184,10 @@ CHAT_STATUS_DIR = Path(
 CHAT_STATUS_TRACE_LOG = CHAT_STATUS_DIR / ".chat-trace.jsonl"
 # The speaking daemon touches this from its event loop every 5 s (the
 # container healthcheck reads it too); /state/worker in the container.
-SPEAKING_ALIVE = Path(
+WORKER_STATE_DIR = Path(
     os.environ.get("ALICE_CONSOLE_WORKER_STATE_DIR") or HOME / ".local/state/alice/worker"
-) / "speaking-alive"
+)
+SPEAKING_ALIVE = WORKER_STATE_DIR / "speaking-alive"
 SPEAKING_ALIVE_STALE_S = 45.0
 LINK_EVERY_S = 10.0       # one ~60-byte console.link frame per open chat stream
 ACTIVITY_POLL_S = 1.0     # live status line: how often a stream looks for a change
@@ -1350,8 +1351,8 @@ def _hemi_payload(name: str, val: dict[str, Any]) -> dict[str, Any]:
     custom_harness = bool(harness) and harness not in HARNESS_CHOICES
     # ``enabled`` is a bool gate honored by each daemon's startup
     # (speaking/thinking/viewer; see src/core/config/model.py). Missing
-    # on disk == True so untouched model.yml files stay enabled.
-    enabled = bool(val.get("enabled", True))
+    # on disk == True, but for thinking, which runs only if somebody says so.
+    enabled = bool(val.get("enabled", name != "thinking"))
     y = _ruamel()
     buf = _io.StringIO()
     y.dump({name: val}, buf)
@@ -6735,6 +6736,11 @@ _setup_links.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 from . import secrets_page as _secrets_page  # noqa: E402
 
 _secrets_page.register(app, _sys_ic.modules[__name__])
+
+# ---------- thinking and memory, on or off (backend/parts_page.py) ----------
+from . import parts_page as _parts_page  # noqa: E402
+
+_parts_page.register(app, _sys_ic.modules[__name__])
 
 # ---------- account: profile picture (backend/avatar.py) ----------
 from . import avatar as _avatar  # noqa: E402

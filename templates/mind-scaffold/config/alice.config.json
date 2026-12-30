@@ -1,5 +1,11 @@
 {
   "speaking": {
     "soul_pages": true
+  },
+  "memory_worker": {
+    "enabled": true,
+    "stage_d": {
+      "enabled": false
+    }
   }
 }

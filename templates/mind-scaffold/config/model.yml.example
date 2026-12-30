@@ -32,7 +32,11 @@ speaking:
 # allowlist. ChatGPT Plus accepts `gpt-6.1-sol` (the current Plus
 # default in ~/.codex/config.toml); Pro unlocks `gpt-5.3-codex`.
 # Mirror whatever your ~/.codex/config.toml default is.
+#
+# `enabled`: whether she thinks by herself, also when nobody is talking to her.
+# That uses your subscription around the clock. Not there means off.
 thinking:
+  enabled: false
   harness: pi-mono
   backend: pi
   model: gpt-6.1-sol
