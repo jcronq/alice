@@ -25,7 +25,7 @@ import httpx
 
 from core import secret_net
 
-from . import signal_net
+from . import signal_door, signal_net
 
 
 log = logging.getLogger(__name__)
@@ -166,6 +166,8 @@ def _target_params(recipient: str, *, key: str = "recipients") -> dict[str, Any]
 class SignalRPC:
     #: May whoever is speaking not write there (:meth:`alice_speaking.wall.Wall.refuses`)?
     wall: Optional[Callable[[str, str], bool]] = None
+    #: Signs what goes to the Signal door (:mod:`.signal_door`), if there is one.
+    door_key: Optional[bytes] = None
 
     def __init__(
         self,
@@ -469,7 +471,12 @@ class SignalRPC:
             "id": request_id,
             "params": params,
         }
-        r = await self._http.post(f"{self.api}/api/v1/rpc", json=body)
+        if self.door_key is None:
+            r = await self._http.post(f"{self.api}/api/v1/rpc", json=body)
+        else:
+            raw = json.dumps(body, ensure_ascii=False).encode()
+            r = await self._http.post(f"{self.api}/api/v1/rpc", content=raw, headers={
+                "content-type": "application/json", signal_door.HEADER: signal_door.sign(self.door_key, raw)})
         r.raise_for_status()
         return r.json()
 

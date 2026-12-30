@@ -1,7 +1,7 @@
 """Commands of the admin session, or of a job of hers, that would reach somebody else.
 
 This recognises the usual ones and says what to do instead. It is no wall: a program can send by itself. For Signal
-the wall will be the Signal door, which every program has to go through.
+the wall is :mod:`..infra.signal_door`, which every program has to go through.
 """
 
 from __future__ import annotations
