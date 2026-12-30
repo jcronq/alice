@@ -56,6 +56,7 @@ class Waits(Call):
         self._called_at = 0.0                  # she has said "Yes?"
         self._voice = "short"                  # whose it was that said her name
         self._to_her = time.monotonic()        # when she was last talked with
+        self._unsure: dict[str, tuple[Any, dict[str, Any]]] = {}     # heard while she waits: for her?
 
     def _wait_if_quiet(self) -> None:
         now = time.monotonic()
@@ -64,6 +65,7 @@ class Waits(Call):
         elif (self._after_s and not self.waiting and now - self._to_her > self._after_s
               and not self._turns.hearing and not self._finals):
             self.waiting, self._called_at = True, 0.0
+            self._unsure.clear()
             self.forget_ahead()
             log.info("calls: waiting for her name")
 
@@ -96,8 +98,18 @@ class Waits(Call):
             self._voice = str((res.get("speaker") or {}).get("speaker") or "short")
         return res
 
+    def _keep_sound(self, sentence: str, sound: Any, res: dict[str, Any]) -> None:
+        """While she waits, nothing is kept before it is known to be for her: in memory until then,
+        and gone if it isn't."""
+        if self.waiting:
+            if not self.ended:
+                self._unsure[sentence] = sound, res
+        else:
+            super()._keep_sound(sentence, sound, res)
+
     async def _do(self, effects: list[dict[str, Any]]) -> None:
         if not self.waiting:
+            self._unsure.clear()
             return await super()._do(effects)
         for e in effects:
             if e["do"] in _EARS:
@@ -106,9 +118,14 @@ class Waits(Call):
                 if meant(text := self._heard_text[1]):
                     self._wakes(text if asks_whether_she_listens(text) else "Alice")
                 self._heard_text = ("", "")
+                self._unsure.clear()
             elif e["do"] == "send" and not self.ended:
+                heard, self._unsure = self._unsure, {}
                 if self._wakes(e["text"]):
                     self.wake()
+                    for sentence in e.get("ids") or ():
+                        if sentence in heard:
+                            super()._keep_sound(sentence, *heard[sentence])
                     await super()._do([e])
                 else:                          # nothing was said, as far as anybody is concerned
                     self._heard_text = ("", "")

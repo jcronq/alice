@@ -1,0 +1,69 @@
+# Keeping what somebody says to Alice
+
+**Off by default.** Switched on for a person, the sound of what they say to Alice is kept for good on
+their own storage: lossless (FLAC, 16 kHz, 16-bit, the very samples the server heard), each clip with its
+words, speaker, time and client. Alice's side is only the text in the chat.
+
+`backend/kept_audio.py` has the rules, the buffer and the way to the NAS; `backend/calls/keep.py` what of a
+call or conversation counts; `tests/test_console_kept_audio.py` holds both to it.
+
+## Switching it on
+
+In the console's `voice.json`, next to `auth.json`; it counts at once, for a call or conversation from the next one:
+
+```json
+"keep_audio": {"for": ["<console person>"], "folder": "/mnt/kept-audio", "buffer_gb": 2}
+```
+
+`folder` is a private folder on the NAS, with an empty file `.alice-kept-audio` in it. Without that file nothing is
+written there, so a NAS that isn't mounted doesn't fill this machine's own disk. Off again: an empty `for`. Leave `folder`,
+or "Delete all clips" can't reach what is there.
+
+## What is kept, and what never is
+
+| | |
+|---|---|
+| Voice messages and conversation mode on the page, conversations in the app | for whoever is in `for` |
+| Signal calls | the owner's own, if they are in `for` |
+| Calls with anybody else | no. See below |
+| Fireside, table mode | never, with any settings. Table mode isn't in the clip log either |
+| While she waits for her name | only what turns out to be meant for her. The rest is in memory until then, and gone |
+| A voice she knows to be somebody else's | no. On the page such a clip goes to the clip log, as before |
+| The sentences of a voice lesson on a call | no: she says that she has kept no recording |
+| Transcribe sessions, clips without words | as before: the clip log on this machine, 2 GB, oldest out first |
+
+Voice ID decides who it is, and it isn't always sure: a sentence it can't place is kept. Not kept because they never become a
+sentence in the chat: the "Hello?" when she calls, and "can you hear me?" while she waits.
+
+**Calls with others** can be added later with `"calls_with_notice": ["<person>"]`. She then says "Before we start: I'm recording
+this call.", and only what begins two seconds after they have heard that to the end is kept. If they talk over it, nothing of that
+call is. Being in `for` doesn't count for their calls. Ask them first.
+
+## Where it goes, and when the NAS is away
+
+A clip is written to `~/.local/share/alice-console/kept-audio` on this machine (`ALICE_CONSOLE_KEPT_AUDIO_DIR`) and moved by a
+thread of its own when it is ten minutes old: written under another name, read back, renamed, and only then deleted here. Nothing else
+touches the NAS, so no conversation waits for it. Is it away, clips stay here and are moved when it is back.
+
+**When the buffer is full** (`buffer_gb`, or less than 5 GB free on the disk) new clips are **not kept** until there is room.
+What was kept is never deleted for it. The conversation goes on as always; the log says it once, and Config → Voice says how many were lost.
+
+## Deleting
+
+Nothing is deleted by itself. Config → Voice → **Delete all clips** asks first and deletes the clip log, the buffer and everything
+on the NAS. If that is away, Config → Voice says so and it is done as soon as it answers, before anything new goes there. Snapshots
+or backups of that folder would survive this: make none.
+
+## Places that say nothing is kept
+
+Written before this existed, and left as they are. The first group stays true with the switch on:
+
+- `backend/conversation/waiting.py`: "I'm only listening for my name. I don't keep anything else you say."
+- `backend/calls/learn.py`: "I've kept a voiceprint, no recording."
+- Fireside's own note in `alice-chat.js`: "no audio is kept"; `conversation.md`, on waiting.
+
+These are only true while it is off (for the owner's calls and the app):
+
+- `signal_calls.md`, Privacy: "Nothing is recorded"; `docs/user/optional-features.md` and `CHANGELOG.md` (0.43.0), on phone calls
+- `conversation.md`, Privacy: "No sound is stored, on the server or in the client"
+- `docs/designs/conversation-engine.md`: "nothing is recorded here"; the head of `backend/calls/__init__.py`

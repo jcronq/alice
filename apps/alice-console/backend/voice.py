@@ -39,6 +39,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from . import clips as _clips
 from . import clusters as _clusters
 from . import diarize as _diarize
+from . import kept_audio as _kept
 from . import vad as _vad
 from . import speaker as _speaker
 from . import speakable as _speakable
@@ -851,12 +852,12 @@ async def voice_preview(vid: str) -> Response:
 
 
 #: Clip modes of <alice-chat> whose audio and text may be kept (voice-clips/).
-#: Any other mode is private.
-KEPT_MODES = (None, "ptt", "conv", "table", "transcript")
+#: Any other mode is private. Table mode is, too, but for what it learns of voices.
+KEPT_MODES = (None, "ptt", "conv", "transcript")
 
 
 @router.post("/transcribe")
-async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> JSONResponse:
+async def voice_transcribe(request: Request, audio: UploadFile, meta: str | None = Form(None)) -> JSONResponse:
     _require()
     suffix = Path(audio.filename or "clip.webm").suffix[:8] or ".webm"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
@@ -868,18 +869,21 @@ async def voice_transcribe(audio: UploadFile, meta: str | None = Form(None)) -> 
                 path.unlink(missing_ok=True)
                 raise HTTPException(status_code=413, detail="recording too long")
             tmp.write(chunk)
-    return JSONResponse(await transcribe_file(path, suffix, n, meta))
+    return JSONResponse(await transcribe_file(path, suffix, n, meta, person=getattr(request.state, "person", ""),
+                                              client=_kept.client_of(request)))
 
 
 async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
-                          judge: Callable[[Any, float], dict[str, Any] | None] | None = None) -> dict[str, Any]:
+                          judge: Callable[[Any, float], dict[str, Any] | None] | None = None, *,
+                          person: str = "", client: str = "") -> dict[str, Any]:
     """The whole /transcribe pipeline on a clip already on disk (deleted
     after): Silero gate + trim, STT, speaker ID / diarization, names, clip
     log, voice token. Also conversation mode's final pass on a streamed
     utterance (stream_stt.py), so both paths send exactly the same thing.
 
     ``judge``: a call says whose voice it is (calls/voices.py): the trimmed sound and
-    its seconds of speech → what ``_identify_and_diarize`` returns."""
+    its seconds of speech → what ``_identify_and_diarize`` returns.
+    ``person``, ``client``: who is signed in, and with what (kept_audio.py)."""
     stt, _ = _require()
     stt_path = path
     x = vinfo = None
@@ -888,6 +892,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
     # Fireside talks and phone calls: nothing is kept, nothing is learned. The
     # same for a mode this version doesn't know (a page from another version).
     private = mode not in KEPT_MODES
+    learns = not private or mode == "table"
     on_call = mode == "call"
     try:
         # Silero first (~20-30 ms): a squeal / laugh / TV clip never reaches
@@ -985,7 +990,8 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
     clip_id = None
     if wav:
         rec: dict[str, Any] = {"text": raw_text, "stt_ms": ms, "suffix": suffix,
-                               "stt_model": getattr(stt, "_name", None), **_clips.client_meta(meta)}
+                               "stt_model": getattr(stt, "_name", None), **_clips.client_meta(meta),
+                               "person": person, "client": client}
         if who is not None and who.get("diar"):
             rec["diar"] = {k: who["diar"][k] for k in ("segments", "overlaps", "ms") if k in who["diar"]}
             if who.get("sep"):
@@ -998,8 +1004,10 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
             rec["speaker"] = {k: who[k] for k in ("speaker", "score", "speech_s") if k in who}
             if who.get("emb") is not None:
                 rec["emb"] = [round(float(v), 5) for v in who["emb"]]
-        clip_id = await asyncio.to_thread(_clips.save, wav, rec)
-    if who is not None and _clips_on() and not private:   # learn only where clips are kept
+        good = (mode in _kept.MODES and raw_text and _kept.on_for(person)
+                and not _kept.somebody_else(who, _kept.enrolled_as(person)))
+        clip_id = await asyncio.to_thread(_clips.save, wav, rec, for_good=bool(good))
+    if who is not None and _clips_on() and learns:        # only where clips are kept, and at the table
         try:
             await asyncio.to_thread(_learn, who, clip_id, _clips.client_meta(meta).get("mode"))
         except Exception as e:  # learning never costs the message

@@ -555,13 +555,15 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     scores the trimmed clip. Silero threshold **0.2** (not 0.5: 0.5 lost real words under noise).
     `scripts/voice_noise_eval.py`: speech kept 23/24 (the one loss: a breathy voice at SNR 0 dB),
     squeal / laugh / noise gated 14/14. Synthetic squeals are a proxy for a real baby.
-  - **Clip log** (`backend/clips.py`): every `/transcribe` clip is kept with its transcript, STT
+  - **Clip log** (`backend/clips.py`): a `/transcribe` clip is kept with its transcript, STT
     ms, speaker verdict, the client's segment timings (mode, speech/preroll/trail ms, why it was
     cut) and its outcome (sent / held / dropped / tap-sent / discarded, reported by the client).
     `~/.local/share/alice-console/voice-clips/<date>/<id>.{wav,json}` (dir 700, files 600; knob
     `ALICE_CONSOLE_VOICE_CLIPS_DIR`), capped at 2 GB (oldest first), behind the session, no
     route serves the audio. Config → Voice → Voice clips shows the count/size and **Delete all
     clips**. Fake backends keep none unless the knob is set.
+    Fireside and table mode keep none. For whom `keep_audio` is on (off by default), what they say to Alice goes to
+    the NAS for good instead: `backend/kept_audio.py`, `docs/components/kept_audio.md`.
   - **Latency** (end of speech → first audio) = end-of-turn wait (his window, 1.2–3.5 s; STT runs inside it) + upload
     (~0.1–0.15 s) + Alice's turn + first-sentence TTS (~0.25–0.3 s) + download. Each turn's
     breakdown is in `<alice-chat>._voiceMetrics`, the `alice-chat-voice-metrics` event, and a

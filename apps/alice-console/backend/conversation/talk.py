@@ -8,6 +8,7 @@ import uuid
 from typing import Any
 
 from .. import listening
+from ..calls.keep import Keep
 from .sound import ClientAudio
 from .waiting import Waits
 
@@ -28,10 +29,11 @@ class _NoMinutes:
 
 
 class Conversation(Waits):
-    def __init__(self, *a: Any, person: str = "", **kw: Any) -> None:
-        """``person``: as they sign in to the console."""
+    def __init__(self, *a: Any, person: str = "", client: str = "app", **kw: Any) -> None:
+        """``person``: as they sign in to the console. ``client``: "app" or "web"."""
         self.person = person
         super().__init__(*a, max_s=float("inf"), **kw)
+        self._keep = Keep(person, own=True, client=client)
         self._talk = _NoMinutes()              # type: ignore[assignment]
         self.id = uuid.uuid4().hex
         self._audio: ClientAudio = ClientAudio()      # type: ignore[assignment]

@@ -1,4 +1,5 @@
-"""Voice clip log: every clip that reaches /api/voice/transcribe, kept.
+"""Voice clip log: the clips that reach /api/voice/transcribe, kept, except those of Fireside and
+table mode (voice.KEPT_MODES).
 
 Why: a phantom transcript ("…Do you want to say hear anything before you
 get it?") or a lost utterance can only be diagnosed from the audio, and
@@ -14,22 +15,28 @@ later the clips teach speaker ID new voices (clustering, "Who is this?").
 
 Dir 700, files 600, outside the deployed tree (default
 ``~/.local/share/alice-console/voice-clips``). Behind the session like every
-/api/voice route; no route serves the audio (the stats route only counts).
-Capped at CAP_BYTES: the oldest clips go first. Config → Voice has
-"Delete all clips" (DELETE /api/voice/clips).
+/api/voice route; no route serves the audio (the stats route only counts),
+but for the samples of clusters.py. Capped at CAP_BYTES: the oldest clips go
+first. Config → Voice has "Delete all clips" (DELETE /api/voice/clips).
 
-    GET    /api/voice/clips            → {count, bytes, cap_bytes, oldest, newest, path}
+For whom ``keep_audio`` is on (kept_audio.py) what they say to Alice goes there
+instead, for good, and has the same kind of id. What was here before it was
+switched on (no ``person`` in the record) isn't thrown out any more then.
+
+    GET    /api/voice/clips            → {count, bytes, cap_bytes, oldest, newest, path, kept}
     POST   /api/voice/clips/<id>/outcome  {outcome, reason}
     DELETE /api/voice/clips            → delete everything
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import re
 import secrets
 import shutil
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -37,6 +44,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+
+from . import kept_audio as _kept
 
 log = logging.getLogger("alice-console.clips")
 
@@ -91,10 +100,16 @@ def _path_of(clip_id: str) -> Path:
     return CLIPS_DIR / day / clip_id
 
 
-def save(wav: bytes, meta: dict[str, Any]) -> str | None:
+def new_id() -> str:
+    return time.strftime("%Y%m%dT%H%M%S") + "-" + secrets.token_hex(4)
+
+
+def save(wav: bytes, meta: dict[str, Any], *, for_good: bool = False) -> str | None:
     """Store a clip + its metadata; returns the clip id (None on failure,
-    which never costs the transcript)."""
-    clip_id = time.strftime("%Y%m%dT%H%M%S") + "-" + secrets.token_hex(4)
+    which never costs the transcript). ``for_good``: see kept_audio.py."""
+    clip_id = new_id()
+    if for_good:
+        return clip_id if _kept.save(wav, str(meta.get("suffix") or ".wav"), meta, clip_id) else None
     try:
         with _lock:
             base = _path_of(clip_id)
@@ -114,7 +129,10 @@ def set_outcome(clip_id: str, outcome: str, reason: str) -> bool:
     if not ID_RE.match(clip_id or "") or outcome not in OUTCOMES:
         return False
     path = _path_of(clip_id).with_suffix(".json")
-    with _lock:
+    lock = _lock
+    if not path.exists():                      # kept for good, and not moved to the NAS yet
+        path, lock = _kept.path_of(clip_id).with_suffix(".json"), _kept._lock
+    with lock:
         try:
             d = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -124,6 +142,35 @@ def set_outcome(clip_id: str, outcome: str, reason: str) -> bool:
         d["outcome"] = outcome
         _write_600(path, json.dumps(d).encode())
     return True
+
+
+def record(clip_id: str) -> dict[str, Any] | None:
+    """What was noted about a clip, wherever it is. ``None``: there is none.
+    Raises kept_audio.Away if it is on a NAS that doesn't answer."""
+    for base in (_path_of(clip_id), _kept.path_of(clip_id)):
+        try:
+            return json.loads(base.with_suffix(".json").read_text())
+        except (OSError, ValueError):
+            pass
+    got = _kept.fetch(clip_id, (".json",))
+    try:
+        return json.loads(got[0]) if got else None
+    except ValueError:
+        return None
+
+
+def sound(clip_id: str) -> tuple[Path, bool] | None:
+    """Its audio as a file. ``True``: a copy, for the caller to delete. Raises Away like ``record``."""
+    wav, base = _path_of(clip_id).with_suffix(".wav"), _kept.path_of(clip_id)
+    for p in (wav, base.with_suffix(".flac"), base.with_suffix(".wav")):
+        if p.is_file():
+            return p, False
+    got = _kept.fetch(clip_id, (".flac", ".wav"))
+    if got is None:
+        return None
+    with tempfile.NamedTemporaryFile(suffix=got[1], delete=False) as tmp:     # mode 600
+        tmp.write(got[0])
+    return Path(tmp.name), True
 
 
 def _all_wavs() -> list[Path]:
@@ -137,7 +184,9 @@ def _enforce_cap(cap: int | None = None) -> None:
     with _lock:
         wavs = _all_wavs()
         sizes = {p: p.stat().st_size + _json_size(p) for p in wavs}
-        total = sum(sizes.values())
+        if sum(sizes.values()) > cap and (s := _kept.settings()) is not None and s.people:
+            wavs = [p for p in wavs if _has_person(p)]     # older ones stay
+        total = sum(sizes[p] for p in wavs)
         for p in wavs:  # oldest first (ids sort by time)
             if total <= cap:
                 break
@@ -147,6 +196,13 @@ def _enforce_cap(cap: int | None = None) -> None:
         for d in CLIPS_DIR.glob("*"):
             if d.is_dir() and not any(d.iterdir()):
                 d.rmdir()
+
+
+def _has_person(wav: Path) -> bool:
+    try:
+        return "person" in json.loads(wav.with_suffix(".json").read_text())
+    except (OSError, ValueError):
+        return False
 
 
 def _json_size(wav: Path) -> int:
@@ -178,8 +234,8 @@ router = APIRouter(prefix="/api/voice/clips")
 
 
 @router.get("")
-async def clip_stats() -> JSONResponse:
-    return JSONResponse(stats())
+async def clip_stats(request: Request) -> JSONResponse:
+    return JSONResponse({**stats(), "kept": _kept.stats(getattr(request.state, "person", ""))})
 
 
 @router.post("/{clip_id}/outcome")
@@ -195,9 +251,11 @@ async def clip_outcome(clip_id: str, request: Request) -> JSONResponse:
 
 @router.delete("")
 async def clip_delete_all() -> JSONResponse:
-    n = delete_all()
+    n = await asyncio.to_thread(delete_all)
+    kept = await asyncio.to_thread(_kept.delete_all)
+    n += kept["deleted"]
     from . import clusters  # samples are gone, and the clusters were learned from them
 
     clusters.clear()
     log.info("clips: deleted all (%d)", n)
-    return JSONResponse({"ok": True, "deleted": n})
+    return JSONResponse({"ok": True, "deleted": n, "later": kept["later"]})

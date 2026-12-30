@@ -25,6 +25,7 @@ from .delay import Clock, Way, voice_end
 from .duo import Duo, Line
 from .ear import Ear, without_hers
 from .journal import Talk
+from .keep import Keep
 from .live import Draft
 from .names import her_name
 from .phrases import CHECKS, ELSEWHERE, FILLERS, Phrases, greeting, is_goodbye, is_hello
@@ -184,6 +185,7 @@ class Call:
         self._early: tuple[list[Any], asyncio.Task] | None = None      # the words then, and their final transcript
         self._heard_text = ("", "")    # stream, what was heard in it so far
         self._voices = Voices(who.id, who.name)
+        self._keep = Keep(who.id, own=who.thread is None)      # their sound, for good: off by default
         self._ear: Ear | None = None
         self._likely: dict[str, str] = {}      # whose voice it probably is
         self._echoed = False           # what was heard last was her own voice
@@ -314,6 +316,7 @@ class Call:
                 self._spawn(self._check_path())
             else:
                 self.say(first, "greeting")
+                self._keep.announce(self.say)
                 if not await self._check_path():
                     return
                 await self._signal.request("acceptCall", callId=self.call_id)
@@ -680,7 +683,12 @@ class Call:
             res, self._cut_off = {"text": self._heard_text[1] if self._heard_text[0] == s.id else ""}, True
         elif res is None:
             self.say("Sorry, I didn't catch that.")
+        if res is not None and s.keep and not self._voices.teaches(s.id):
+            self._keep_sound(s.id, s.audio(), res)
         await self._do(await self._turns.ask("final", id=s.id, res=res))
+
+    def _keep_sound(self, _sentence: str, sound: np.ndarray, res: dict[str, Any]) -> None:
+        self._keep.sentence(sound, res, self._voices.enrolled())
 
     async def _through(self, s: stream_stt.StreamSession) -> "dict[str, Any] | None":
         """The final transcript, made in a pause. The quick one has begun on what the
@@ -723,6 +731,7 @@ class Call:
             if do == "stream_start":
                 x = np.concatenate(self._ring)[-e["samples"]:]
                 self._stream = stream_stt.StreamSession(e["id"], voice.engines()[0], vad.vad())
+                self._stream.keep = self._keep.from_here()
                 # The first word stops her, or is their hello.
                 self._stream.eager = (self._speaking or bool(self._owed) or self._answering
                                       or self._first is not None)
@@ -827,6 +836,7 @@ class Call:
         a = self._answers[0] = Answer(0, uuid.uuid4().hex, self._turns.split, lambda _raw: first)
         a.text, a.open = first.text, False
         a.parts.append(first)
+        self._keep.announce(self.say)
         self._speech.append(first)
         if self.duo is not None:
             self.duo.opened(a, hello, asked)
@@ -1301,6 +1311,7 @@ class Call:
             await asyncio.sleep(0.1)
             now = time.monotonic()
             self._voices.mind(self._say_and_know)
+            self._keep.mind()
             for a in self._answers.values():
                 if not a.settled and a.said:
                     self._settle(a, "said")

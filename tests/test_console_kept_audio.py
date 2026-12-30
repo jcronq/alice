@@ -1,0 +1,594 @@
+"""What people say to Alice, kept for good (apps/alice-console/backend/kept_audio.py): what is,
+what never is, and what happens when the NAS isn't there. A folder stands in for the NAS;
+everything said is invented."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import stat
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+np = pytest.importorskip("numpy")
+
+from tests.test_alice_console_calls import (  # noqa: E402,F401
+    KATES, NOBODYS, ROBIN, ROBINS, SAM, enrolled, hears, house, no_fillers, run, session, tone, until, voice)
+from tests.test_console_conversation import Desk  # noqa: E402
+from tests.test_conversation_waiting import SECRET  # noqa: E402
+from backend import clips, clusters, kept_audio as kept, main, speaker  # noqa: E402
+from backend.calls import audio, keep, learn  # noqa: E402
+from backend.conversation import waiting  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+LATER = 10 ** 7              # old enough to be moved
+
+
+@pytest.fixture
+def nas(monkeypatch, tmp_path, house):  # noqa: F811
+    """The NAS, and the switch on for Robin."""
+    folder = tmp_path / "nas"
+    folder.mkdir(mode=0o700)
+    (folder / kept.MARKER).touch()
+    monkeypatch.setattr(kept, "BUFFER", tmp_path / "buffer")
+    monkeypatch.setattr(kept, "_state", {"away": None, "full": False})
+    monkeypatch.setattr(kept, "MIN_FREE", 0)
+    monkeypatch.setattr(kept, "DELETE_WAIT_S", 0.05)
+    monkeypatch.setattr(kept, "FETCH_S", 0.5)
+    switch(folder)
+    return folder
+
+
+def switch(folder, people=("robin",), **more):
+    try:
+        doc = json.loads(voice.SETTINGS_FILE.read_text())
+    except OSError:
+        doc = {}
+    voice.SETTINGS_FILE.write_text(json.dumps(
+        {**doc, "keep_audio": {"for": list(people), "folder": str(folder), **more}}))
+
+
+@pytest.fixture
+def console(house):  # noqa: F811
+    """The page, signed in as ``console.person``."""
+    def signed_in(request: main.HTTPConnection):
+        request.state.person = c.person
+        return {"p": c.person, "u": "t", "exp": 9 ** 12}
+
+    main.app.dependency_overrides[main.require_session] = signed_in
+    try:
+        with TestClient(main.app, headers={"origin": "http://testserver"}) as c:
+            c.person = "robin"
+            yield c
+    finally:
+        main.app.dependency_overrides.pop(main.require_session, None)
+
+
+def pcm(secs=2.0, hz=ROBINS):
+    return audio.to_stt(tone(secs, hz))
+
+
+def say(c, mode="conv", x=None, **meta):
+    r = c.post("/api/voice/transcribe", data={"meta": json.dumps({"mode": mode, **meta})},
+               files={"audio": ("voice.wav", kept.wav((pcm() if x is None else x).tobytes(), 16000), "audio/wav")})
+    assert r.status_code == 200 and r.json()["text"]
+    return r.json()
+
+
+def here():
+    return sorted(p.name for p in kept._files(kept.BUFFER))
+
+
+def there(folder):
+    return sorted(p.name for p in folder.rglob("*") if p.is_file() and p.name != kept.MARKER)
+
+
+def records(root=None):
+    return [json.loads(p.read_text()) for p in sorted((root or kept.BUFFER).glob("*/*.json"))]
+
+
+def samples(path):
+    if path.suffix == ".wav":
+        return path.read_bytes()[44:]
+    return kept._unflac(path.read_bytes())[0]
+
+
+def sound_of(rec, root=None):
+    [p] = [p for p in (root or kept.BUFFER).glob(f"*/{rec['id']}.*") if p.suffix != ".json"]
+    return p
+
+
+# ── what is kept ──
+
+def test_flac_is_the_same_to_the_last_sample():
+    pytest.importorskip("av")
+    rng = np.random.default_rng(3)
+    for n in (1, 4096, 5000, 100_001):
+        x = np.clip(rng.normal(0, 9000, n), -32768, 32767).astype("<i2").tobytes()
+        data, suffix = kept.pack(kept.wav(x, 16000), ".wav")
+        assert suffix == ".flac" and kept._unflac(data) == (x, 16000)
+    assert kept.pack(b"something else", ".webm") == (b"something else", ".webm")
+    assert kept.pack(b"x", "/../..")[1] == ".bin"
+
+
+def test_a_clip_from_the_page(nas, console, enrolled):  # noqa: F811
+    x = pcm()
+    j = say(console, "ptt", x)
+    [rec] = records()
+    assert rec["id"] == j["clip_id"] and rec["text"] == j["text"] and rec["speaker"]["speaker"] == "robin"
+    assert (rec["client"], rec["person"], rec["mode"]) == ("web", "robin", "ptt") and abs(rec["ts"] - time.time()) < 60
+    assert samples(sound_of(rec)) == x.tobytes()
+    assert not clips._all_wavs()                                      # not in the log that throws the oldest out
+    for p in (kept.BUFFER, sound_of(rec).parent):
+        assert stat.S_IMODE(p.stat().st_mode) == 0o700
+    for p in kept._files(kept.BUFFER):
+        assert stat.S_IMODE(p.stat().st_mode) == 0o600
+    assert console.post(f"/api/voice/clips/{j['clip_id']}/outcome", json={"outcome": "sent"}).status_code == 200
+    assert records()[0]["outcome"] == "sent"
+
+
+def test_streamed_and_without_an_origin(nas, console):
+    with console.websocket_connect("/api/voice/stream", headers={"origin": "http://testserver"}) as ws:
+        ws.send_json({"type": "start", "id": "a"})
+        ws.send_bytes(pcm().tobytes())
+        ws.send_json({"type": "final", "id": "a", "meta": {"mode": "conv"}})
+        while ws.receive_json()["type"] != "final":
+            pass
+    del console.headers["origin"]
+    say(console)
+    assert [r["client"] for r in records()] == ["web", "app"]
+
+
+def test_everything_is_off_by_default(nas, console, caplog):
+    for doc in (None, {}, {"for": ["robin"]}, {"for": "robin", "folder": str(nas)}, {"for": ["robin"], "folder": "nas"},
+                {"for": [], "folder": str(nas)}, {"for": ["sam"], "folder": str(nas)}, "on", ["robin"]):
+        voice.SETTINGS_FILE.write_text(json.dumps({} if doc is None else {"keep_audio": doc}))
+        assert not kept.on_for("robin") and not kept.on_for("") and not kept.on_with_notice("sam")
+        n = len(clips._all_wavs())
+        say(console)
+        assert len(clips._all_wavs()) == n + 1 and not here()         # as before
+    assert "can't be used" in caplog.text
+
+
+# ── what never is ──
+
+@pytest.mark.parametrize("mode", ["fireside", "table", "unheardof", "call"])
+def test_not_in_these_modes(nas, console, enrolled, mode):  # noqa: F811
+    """Also when it is switched on, and by nobody's setting: neither for good nor in the clip log."""
+    assert "clip_id" not in say(console, mode)
+    voice.SETTINGS_FILE.write_text("{}")
+    assert "clip_id" not in say(console, mode)
+    assert not here() and not clips.CLIPS_DIR.exists()
+    assert mode not in kept.MODES and mode not in voice.KEPT_MODES
+
+
+def test_without_words_or_a_mode_it_stays_as_it_was(nas, console):
+    quiet = kept.wav(bytes(64000), 16000)
+    for data, sound in (({"meta": '{"mode": "conv"}'}, quiet), ({}, kept.wav(pcm().tobytes(), 16000)),
+                        ({"meta": '{"mode": "fires'}, kept.wav(pcm().tobytes(), 16000))):
+        r = console.post("/api/voice/transcribe", data=data, files={"audio": ("voice.wav", sound, "audio/wav")})
+        assert r.status_code == 200
+    assert not here() and len(clips._all_wavs()) == 3
+
+
+def test_other_people_and_transcripts_stay_as_they_were(nas, console, enrolled):  # noqa: F811
+    console.person = "kate"
+    say(console, "ptt", pcm(hz=KATES))
+    console.person = "robin"
+    say(console, "transcript")
+    say(console, "conv", pcm(hz=KATES))                               # a voice she knows, on Robin's page
+    assert not here() and len(clips._all_wavs()) == 3
+    say(console, "conv", pcm(hz=NOBODYS))                             # may be Robin with a cold
+    assert len(records()) == 1
+
+
+@pytest.mark.parametrize("verdict,yes", [
+    ({"speaker": "robin"}, False), ({"speaker": "probably:robin"}, False), ({"speaker": "unknown"}, False),
+    ({"speaker": "short"}, False), ({}, False), (None, False), ({"speaker": "kate"}, True), ({"speaker": "probably:kate"}, True),
+    ({"speaker": "multiple", "turns": [{"speaker": "robin"}, {"speaker": "kate"}]}, True),
+    ({"speaker": "multiple", "turns": [{"speaker": "robin"}, {"speaker": "unknown"}]}, False)])
+def test_somebody_else(enrolled, verdict, yes):  # noqa: F811
+    assert kept.somebody_else(verdict, "robin") is yes
+
+
+# ── to the NAS ──
+
+def test_it_moves_to_the_nas(nas, console, enrolled):  # noqa: F811
+    x = pcm()
+    cid = say(console, x=x)["clip_id"]
+    assert kept.sweep() == 0 and len(here()) == 2                     # it may still be told what became of it
+    assert kept.sweep(time.time() + LATER) == 1
+    [rec] = records(nas)
+    assert not here() and rec["id"] == cid and samples(sound_of(rec, nas)) == x.tobytes() and rec["text"]
+    assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in nas.glob("*/*"))
+    kept.look_after()
+    k = console.get("/api/voice/clips").json()["kept"]
+    assert (k["on"], k["count"], k["there"], k["away"], k["missed"]) == (True, 0, 1, False, 0) and k["there_bytes"] > 1000
+    # It can still be named, from its record there.
+    assert console.post(f"/api/voice/clips/{cid}/speaker", json={"display": "Robin"}).json()["ok"]
+
+
+def test_the_sample_of_a_voice_is_played_from_wherever_it_is(nas, console, enrolled):  # noqa: F811
+    x = pcm(hz=NOBODYS)
+    say(console, x=x)
+    [c] = clusters.listing()
+    for _ in range(2):
+        r = console.get(f"/api/voice/clusters/{c['cid']}/sample")
+        assert r.status_code == 200 and len(r.content) > 1000
+        kept.sweep(time.time() + LATER)
+    (nas / kept.MARKER).unlink()
+    assert console.get(f"/api/voice/clusters/{c['cid']}/sample").status_code == 503
+
+
+def test_an_unmounted_folder_is_left_alone(nas, console, caplog):
+    (nas / kept.MARKER).unlink()
+    say(console)
+    with pytest.raises(kept.Away):
+        kept.sweep(time.time() + LATER)
+    kept.look_after()
+    assert len(here()) == 2 and not list(nas.iterdir()) and "clips wait on this machine" in caplog.text
+    assert console.get("/api/voice/clips").json()["kept"]["away"] is True
+    os.rmdir(nas)
+    kept.look_after()
+    assert len(here()) == 2 and not nas.exists()
+
+
+@pytest.mark.parametrize("at", ["half a file", "between the files", "unmounted", "misread"])
+def test_it_disappears_in_the_middle(nas, console, monkeypatch, at):
+    x = [pcm(1.5 + n / 4) for n in range(3)]
+    for y in x:
+        say(console, x=y)
+    before = {p.name: p.read_bytes() for p in kept._files(kept.BUFFER)}
+    real, n = os.write, [0]
+
+    def write(fd, data):
+        n[0] += 1
+        if n[0] == (3 if at == "half a file" else 4):                 # the second clip: its sound, its record
+            if at == "half a file":
+                real(fd, bytes(data)[:len(data) // 2])
+            if at == "unmounted":                                     # what is seen under the name is another folder now
+                nas.rename(nas.with_name("gone"))
+                nas.mkdir()
+            elif at == "misread":
+                return real(fd, bytes(len(data)))
+            raise OSError(5, "Input/output error")
+        return real(fd, data)
+
+    monkeypatch.setattr(kept.os, "write", write)
+    if at == "misread":
+        monkeypatch.setattr(kept.time, "time", lambda t=time.time(): t + LATER)
+        kept.look_after()
+    else:
+        with pytest.raises(OSError):
+            kept.sweep(time.time() + LATER)
+    monkeypatch.setattr(kept.os, "write", real)
+    assert len(here()) == 4 and {k: before[k] for k in here()} == {p.name: p.read_bytes() for p in kept._files(kept.BUFFER)}
+    if at == "unmounted":
+        assert not list(nas.iterdir())
+        nas.rmdir()
+        nas.with_name("gone").rename(nas)
+    assert kept.sweep(time.time() + LATER) == 2                       # back: the rest, once each and whole
+    assert not here() and {p.name: p.read_bytes() for p in nas.glob("*/*")} == before
+
+
+def test_nobody_waits_for_it(nas, console, monkeypatch):
+    """The folder hangs, as a dead NAS does. Talking, the settings page and "Delete all" go on."""
+    cid = say(console)["clip_id"]
+    kept.sweep(time.time() + LATER)
+    hangs, real = threading.Event(), kept._open_folder
+
+    def stuck(folder):
+        hangs.wait(20)
+        return real(folder)
+
+    monkeypatch.setattr(kept, "_open_folder", stuck)
+    t = threading.Thread(target=kept.look_after)
+    t.start()
+    try:
+        t0 = time.monotonic()
+        assert say(console)["clip_id"] and len(records()) == 1
+        assert console.get("/api/voice/clips").json()["kept"]["count"] == 1
+        assert console.post(f"/api/voice/clips/{cid}/speaker", json={"display": "Robin"}).status_code == 503
+        assert console.delete("/api/voice/clips").json()["later"] is True
+        assert time.monotonic() - t0 < 5
+    finally:
+        hangs.set()
+        t.join()
+
+
+def test_a_full_buffer_takes_nothing_more_and_loses_nothing(nas, console, caplog):
+    say(console)
+    before = here()
+    switch(nas, buffer_gb=0.0000001)
+    for _ in range(2):
+        j = say(console)                                              # the words come as always
+        assert "clip_id" not in j
+    k = console.get("/api/voice/clips").json()["kept"]
+    assert here() == before and k["missed"] == 2 and not clips._all_wavs()
+    assert caplog.text.count("buffer is full") == 1
+    kept.sweep(time.time() + LATER)
+    switch(nas)
+    assert say(console)["clip_id"]                                    # and there is room again
+
+
+def test_the_last_of_the_disk_is_not_taken(nas, console, monkeypatch):
+    monkeypatch.setattr(kept, "MIN_FREE", 10 ** 18)
+    assert "clip_id" not in say(console) and not here()
+
+
+def test_a_broken_buffer_costs_nobody_a_word(nas, console, monkeypatch):
+    kept.BUFFER.parent.joinpath("buffer").write_text("a file, not a folder")
+    assert "clip_id" not in say(console)
+
+
+def test_what_was_kept_before_is_not_thrown_out_any_more(nas, console, monkeypatch):
+    old = [clips.save(b"x" * 1000, {"text": "old"}) for _ in range(3)]
+    monkeypatch.setattr(clips, "CAP_BYTES", 1500)
+    clips._enforce_cap()
+    console.person = "kate"
+    for _ in range(2):
+        say(console)
+    left = {p.stem for p in clips._all_wavs()}
+    assert left >= set(old) and len(left) <= 4                        # only what others said since then
+    switch(nas, people=())
+    clips._enforce_cap()
+    assert len(clips._all_wavs()) <= 1                                # off: as it was
+
+
+# ── "Delete all clips" ──
+
+def test_delete_all_covers_the_nas(nas, console, monkeypatch):
+    say(console)
+    kept.sweep(time.time() + LATER)
+    say(console)
+    console.person = "kate"
+    say(console)
+    day = next(p for p in nas.iterdir() if p.is_dir())
+    (day / "somebody's notes.txt").write_text("not ours")
+    monkeypatch.setattr(kept._wake, "set", kept.look_after)           # the thread, at once
+    assert console.delete("/api/voice/clips").json() == {"ok": True, "deleted": 3, "later": False}
+    assert not here() and not clips._all_wavs() and there(nas) == ["somebody's notes.txt"]
+    k = console.get("/api/voice/clips").json()["kept"]
+    assert (k["there"], k["count"], k["deleting"]) == (0, 0, False)
+
+
+def test_delete_all_while_the_nas_is_away(nas, console):
+    say(console)
+    kept.sweep(time.time() + LATER)
+    (nas / kept.MARKER).rename(nas / "x")
+    say(console)
+    assert console.delete("/api/voice/clips").json()["later"] is True
+    kept.look_after()
+    assert not here() and len(there(nas)) == 3 and console.get("/api/voice/clips").json()["kept"]["deleting"] is True
+    new = say(console)["clip_id"]                                     # said after that
+    (nas / "x").rename(nas / kept.MARKER)
+    kept.sweep(time.time() + LATER)
+    assert {n.partition(".")[0] for n in there(nas)} == {new} and not here()
+    assert console.get("/api/voice/clips").json()["kept"]["deleting"] is False
+
+
+def test_only_an_owner_may_delete():
+    from backend import principals
+    assert not principals.route_allowed({"p": "kate", "role": "household"}, "DELETE", "/api/voice/clips")
+
+
+# ── calls ──
+
+async def on_the_phone(h, number, *sentences, first=None):
+    line = await h.signal.ring(7, number=number)
+    await h.answered(line)
+    if first is not None:
+        await first(h.bridge.call, line)
+    for x in sentences:
+        n = len(h.posts)
+        line.say(x)
+        await until(lambda n=n: len(h.posts) > n, 20)
+        await until(lambda: line.loud)
+        await until(lambda: not line.loud)
+    line.close()
+    h.bridge.call.over("signal:ended")
+    await h.over()
+    await until(lambda: not keep._jobs)
+
+
+def test_his_own_call(nas, house, enrolled, caplog):  # noqa: F811
+    caplog.set_level(logging.DEBUG)
+
+    async def go():
+        async with house as h:
+            await on_the_phone(h, ROBIN, tone(1.8, ROBINS), tone(1.8, KATES), tone(2.4, ROBINS))
+
+    run(go())
+    a, b = records()                                                  # not what Kate said into his phone
+    assert (a["client"], a["person"], a["mode"], a["speaker"]["speaker"]) == ("call", "robin", "call", "robin")
+    assert a["text"] == b["text"] == house.posts[0][0] and a["text"] not in caplog.text
+    x = np.frombuffer(samples(sound_of(a)), "<i2")
+    assert abs(len(x) / 16000 - a["secs"]) < 0.01 and a["secs"] > 1.8 and np.abs(x).max() > 5000
+    assert not clips.CLIPS_DIR.exists()
+
+
+def test_the_very_samples_are_kept(nas, house):  # noqa: F811
+    from backend import stream_stt
+
+    x = np.random.default_rng(1).integers(-32768, 32768, 20_000).astype("<i2")
+    s = stream_stt.StreamSession("a", None)
+    s.add(x.tobytes())
+
+    async def go():
+        keep.Keep("robin", own=True).sentence(s.audio(), {"text": "hello"}, "")
+        await until(lambda: not keep._jobs)
+
+    run(go())
+    assert samples(sound_of(records()[0])) == x.tobytes()
+
+
+@pytest.mark.parametrize("on", [("robin",), ("robin", "sam")])
+def test_calls_with_anybody_else(nas, house, on):  # noqa: F811
+    """Also if somebody puts them on the list for the page and the app."""
+    switch(nas, people=on)
+
+    async def go():
+        async with house as h:
+            await on_the_phone(h, SAM, tone(1.8))
+
+    run(go())
+    assert house.posts and not here()
+
+
+@pytest.mark.parametrize("calls", ["they call", "she calls"])
+def test_with_a_notice_first(nas, house, monkeypatch, calls):  # noqa: F811
+    switch(nas, calls_with_notice=["sam"])
+    spoken = []
+    real = session.Call.say
+    monkeypatch.setattr(session.Call, "say", lambda self, t, *a: (spoken.append(t), real(self, t, *a))[1])
+    monkeypatch.setattr(keep, "HEARD_S", 0.5)
+    during = tone(1.8, ROBINS)
+
+    async def go():
+        async with house as h:
+            if calls == "they call":
+                line = await h.signal.ring(7, number=SAM)
+            else:
+                assert (await h.request(op="call", to="sam", opening="The parcel is here."))[0]["ok"]
+                line = h.signal.lines[900]
+            await until(lambda: h.bridge.call and h.bridge.call._audio)
+            call = h.bridge.call
+            await until(lambda: line.loud if calls == "they call" else len(line.heard) > 30)
+            assert not call._keep.from_here()
+            line.say(during)                                          # before they have heard it
+            await until(lambda: h.posts, 20)
+            await until(lambda: call._keep._heard_at, 20)
+            await until(lambda: not call._speaking and not call._finals, 20)
+            await asyncio.sleep(0.8)
+            assert not keep._jobs and not here()
+            n = len(h.posts)
+            line.say(tone(2.2, ROBINS))
+            await until(lambda: len(h.posts) > n, 20)
+            await until(lambda: here())
+            line.close()
+
+    run(go())
+    assert spoken.count(keep.NOTICE) == 1 and [r["person"] for r in records()] == ["sam"]
+
+
+def test_a_notice_nobody_heard_out(nas, house):  # noqa: F811
+    from backend.calls.answer import Speech
+
+    switch(nas, calls_with_notice=["sam"])
+    k, sp = keep.Keep("sam", own=False), Speech(keep.NOTICE, made=True, length=100, done=60, dropped=True)
+    k.announce(lambda _t: sp)
+    k._notice = sp
+    k.mind()
+    assert not k.from_here()
+    sp.dropped, sp.done = False, 100
+    k.mind()
+    assert not k.from_here()                                          # what began while she still said it
+    k._heard_at -= keep.HEARD_S + 0.1
+    assert k.from_here()
+    assert not keep.Keep("kate", own=False).from_here()
+
+
+def test_no_recording_of_a_voice_lesson(nas, house, enrolled, monkeypatch):  # noqa: F811
+    """She says "I've kept a voiceprint, no recording"."""
+    assert "no recording" in learn.LEARNED
+    monkeypatch.setattr(voice.FakeSTT, "transcribe", lambda *_a: "Alice please learn my voice", raising=False)
+    monkeypatch.setattr(learn, "ENOUGH_S", 3.0)
+    monkeypatch.setattr(learn, "ENOUGH", 2)
+
+    async def go():
+        async with house as h:
+            line = await h.signal.ring(7, number=ROBIN)
+            await h.answered(line)
+            call = h.bridge.call
+            line.say(tone(1.8, ROBINS))
+            await until(lambda: h.posts and h.at in call._ours)
+            await until(lambda: here())
+            asked = here()
+            assert (await h.request(op="learn_voice", at=h.at))[0]["ok"]
+            await until(lambda: call._voices._lesson._began, 20)
+            for _ in range(2):
+                n = len(h.posts)
+                line.say(tone(2.0, ROBINS))
+                await until(lambda n=n: len(h.posts) > n, 20)
+            await until(lambda: call._voices._lesson.outcome == learn.LEARNED, 20)
+            assert here() == asked
+            line.close()
+
+    run(go())
+
+
+# ── the app, and waiting for her name ──
+
+def test_the_app(nas, house, enrolled, monkeypatch):  # noqa: F811
+    async def go():
+        async with Desk(house) as d:
+            switch(nas)
+            c = await d.client()
+            c.say(tone(1.8, ROBINS)[::3].tobytes())
+            await until(lambda: d.h.posts and here())
+            sam = await d.client("sam")                               # it isn't on for him
+            sam.say(tone(1.8, ROBINS)[::3].tobytes())
+            await until(lambda: len(d.h.posts) == 2)
+            await until(lambda: not keep._jobs)
+
+    run(go())
+    [rec] = records()
+    assert (rec["client"], rec["person"], rec["mode"], rec["text"]) == ("app", "robin", "conversation", house.posts[0][0])
+
+
+def test_while_she_waits_for_her_name(nas, house, enrolled, monkeypatch, caplog):  # noqa: F811
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(waiting, "after_s", lambda _p: (1.0, ("robin",)))
+    written = []
+    real = clips._write_600
+    monkeypatch.setattr(clips, "_write_600", lambda p, data: (written.append(data), real(p, data))[1])
+
+    async def go():
+        async with Desk(house, "It's three.", quick=True) as d:
+            switch(nas)
+            c = await d.client()
+            talk = d.talk()
+
+            async def they_say(text, secs=2.5, hz=ROBINS):
+                monkeypatch.setenv("ALICE_CONSOLE_VOICE_FAKE_TEXT", text)
+                c.say(tone(secs, hz)[::3].tobytes())
+                await until(lambda: not c.mic)
+                await asyncio.sleep(2.0)
+                await until(lambda: not talk._finals and not keep._jobs)
+
+            await until(lambda: c.states[-1] == "waiting")
+            await they_say(SECRET)
+            await they_say("Alice told me about " + SECRET)
+            await they_say("Alice what is the time", hz=KATES)        # not hers to be called by
+            await they_say("Alice are you listening")                 # an answer, but it stays asleep
+            assert talk.waiting and not kept.BUFFER.exists() and not written and not talk._unsure
+            await they_say("Alice what is the time")
+            await until(lambda: d.h.posts and here())
+            assert [r["text"] for r in records()] == ["Alice what is the time"]
+            talk._after_s = 60
+            await c.tell(type="wake")
+            await until(lambda: not talk.waiting)
+            await they_say("and tomorrow")                            # awake: a conversation like any other
+            await until(lambda: len(records()) == 2)
+            talk._after_s = 1.0
+            await until(lambda: c.states[-1] == "waiting", 20)
+            await they_say(SECRET)
+            assert len(records()) == 2 and not talk._unsure
+
+    asyncio.run(asyncio.wait_for(go(), 120))
+    assert not any(b"birthday" in x for x in written) and "birthday" not in caplog.text
+
+
+# ── what people are told ──
+
+def test_the_places_that_say_nothing_is_kept_still_say_so():
+    """If one of these changes, look again at what is kept (docs/components/kept_audio.md lists them)."""
+    root = Path(main.__file__).resolve().parents[3]
+    for file, words in (("apps/alice-console/backend/conversation/waiting.py", "I don't keep anything else you say."),
+                        ("apps/alice-console/backend/calls/learn.py", "I've kept a voiceprint, no recording."),
+                        ("web_components/alice_chat/src/alice-chat.js", "and no audio is kept.")):
+        assert words in (root / file).read_text()
