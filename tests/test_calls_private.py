@@ -767,3 +767,163 @@ def test_the_prompt_of_the_quick_one():
     assert "private" not in of() and "Somebody else may be there" in of(may_text=True) and "others may be listening" in of(may_text=True)
     for k in ({}, {"private": True}, {"may_text": True}):
         assert "Confirm in two or three words" in of(**k) and "{" not in of(**k)
+
+
+# -- his words, too -------------------------------------------------------------------
+# What the big one, the minutes and he himself get of them, and that nobody else does.
+
+
+QUESTION = "Where did I put the lighthouse key?"
+
+
+async def hang_up(d) -> None:
+    d.h.signal = d.signal
+    d.signal.end(7, "remote_hangup")
+    await until(lambda: d.bridge.call is None)
+    await asyncio.sleep(0.3)
+
+
+def his_and_hers(d) -> set:
+    return {t for _, t in d.chat()}
+
+
+@pytest.mark.parametrize("quick_one", [True, False])
+def test_the_whole_call_for_him_and_nothing_for_anybody_else(house, quick_one):
+    async def go():
+        d = alone(house, "In the marzipan tin.")
+        d.ready = quick_one
+        async with d:
+            await d.says_(QUESTION, speaker="sam")
+            doc, a = await d.big("-" if quick_one else "In the marzipan tin.")
+            assert a.private and a.real["text"] == QUESTION and clean(doc)
+            await d.quiet() if quick_one else await until(lambda: len(d.chat()) == 2)
+            await until(lambda: QUESTION in dict(seen(d)).values() and "In the marzipan tin." in dict(seen(d)).values())
+            assert his_and_hers(d) == {private.SAID} and seen(d, "kate") == d.chat()
+            assert quick_one or d.changed                      # the page hears that the words are there
+            await hang_up(d)
+            assert clean(on_paper(d))
+
+    run(go())
+
+
+@pytest.mark.parametrize("careful", [False, True])
+def test_what_he_says_as_he_hangs_up_reaches_her_and_no_paper(house, careful):
+    """Her turn begins when nobody is on the line any more, and perhaps the console was restarted."""
+    async def go():
+        async with alone(house, careful=careful) as d:
+            await d.call._do([])
+            d.n += 1
+            d.call._voices.who = lambda *_a: {"speaker": "sam"}
+            say, d.call._last_words = d.call._last_words, None
+
+            async def last_words():
+                await say()
+                await d.call._said_last(QUESTION, d.n, [], False)
+
+            d.call._last_words = last_words
+            await hang_up(d)
+            doc = await d.surface()
+            at = json.loads((d.status / ".chat-sam.jsonl").read_text().splitlines()[-1])["at"]
+            if careful:
+                assert QUESTION in doc and QUESTION in on_paper(d)
+                return
+            assert clean(doc) and clean(on_paper(d)) and "call: over" in doc and private.SAID in doc
+            d.kept._memory.clear()
+            a = await d.daemon.answer(at, "sam", d.status, quick="", over=True, hidden=True)
+            assert a.real["text"] == QUESTION and not a.lost and QUESTION in call_private.real_words(a.real)
+            a.discreet = True
+            await a.on_text("It is in the marzipan tin.")       # she forgot to send it
+            d.daemon.answered(a, "sam")
+            await until(lambda: "It is in the marzipan tin." in dict(seen(d)).values())
+            assert clean(on_paper(d)) and ("sam", QUESTION) in seen(d)
+            await until(lambda: d.kept.owed("sam", d.bridge._client_id(d.bridge._policy.people["sam"], at)) is None)
+            again = await d.daemon.answer(at, "sam", d.status, quick="", over=True, hidden=True)
+            assert again.real == {}                             # once she is done, nobody gets it any more
+
+    run(go())
+
+
+def test_the_minutes_have_the_words_and_minutes_json_doesnt(house):
+    async def go():
+        async with alone(house, "In the marzipan tin.") as d:
+            await d.says_(QUESTION, speaker="sam")
+            await d.big("-")
+            await d.quiet()
+            await hang_up(d)
+            minutes = d.daemon.minutes
+            minutes.look()
+            [entry] = minutes._load()
+            why, who, what = minutes._why_not(entry)
+            assert not why and clean(what) and private.SAID in what
+            words = (await d.daemon.private.words(person="sam", calls=[c["id"] for c in entry["calls"]]))["words"]
+            what = minutes._why_not(entry, words)[2]
+            assert QUESTION in what and "you: In the marzipan tin." in what and private.SAID not in what
+            assert clean(on_paper(d))
+            await d.daemon._ask(op="told", person="sam", calls=[c["id"] for c in entry["calls"]])
+            assert (await d.daemon.private.words(person="sam", calls=[c["id"] for c in entry["calls"]]))["words"] == {}
+            assert QUESTION in dict(seen(d)).values()           # he still sees it
+
+    run(go())
+
+
+def test_why_she_calls_isnt_on_paper_either(house):
+    async def go():
+        d = alone(house, "White.", opening="The marzipan has arrived.")
+        async with d:
+            [talk] = [json.loads(p.read_text()) for p in d.h.folder.glob("talk-*.json")]
+            assert talk["opening"] == private.SAID and clean(on_paper(d))
+            assert d.kept.of_calls("sam", [talk["id"]]) == {f"opening-{talk['id']}": "The marzipan has arrived."}
+            call = {**talk, "ended": talk["began"] + 9, "closed": talk["began"] + 9, "why": ""}
+            said = call_minutes._one_call([], call, d.kept.of_calls("sam", [talk["id"]]))[1]
+            assert said == ["you, when they picked up: The marzipan has arrived."]
+
+    run(go())
+
+
+@pytest.mark.parametrize("req", [
+    {"op": "words", "person": "kate"}, {"op": "words", "person": "nobody"}, {"op": "words"}, {"op": "words", "person": "sam"},
+    {"op": "words", "person": "sam", "at": "2020-01-01T00:00:00-0500"}, {"op": "words", "person": "sam", "calls": []},
+    {"op": "words", "person": "sam", "calls": ["talk-00000000", "../sam", 3, None]}, {"op": "words", "person": "../sam", "calls": ["x"]},
+    {"op": "keep", "person": "kate", "id": "x", "text": "y"}, {"op": "keep", "person": "sam", "id": "", "text": "y"}])
+def test_the_bridge_gives_no_words_for_a_guess(house, req):
+    async def go():
+        async with alone(house, "In the marzipan tin.") as d:
+            await d.says_(QUESTION, speaker="sam")
+            await d.big("-")
+            await d.quiet()
+            got = await d.daemon._ask(**req)
+            assert got and clean(got) and not got.get("words") and not got.get("real")
+
+    run(go())
+
+
+def test_a_sentence_begun_in_private_stays_so(house, monkeypatch):
+    """He greets somebody at the end of a long sentence. Its beginning wasn't for them."""
+    async def go():
+        async with alone(house, "Hello there.", "Fine.") as d:
+            d.call._stream = object()                          # he is speaking
+            d.call.careful("a test")
+            d.call._stream = None
+            await d.says_("So the marzipan is gone, oh hello Eddie", speaker="sam")
+            await d.quiet()
+            assert clean(on_paper(d)) and "Eddie" in str(seen(d))
+            doc, a = await d.big("-")
+            assert not a.private and "marzipan" in a.theirs["text"] and a.wordless
+            await d.says_("How are you?", speaker="sam")
+            await d.quiet()
+            assert ("sam", "How are you?") in d.chat() and ("quick", "Fine.") in d.chat()
+
+    run(go())
+
+
+def test_with_no_place_for_the_words_the_call_goes_on(house):
+    async def go():
+        async with alone(house, "In the marzipan tin.") as d:
+            d.kept._folder = None
+            await d.says_(QUESTION, speaker="sam")
+            _, a = await d.big("-")
+            assert a.real["text"] == QUESTION
+            await d.quiet()
+            assert his_and_hers(d) == {private.SAID} and seen(d) == d.chat() and clean(on_paper(d))
+
+    run(go())
