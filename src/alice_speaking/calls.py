@@ -168,11 +168,12 @@ def path_of(speaking: dict[str, Any], person: str) -> Any:
 def allowed_people(speaking: dict[str, Any], book: AddressBook) -> list[PrincipalRecord]:
     """The people who may call and be called. Empty when calls are off."""
     listed = settings(speaking).get("allow")
-    if not enabled(speaking) or not isinstance(listed, (list, tuple)):
+    if not enabled(speaking):
         return []
+    listed = listed if isinstance(listed, (list, tuple)) else ()
     out = []
     for record in book.all_principals():
-        if record.id not in listed or not record.allowed or record.acts_on_behalf_of:
+        if not may_talk(book, record, "calls", record.id in listed) or not record.allowed or record.acts_on_behalf_of:
             continue
         if path_of(speaking, record.id) not in PATHS:
             # Guessing could send their voice a way they don't want.
@@ -185,6 +186,14 @@ def allowed_people(speaking: dict[str, Any], book: AddressBook) -> list[Principa
     if unknown:
         log.warning("calls: no such people in the address book: %s", ", ".join(sorted(unknown)))
     return out
+
+
+def may_talk(book: AddressBook, record: PrincipalRecord, way: str, listed: bool) -> bool:
+    """May they, by the settings, or by their record: ``calls`` or ``text_talk``."""
+    people = book.people if isinstance(book, AddressBook) else None
+    if people is None:
+        return listed
+    return people.settle(way, listed, lambda: people.would(people.by_id(record.id), f"{way}.use"), False)
 
 
 def signal_ids(record: PrincipalRecord) -> list[str]:
@@ -594,7 +603,7 @@ class Calls:
         if transport in OWNER_ONLY_TRANSPORTS or (transport == "console" and native_id is None):
             return self._owner_id
         record = (
-            self._book.lookup_by_id(native_id or "")
+            self._book.lookup_by_way("console", native_id or "")
             if transport == "console"
             else self._book.lookup_by_native(transport, native_id or "")
         )

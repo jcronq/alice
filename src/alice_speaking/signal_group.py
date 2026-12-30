@@ -588,15 +588,17 @@ class GroupTurnACL:
 
 
 def owner_principal_id(address_book, owner_name: Optional[str]) -> Optional[str]:
-    """Principal id of the owner (personae ``user.name``), or ``None``.
+    """Principal id of the owner (personae ``user.name``, or by the record: :mod:`core.people`), or ``None``.
 
     Fails closed: no personae / no matching principal → nobody is
     actionable in a group.
     """
-    if not owner_name or address_book is None:
+    if address_book is None:
         return None
-    rec = address_book.lookup_by_id(owner_name)
-    return rec.id if rec is not None else None
+    rec = address_book.lookup_by_id(owner_name) if owner_name else None
+    old = rec.id if rec is not None else None
+    people = getattr(address_book, "people", None)
+    return people.settle("whose household it is", old, lambda: people.record.owner or None, None) if people is not None else old
 
 
 def is_owner_source(

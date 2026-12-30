@@ -31,7 +31,7 @@ case "$HOST" in
   bazzite) RSH=(ssh aimax1 ssh cronqj@10.20.30.199);    ROOT=/home/cronqj/experimental-alice; UNIT=alice-console-experimental; MODE=copy ;;
   *) echo "unknown host: $HOST (known: aimax1 bazzite)" >&2; exit 2 ;;
 esac
-PATHS=(apps/alice-console web_components src/core/secret_net.py)
+PATHS=(apps/alice-console web_components src/core/secret_net.py src/core/people)
 CONF='$HOME/.config/alice-console'
 MARKER="$CONF/deployed-$UNIT.commit"
 

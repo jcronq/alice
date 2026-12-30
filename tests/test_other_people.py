@@ -430,7 +430,7 @@ def test_every_tool_she_has_is_judged(world):
 
 def test_one_place_for_permissions(world, monkeypatch):
     w = world(True)
-    monkeypatch.setattr(other_people, "may", lambda person, activity, speaking=None: (person, activity) == ("friend", SERVER))
+    monkeypatch.setattr(other_people, "may", lambda other, activity, *a: (other.person, activity) == ("friend", SERVER))
     by_signal(w, FRIEND)
     assert w.got["Bash"] == "" and w.got["Read"]
 
@@ -448,7 +448,7 @@ def test_what_somebody_can_be_given(world):
     assert w.got["mcp__alice__append_note"] == "" and w.got["mcp__alice__send_message"]
     for odd in (None, [], "friend", {"friend": ADD_NOTE}, {"friend": None}, {"partner": [ADD_NOTE]}):
         speaking["other_people"]["allow"] = odd
-        assert not other_people.may("friend", ADD_NOTE, speaking)
+        assert not other_people.may(other_people.OtherPerson("friend"), ADD_NOTE, speaking)
 
 
 @pytest.mark.parametrize("lock", [True, False])
