@@ -352,23 +352,35 @@ def check_status_assets(base: str, sd: Path) -> list[str]:
     return fails
 
 
-async def run(console_base: str, status_base: str, sd: Path, out: Path) -> list[str]:
+PARTS = ("console", "render", "status")
+
+
+async def run(part: str, console_base: str, status_base: str, sd: Path, out: Path) -> list[str]:
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True, args=["--no-sandbox"])
         try:
-            return (await check_console(browser, console_base, sd, out)
-                    + await check_render(browser, console_base, sd, out)
-                    + await check_status_site(browser, status_base, sd, out)
-                    + check_status_assets(status_base, sd))
+            fails: list[str] = []
+            if part in ("", "console"):
+                fails += await check_console(browser, console_base, sd, out)
+            if part in ("", "render"):
+                fails += await check_render(browser, console_base, sd, out)
+                fails += check_status_assets(status_base, sd)     # the images it has made
+            if part in ("", "status"):
+                fails += await check_status_site(browser, status_base, sd, out)
+            return fails
         finally:
             await browser.close()
 
 
 def main() -> int:
+    global VIEWPORTS
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="/tmp/live-pages")
+    ap.add_argument("--part", default="", choices=("", *PARTS), help="only this one, on --viewport")
+    ap.add_argument("--viewport", default="", choices=("", *(v[0] for v in VIEWPORTS)))
     args = ap.parse_args()
+    VIEWPORTS = tuple(v for v in VIEWPORTS if args.viewport in ("", v[0]))
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -382,7 +394,7 @@ def main() -> int:
         srv, status_base = start_real_status_site(sd, root)
         proc, console_base = start_console(root, "statussite", ports, bindir)
         try:
-            fails = asyncio.run(run(console_base, status_base, sd, out))
+            fails = asyncio.run(run(args.part, console_base, status_base, sd, out))
         finally:
             proc.terminate(); srv.shutdown()
             log = (root / "console.log").read_text()

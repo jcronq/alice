@@ -254,7 +254,7 @@ def run(base: str, args: argparse.Namespace) -> Report:
     if args.lockout:
         print(f"§10 lockout: {PER_IP} wrong passwords, then expect 429 (then STOP)")
         # Its own forwarded client IP, so the §9 login can't clear it.
-        lp = Polite(base, min(args.rps, 1.0), cookies, tunnel_headers(1) if args.as_tunnel else None)
+        lp = Polite(base, args.rps if args.self_test else min(args.rps, 1.0), cookies, tunnel_headers(1) if args.as_tunnel else None)
         codes = [lp.req("POST", "/login", data={"username": "jason", "password": secrets.token_urlsafe(12)},
                         headers={"Origin": org}).status_code for _ in range(PER_IP)]
         r = lp.req("POST", "/login", data={"username": "jason", "password": secrets.token_urlsafe(12)},
@@ -441,8 +441,10 @@ def _self_test_link(auth_file: Path) -> str:
 
 
 def self_test(args: argparse.Namespace) -> int:
-    """Run the probe against a local console with fake backends."""
+    """Run the probe against a local console with fake backends, which needs no sparing."""
     import tempfile
+    global HARD_MAX_RPS
+    HARD_MAX_RPS = 100.0
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import verify_local_backends as vlb  # noqa: PLC0415

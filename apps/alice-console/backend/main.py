@@ -345,7 +345,7 @@ INFERENCE_PROPS_CACHE_TTL_S = 30.0
 # alice-hostinfo — systemd --user on each llama host, exposes
 # /api/v1/gpu + /api/v1/host. GPU pills read it per llama-server host, so
 # a console on Bazzite shows aimax's Radeon, not Bazzite's RTX.
-HOSTINFO_DEFAULT_PORT = 9621
+HOSTINFO_DEFAULT_PORT = int(os.environ.get("ALICE_CONSOLE_HOSTINFO_PORT", "9621"))   # tests take a free one
 HOSTINFO_TIMEOUT_S = 1.5
 HOSTINFO_CACHE_TTL_S = 2.0
 
