@@ -22,10 +22,11 @@ from .quick import HOME
 
 log = logging.getLogger("alice-console.calls")
 
-#: While they wait for an answer: the first, and a different one later.
+#: While they wait for an answer: the first, a different one later, and all that come after that.
 FILLERS = (
     ("Mm, let me think.", "One moment.", "Let me see.", "Hmm, give me a second."),
     ("I'm still on it.", "Bear with me, this takes a little longer.", "Just a bit longer, I'm still here."),
+    ("Still looking.", "Still working on it.", "This is taking a little longer.", "Not done yet, bear with me."),
 )
 #: "Can you hear me?" gets this and nothing else: no promise that more is coming.
 CHECKS = ("Yes, I can hear you.", "I can hear you.", "Yes, I'm here.")

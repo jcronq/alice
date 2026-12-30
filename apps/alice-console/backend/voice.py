@@ -993,7 +993,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
             (text, ms), who = await asyncio.gather(_stt(), _who())
         # Private: no clip (audio or text) is kept. The app's conversations: only for good, or not at all.
         me = _kept.signed_in(of) if of is not None else ""
-        for_good = of is not None and mode in _kept.MODES and _kept.on_for(me)
+        for_good = of is not None and not on_call and _kept.may(me, mode)      # a call decides for itself (calls/keep.py)
         wav = path.read_bytes() if _clips_on() and (for_good or not private) else b""
     except HTTPException:
         raise
@@ -1035,7 +1035,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
             rec["speaker"] = {k: who[k] for k in ("speaker", "score", "speech_s") if k in who}
             if who.get("emb") is not None:
                 rec["emb"] = [round(float(v), 5) for v in who["emb"]]
-        good = for_good and raw_text and not _kept.somebody_else(who, _kept.enrolled_as(me))
+        good = for_good and raw_text and _kept.may(me, mode, who)
         if good:
             rec |= {"person": me, "conversation": _kept.they_spoke(me, client, True)}
         if good or not private:

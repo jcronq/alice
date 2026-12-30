@@ -39,6 +39,7 @@ class Conversation(Waits):
         self.outgoing = False                  # they have begun it
         self.id = uuid.uuid4().hex
         self._audio: ClientAudio = ClientAudio()      # type: ignore[assignment]
+        self._on_screen = ("", "")             # what they are saying, as the client shows it
         self.state = ""
 
     @property
@@ -114,6 +115,22 @@ class Conversation(Waits):
         return {"people": [self.person], "sounds": sounds} if sounds else None
 
     # ── what the client shows ──
+
+    async def _do(self, effects: list[dict[str, Any]]) -> None:
+        """Their words while they speak, to nobody but them. Not while she waits for her name: then
+        nothing of it leaves this process."""
+        if not self.waiting and not self.ended:
+            for e in effects:
+                if e["do"] == "bubble":        # "dropped": it was nothing
+                    self._they_say("" if e["status"] == "dropped" else e["text"], e["status"])
+                elif e["do"] == "send":        # now it comes in the chat
+                    self._they_say("" if self._own_hello(e) else e["text"], "sent")
+        await super()._do(effects)
+
+    def _they_say(self, text: str, state: str) -> None:
+        if (text, state) != self._on_screen:
+            self._on_screen = text, state
+            self.sound.tell(type="heard", text=text, state=state)
 
     def _state(self) -> str:
         if self.waiting and not self._speaking:

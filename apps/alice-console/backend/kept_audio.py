@@ -7,6 +7,8 @@ Off by default. In voice.json, next to auth.json::
 
 Who and what, all of it decided here (docs/components/kept_audio.md):
 
+* :func:`may` is the one question. The page's own engine, the app's, and :class:`calls.keep.Keep` for every
+  line into the conversation on the server and for calls ask it, and nobody decides anything else;
 * only for the people in ``for``: what they say on the page, in the app and on their own calls, and what
   she says to them there (``by``: "alice" in the record);
 * never Fireside or table mode (:data:`MODES`), whatever the settings say;
@@ -60,7 +62,7 @@ BUFFER = Path(os.environ.get(
 #: Clip modes that may be kept for good: two of <alice-chat>, and the phone app's one. Fireside and table mode are not among
 #: them and must not be: others are in the room who haven't agreed. A clip that doesn't say its
 #: mode, or says one nobody here knows, may be from there.
-MODES = ("ptt", "conv", "conversation")
+MODES = ("ptt", "conv", "conversation", "call")
 #: What calls/keep.py calls its own. Only their list has such a clip: no voiceprint is made of it (clips.record).
 SPOKEN = ("call", "conversation")
 MARKER = ".alice-kept-audio"
@@ -125,6 +127,15 @@ def signed_in(of: str) -> str:
     return of or principals.primary(principals.REGISTRY.load(voice.SETTINGS_FILE.with_name("auth.json"))).id
 
 
+def may(person: str, mode: Any, who: "dict[str, Any] | None" = None, me: "str | None" = None, *,
+        with_notice: bool = False) -> bool:
+    """May this be kept for good, as said by ``person``, or to them? ``mode``: as what (:data:`MODES`). ``who``: what
+    voice ID says, if it has said anything; ``me``: under which name they are enrolled. ``with_notice``: it is
+    a call with somebody else, who has to have heard the notice."""
+    on = on_with_notice if with_notice else on_for
+    return mode in MODES and on(person) and not (who and somebody_else(who, enrolled_as(person) if me is None else me))
+
+
 def owner(called: str) -> str:
     """Under which name the owner's own calls are kept: as they sign in to the console, if it is on for
     that. On calls they may go by another one (``called``)."""
@@ -178,7 +189,7 @@ def she_speaks(person: str, client: str, mode: str) -> str:
     """In which conversation she says this, on the page or in the app. "": it isn't kept. Only an answer
     to something that is kept is, so nothing she reads out before they have spoken, or after Fireside."""
     t, now = _talks.get((person, client)), time.time()
-    if mode not in MODES or not on_for(person) or t is None or not t["may"] or now - t["at"] > PAUSE_S:
+    if not may(person, mode) or t is None or not t["may"] or now - t["at"] > PAUSE_S:
         return ""
     t["at"] = now
     return t["id"]

@@ -288,9 +288,11 @@ import {
   historyRefreshEvent,
   STILL_LINES,
   stillDue,
+  pcm16,
 } from "./chat-helpers.js";
 import {
   tmInit,
+  TM_UNDO_MS,
   TM_WINDOW_CONV_MS,
   tmStep,
   tmCanSpeak,
@@ -305,6 +307,7 @@ import {
   tmStreamOpen,
   parseContinuation,
 } from "./turn-machine.js";
+import { lineIsOn, talkOnLine } from "./conversation-line.js";
 import { MediaViewer, guardAppNavigation, wireShareSave } from "./lightbox.js";
 
 // /transcribe's JSON (or a stream's final pass, same shape) → the client's view.
@@ -314,16 +317,6 @@ function voiceResult(data) {
     clipId: data.clip_id || null, noise: !!data.noise,
     speechS: data.speech_s == null ? null : Number(data.speech_s),
     ...(Array.isArray(data.affect) ? {affect: data.affect} : {})};
-}
-
-// Float32 [-1, 1] → little-endian int16 bytes (the stream socket's audio frames).
-function pcm16(x) {
-  const out = new Int16Array(x.length);
-  for (let i = 0; i < x.length; i++) {
-    const v = Math.max(-1, Math.min(1, x[i]));
-    out[i] = v < 0 ? v * 32768 : v * 32767;
-  }
-  return out.buffer;
 }
 
 // Per-speaker pause history (adaptive end of turn) across sessions, and the
@@ -2291,6 +2284,8 @@ export class AliceChatElement extends HTMLElement {
   // Catch up now: refetch history (dropping a request that may have died
   // with the phone's sockets) and replace the stream.
   _wake() {
+    if (this._conv && this._conv.line) this._conv.line.wake();
+    else this._askForLine();
     if (!this._ready || !this.isConnected) return undefined;
     this._pollAt = Date.now();
     if (this._historyInFlight && this._historyCtl && Date.now() - this._historyAt > 1000) {
@@ -5170,6 +5165,7 @@ export class AliceChatElement extends HTMLElement {
     this._convBar.addEventListener("dblclick", () => this._toggleTurnDebug());
     r.querySelector(".conv-undo").addEventListener("click", () => {
       const f = this._convToast._undo;
+      this._convToast._gone = null;
       this._convHideToast();
       if (f) f();
     });
@@ -5205,6 +5201,7 @@ export class AliceChatElement extends HTMLElement {
       if (this._tx) { this._tx.view = b.dataset.v; this._txRender(); }
     }));
     if (this._voiceUrl) this._txRecoverPending();
+    this._askForLine();
     if (this._voiceUrl) setTimeout(() => this._firesideRecover(), 1500);
     this._spkBtn.addEventListener("click", () => {
       this._speakOn = !this._speakOn;
@@ -5217,6 +5214,7 @@ export class AliceChatElement extends HTMLElement {
       const row = e.detail && e.detail.row;
       // Said in private on a call, for one pair of ears: never out of this page's loudspeaker by itself.
       if (row && row.private) return;
+      if (row && this._byLine && this._byLine.has(String(row.in_reply_to))) return;      // said on the line, or too late for it
       if (this._conv) this._convOnReply(row);
       else if (this._listen && this._listen.kind === "table") this._tableOnReply(row);
       else if (this._listen && this._listen.kind === "fireside") this._firesideOnReply(row, this._listen);
@@ -5739,7 +5737,8 @@ export class AliceChatElement extends HTMLElement {
   // the floor, which messages may speak) is a transition in
   // turn-machine.js. This section only feeds it events (VAD, STT, replies,
   // playback, taps) and carries out the effects it returns.
-  _convStart({resume = null} = {}) {
+  // ``line``: the conversation on the server that he has just ended, and wants back.
+  _convStart({resume = null, line = null} = {}) {
     const why = this._micWhyNot();
     if (why) { this._showComposerError(why); return; }
     if (this._rec) this._micStop(false);
@@ -5768,6 +5767,7 @@ export class AliceChatElement extends HTMLElement {
       ws: null, wsOpen: false, wantWords: false, stream: null, streamSeq: 0, finals: new Map(),
     };
     this._conv = c;
+    if (line || (this._lineOn && !resume)) c.line = talkOnLine(this, c, line);
     c.stillTimer = setInterval(() => this._convStill(c), 500);
     // Headset mute (AirPods crown / stem) → togglemicrophone, where supported.
     const ms = globalThis.navigator && navigator.mediaSession;
@@ -5783,9 +5783,19 @@ export class AliceChatElement extends HTMLElement {
     // and nothing he says while she talks is lost.
     try { if (this._turnDebugEl) this._turnDebugEl.hidden = localStorage.getItem(TM_DEBUG_KEY) !== "1"; } catch {}
     this._convOpenMic();
+    if (!c.line) this._convOwnEngine(c);
+    this._emit("alice-chat-conversation", {on: true});
+  }
+
+  // The engine in this page, for whoever the one on the server isn't switched on for (conversation-line.js).
+  _convOwnEngine(c) {
     this._convOpenStream(c);
     this._convSounds(c, "conversation");
-    this._emit("alice-chat-conversation", {on: true});
+  }
+
+  // Is a conversation on the server's? Asked before he begins one: that can't wait for an answer.
+  async _askForLine() {
+    if (this._voiceUrl) this._lineOn = await lineIsOn(`${this._voiceUrl}/conversation`).catch(() => null) === true;
   }
 
   // Small listening sounds ("mm-hm"), only where the console has switched them on for this
@@ -5942,6 +5952,7 @@ export class AliceChatElement extends HTMLElement {
       c.vad = vadInit();
       c.ring = [];
       this._convApplyMute(c);     // a reopened stream keeps the mute
+      if (c.line) c.line.opened();
       this._convPaint();
     }).catch((err) => {
       c.reopening = false;
@@ -5977,6 +5988,7 @@ export class AliceChatElement extends HTMLElement {
     c.vad = vadInit();
     c.ring = [];
     this._convApplyMute(c);
+    if (c.line) c.line.mute(c.muted);
     micSessionActive(globalThis.navigator && navigator.mediaSession, !c.muted);
     if (!c.muted) this._convArmIdle();
     this._convPaint();
@@ -6000,7 +6012,7 @@ export class AliceChatElement extends HTMLElement {
   // ── the machine ──
   _convDispatch(ev) {
     const c = this._conv;
-    if (!c) return;
+    if (!c || c.line) return;
     const {st, effects} = tmStep(c.tm, {...ev, at: ev.at == null ? performance.now() : ev.at,
                                         busy: this._convAnswering(c)});
     c.tm = st;
@@ -6210,6 +6222,10 @@ export class AliceChatElement extends HTMLElement {
         queueMicrotask(() => { this._contPass = false; this._hideContinued(); });
       }
       const c = this._conv;
+      if (this._byLine && String(row.client_id).startsWith("call-")) {
+        this._byLine.add(String(row.at));
+        if (c && c.line) c.line.onHeard("");
+      }
       if (!c || !row.client_id) return;
       const turn = c.clientTurn.get(row.client_id);
       if (turn && !row._pending && !row.queued) this._convDispatch({type: "turn_ingested", turn});
@@ -6260,14 +6276,21 @@ export class AliceChatElement extends HTMLElement {
   }
 
   _convUserStop() {
-    if (this._conv) this._convDispatch({type: "user_stop_tap"});
+    if (this._conv && this._conv.line) { this._stopSpeaking(); this._conv.line.tap(); }
+    else if (this._conv) this._convDispatch({type: "user_stop_tap"});
     else { this._convMuteReplies(); this._stopSpeaking(); }
   }
 
   // End: no confirm. The mode stops at once and a toast offers Undo for
   // TM_UNDO_MS; Undo resumes with the same turn state (and his pauses).
   _convEnd() {
-    if (this._conv) this._convDispatch({type: "end_tap"});
+    const line = this._conv && this._conv.line;
+    if (!line) { if (this._conv) this._convDispatch({type: "end_tap"}); return; }
+    // She waits meanwhile, and hears nothing; without Undo it is over then.
+    this._conv.line = null;
+    line.interrupted(true);
+    this._convStop("off");
+    this._convShowToast("Conversation ended", () => this._convStart({line}), TM_UNDO_MS, () => line.bye());
   }
 
   _convEnded(c, e) {
@@ -6279,19 +6302,23 @@ export class AliceChatElement extends HTMLElement {
     }, Math.max(0, e.undoUntil - performance.now()));
   }
 
-  _convShowToast(text, onUndo, ms) {
+  // ``onGone``: he didn't take it.
+  _convShowToast(text, onUndo, ms, onGone = null) {
     const t = this._convToast;
     if (!t) return;
     clearTimeout(this._convToastTimer);
     t.querySelector(".conv-toast-text").textContent = text;
     t._undo = onUndo;
+    t._gone = onGone;
     t.hidden = false;
     this._convToastTimer = setTimeout(() => this._convHideToast(), ms);
   }
 
   _convHideToast() {
     clearTimeout(this._convToastTimer);
-    if (this._convToast) { this._convToast.hidden = true; this._convToast._undo = null; }
+    const t = this._convToast, gone = t && t._gone;
+    if (t) { t.hidden = true; t._undo = t._gone = null; }
+    if (gone) gone();
   }
 
   _convStop(reason) {
@@ -6300,6 +6327,8 @@ export class AliceChatElement extends HTMLElement {
     for (const t of c.timers) clearTimeout(t);
     clearInterval(c.stillTimer);
     if (c.sounds) c.sounds.close();
+    if (c.line) c.line.bye();
+    this._askForLine();
     // Never lose a heard utterance on the way out: what's transcribed goes.
     const u = c.tm.utt;
     if (c.ws) { const ws = c.ws; c.ws = null; try { ws.close(); } catch {} }
@@ -6337,7 +6366,7 @@ export class AliceChatElement extends HTMLElement {
     const c = this._conv;
     if (!c) return;
     clearTimeout(c.idle);
-    if (!this._convIdleMs) return;      // switched off: only he ends it
+    if (!this._convIdleMs || c.line) return;      // switched off: only he ends it
     c.idle = setTimeout(() => {
       if (this._conv !== c) return;
       // Still mid-exchange (Alice working / talking, Jason talking): wait.
@@ -6354,6 +6383,10 @@ export class AliceChatElement extends HTMLElement {
     const c = this._conv;
     if (!c) return "";
     if (c.state === "paused") return "paused";
+    if (c.line) {
+      const st = this._speakingNow ? "speaking" : c.line.view;
+      return st === "listening" && !(this._mic && this._mic.live) ? "starting" : st;
+    }
     const tm = c.tm;
     // Ducked under a possible barge-in: she is still talking, and the bar
     // must stay the stop target.
@@ -6378,7 +6411,7 @@ export class AliceChatElement extends HTMLElement {
     if (c.note && st === "listening") label += ` · ${c.note}`;
     this._convLabelEl.textContent = label;
     this._convMain.setAttribute("aria-label", st === "speaking" ? "Stop Alice speaking" : label);
-    this._convMain.disabled = !(st === "speaking" || st === "paused");
+    this._convMain.disabled = !["speaking", "paused", "waiting", "taken"].includes(st);
     if (this._convMuteBtn) {
       this._convMuteBtn.setAttribute("aria-pressed", c.muted ? "true" : "false");
       this._convMuteBtn.setAttribute("aria-label", c.muted ? "Unmute microphone" : "Mute microphone");
@@ -6391,6 +6424,7 @@ export class AliceChatElement extends HTMLElement {
   _convPcm(mic, chunk) {
     const c = this._conv;
     if (!c || c.micPaused) return;
+    if (c.line) { c.line.sound(chunk, mic.rate); return; }
     if (c.muted) {              // muted: nothing he says reaches VAD / STT
       // An open word-mode stream is fed silence, so the recogniser's coverage
       // keeps moving and his turn ends on his last word before the press
@@ -6582,7 +6616,7 @@ export class AliceChatElement extends HTMLElement {
   // Live replies: speak each sentence as soon as the draft completes it.
   _convOnDraft(key, text) {
     const c = this._conv;
-    if (!c || !this._voiceSentAt || !key) return;
+    if (!c || c.line || !this._voiceSentAt || !key) return;
     let r = c.replies.get(key);
     if (!r) { r = {next: 0, src: ""}; c.replies.set(key, r); }
     if (r.muted) return;
@@ -6599,7 +6633,7 @@ export class AliceChatElement extends HTMLElement {
 
   _convOnReply(row) {
     const c = this._conv;
-    if (!c || !row) return;
+    if (!c || c.line || !row) return;
     if (!shouldSpeakRow(row, {speakOn: true, voiceSentAt: this._voiceSentAt, spoken: this._spoken})) return;
     const key = draftKeyOf(row) || spokenKey(row);
     const kind = row.kind === "status" || row.kind === "reply" ? row.kind : undefined;

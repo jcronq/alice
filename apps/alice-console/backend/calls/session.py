@@ -47,7 +47,9 @@ CONNECT_S = 8.0              # they called and we accepted: the line is up withi
 GREET_AFTER_S = 0.2          # their phone needs a moment too, and would swallow the first word
 HELLO_PAUSE_S = 0.4          # she has called: so long after their "Hello?" she says why
 HELLO_WAIT_S = 2.5           # …they say nothing: so long after they picked up she asks whether they are there, and after that says why
-FILL_AFTER_S = (3.5, 9.0)    # no answer this long after their turn: say something short, twice at most
+# No answer this long after their turn, or since she last said a part of one: say something short. The two
+# first are for a slow answer, the rest for a tool that takes minutes; then it stays quiet, in case nothing comes.
+FILL_AFTER_S = (3.5, 9.0, 29.0, 69.0, 129.0, 189.0)
 ONSET_HOLD_S = 1.5           # an answer waits this long at most for a sound that may be the caller
 IDLE_S = 300.0               # nobody has said anything for this long: hang up
 WARN_S = 120.0               # this long before a call has lasted as long as it may, she says so
@@ -1539,7 +1541,7 @@ class Call:
                   and now - self._quiet_since > FILL_AFTER_S[self._filled]):
                 # Not said and not used up either while they are talking.
                 if self._turns.can_speak and not self._turns.hearing and not self._onset:
-                    self._fill(FILLERS[self._filled])
+                    self._fill(FILLERS[min(self._filled, len(FILLERS) - 1)])
                     self._filled += 1
             elif now - self._active_at > IDLE_S and not busy:
                 self._idle()

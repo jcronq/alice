@@ -802,6 +802,16 @@ export function resampleTo(x, inRate, outRate = STT_UPLOAD_RATE) {
   return out;
 }
 
+// Float32 [-1, 1] → little-endian int16 bytes (what goes over a socket).
+export function pcm16(x) {
+  const out = new Int16Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    const v = Math.max(-1, Math.min(1, x[i]));
+    out[i] = v < 0 ? v * 32768 : v * 32767;
+  }
+  return out.buffer;
+}
+
 export function encodeWav16(x, rate) {
   const buf = new ArrayBuffer(44 + x.length * 2);
   const v = new DataView(buf);
@@ -1395,6 +1405,10 @@ export const CONV_LABELS = {
   speaking: "Speaking · tap to stop",
   paused: "Tap here to keep talking",
   muted: "Muted",
+  // The conversation is on the server (conversation-line.js):
+  waiting: "Only listening for her name · tap to talk",
+  taken: "Something else is using the sound · tap to go on",
+  reconnecting: "No connection to Alice · trying again",
 };
 // ``soft``: nothing of her answer was heard yet, so carrying on adds to it.
 export function convLabel(state, {soft = false} = {}) {

@@ -41,11 +41,16 @@ class Keep:
         and for whom, the words of its private part are kept (kept.py). Who deletes those deletes these."""
         self.person, self.client, self._of = person, client, {"call": call, "whose": whose, "conversation": call}
         self._needs_notice = not own
-        self._on = kept_audio.on_for(person) if own else kept_audio.on_with_notice(person)
+        self.mode = "call" if client == "call" else "conversation"
+        self._on = self._may()
         self._notice: Speech | None = None
         self._heard_at = 0.0
         self._someone_else = False             # …spoke last
         self._hers: dict[Speech, dict[str, Any]] = {}      # what she has begun to say
+
+    def _may(self, *who: Any) -> bool:
+        """Settings may change meanwhile."""
+        return kept_audio.may(self.person, self.mode, *who, with_notice=self._needs_notice)
 
     def announce(self, say: Callable[[str], Speech]) -> None:
         """The call begins."""
@@ -80,7 +85,7 @@ class Keep:
     def _save_hers(self, sp: Speech) -> None:
         it = self._hers.pop(sp)
         try:
-            if not (kept_audio.on_with_notice if self._needs_notice else kept_audio.on_for)(self.person):
+            if not self._may():
                 return
             n = sum(map(len, it["sound"]))
             rec = {"by": "alice", "text": sp.text, "kind": sp.kind, **self._about(it["private"]), "ts": it["ts"],
@@ -91,7 +96,7 @@ class Keep:
             log.warning("calls: a sentence couldn't be kept: %s", type(e).__name__)
 
     def _about(self, private: bool) -> dict[str, Any]:
-        return {"mode": "call" if self.client == "call" else "conversation", "person": self.person,
+        return {"mode": self.mode, "person": self.person,
                 "client": self.client, **self._of, "private": private}
 
     def _go(self, do: Callable[..., None], *a: Any) -> None:
@@ -105,12 +110,11 @@ class Keep:
         ``file_until``: up to this sample a file that was playing may be heard. ``private``: it was said
         in private."""
         text, who = str(res.get("text") or ""), res.get("speaker") or {}
-        on = kept_audio.on_with_notice if self._needs_notice else kept_audio.on_for
         try:
             if not text or res.get("noise"):
                 return
             self._someone_else = kept_audio.somebody_else(who, me)
-            if self._someone_else or not on(self.person):
+            if not self._may(who, me):
                 return
             rec = {"text": text, **self._about(private), "ts": time.time(), "secs": round(len(sound) / STT_RATE, 2), "stt_ms": res.get("ms"),
                    "speaker": {k: who[k] for k in ("speaker", "score", "speech_s") if k in who}}
