@@ -80,6 +80,7 @@ from starlette.requests import HTTPConnection
 
 from . import security as _security
 from . import principals as _principals
+from .still_here import StillHere, while_here
 
 # ─────────────────────────────────────────────────────────────────────
 # 1. Config
@@ -476,6 +477,22 @@ def _session_principal(s: dict[str, Any]) -> "_principals.Principal":
 
 def _session_route_allowed(cookie: str | None, method: str, path: str) -> bool:
     return _principals.route_allowed(_session_payload(cookie), method, path)
+
+
+def _session_holder(cookie: str | None, path: str) -> tuple[str, str, str] | None:
+    """Whose session it is and what it sees there: what an open stream is held to."""
+    s = _session_payload(cookie)
+    if s is None or not _principals.route_allowed(s, "GET", path):
+        return None
+    return s["p"], s["role"], _session_principal(s).chat_thread
+
+
+def _while_signed_in(request: Request | None, stream: Any) -> Any:
+    """``stream``, ended when the session that opened it is gone."""
+    cookie = getattr(request, "cookies", {}).get(SESSION_COOKIE)
+    if not cookie or require_session in app.dependency_overrides:
+        return stream                          # only in tests: require_session wants a cookie
+    return while_here(stream, StillHere(lambda: _session_holder(cookie, request.url.path)))
 
 
 def _issue_session(
@@ -3078,6 +3095,8 @@ app.add_middleware(
     bypass=lambda: require_session in app.dependency_overrides,
     # Role gate: household principals reach only principals.HOUSEHOLD_ROUTES.
     authorize=_session_route_allowed,
+    # Open sockets are held to the same, every few seconds.
+    holder=_session_holder,
     plain_http=_plain_http_gate,
     # Same ceiling _parse_chat_post enforces for the biggest legit body.
     max_body=CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000,
@@ -6013,6 +6032,7 @@ async def _with_link(upstream: Any, activity: Any = None) -> Any:
 @app.get("/api/chat/stream")
 async def chat_stream(
     _s: dict[str, Any] = Depends(require_session),
+    request: Request = None,  # type: ignore[assignment]  # None: direct calls (tests)
 ) -> StreamingResponse:
     """SSE — status-site proxy on production; in podman-exec mode the live
     chat events (drafts, steps, final rows) from :class:`_ChatHub`.
@@ -6046,7 +6066,7 @@ async def chat_stream(
                             yield _thread_frame_for_client(frame + b"\n\n", thread)
 
         return StreamingResponse(
-            _with_link(_with_drafts(thread_gen(), thread), _activity_feed(_s)),
+            _while_signed_in(request, _with_link(_with_drafts(thread_gen(), thread), _activity_feed(_s))),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
         )
@@ -6072,7 +6092,7 @@ async def chat_stream(
                 _CHAT_HUB.unsubscribe(q)
 
         return StreamingResponse(
-            _with_link(live(), _activity_feed(_s)),
+            _while_signed_in(request, _with_link(live(), _activity_feed(_s))),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache, no-transform",
@@ -6101,7 +6121,8 @@ async def chat_stream(
                             yield out
 
     return StreamingResponse(
-        _with_link(_with_drafts(_with_status_trace(gen()) if CHAT_TRACE else gen(), None), _activity_feed(_s)),
+        _while_signed_in(request, _with_link(
+            _with_drafts(_with_status_trace(gen()) if CHAT_TRACE else gen(), None), _activity_feed(_s))),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

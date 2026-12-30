@@ -1240,6 +1240,10 @@ if (kParam) {
   history.replaceState(null, "", url.pathname + (url.search ? "?" + url.search : "") + url.hash);
 }
 const KEY = localStorage.getItem("alice-key") || "";
+// Threads, notes, history and review pages are given only to who has the key.
+// In a header, so that it doesn't end up in a log of addresses.
+const withKey = (init) => ({...init, headers: {"X-Status-Key": KEY}});
+const NO_KEY = "This browser doesn't have the key. Open the link Alice sent you once, then it works here.";
 
 // ── 0b. presence heartbeat (slice-presence-aware-notifs) ─────────
 // Tell the server whenever this tab is visible AND focused, so Alice
@@ -2404,10 +2408,11 @@ function ExpandedCard({title, slug, externalLink, isPr, onClose, onDismissed}) {
     setData({loading: true});
     (async () => {
       try {
-        const r = await fetch("/api/history?slug=" + encodeURIComponent(slug));
+        const r = await fetch("/api/history?slug=" + encodeURIComponent(slug), withKey());
         const body = await r.json().catch(() => ({}));
         if (cancelled) return;
-        if (!r.ok) setData({error: body.error || ("HTTP " + r.status)});
+        if (r.status === 403) setData({error: NO_KEY});
+        else if (!r.ok) setData({error: body.error || ("HTTP " + r.status)});
         else setData({payload: body});
       } catch (e) {
         if (!cancelled) setData({error: String(e && e.message || e)});
@@ -4044,7 +4049,8 @@ function ReviewPage({slug, nowMs}) {
     let cancelled = false, timer = null, last = null;
     const load = async () => {
       try {
-        const r = await fetch("/api/review?slug=" + encodeURIComponent(slug), {cache: "no-store"});
+        const r = await fetch("/api/review?slug=" + encodeURIComponent(slug), withKey({cache: "no-store"}));
+        if (!cancelled && r.status === 403) setDoc({review: null, missing: false, noKey: true});
         if (cancelled || (!r.ok && r.status !== 404)) return;
         const text = r.ok ? await r.text() : "";
         if (cancelled || text === last) return;
@@ -4069,7 +4075,7 @@ function ReviewPage({slug, nowMs}) {
   if (!review) {
     return h("article", {className: "review-page"}, back,
       h("p", {"data-testid": "review-settled"}, answered ? reviewSettledText({}, answered)
-        : doc.missing ? "There is nothing to review here any more." : "Loading…"));
+        : doc.noKey ? NO_KEY : doc.missing ? "There is nothing to review here any more." : "Loading…"));
   }
   const mine = answered && answered.rev === review.rev ? answered : null;
   const settled = reviewSettledText(review, mine);

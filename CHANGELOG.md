@@ -9,6 +9,18 @@ features, and the first one when an update needs real work from you.
 
 ## 0.44.0 - not released yet
 
+### Safer
+
+- **The status page** gives threads, notes, histories and review pages only to who has its key, also on the home
+  network. Opened with the link Alice sent you it works as before. A program of yours that reads `/api/threads`,
+  `/api/note`, `/api/history` or `/api/review` has to send the key, as `?k=` or in the header `X-Status-Key`.
+  Create its container again instead of only restarting it, or Docker will call it unhealthy (it works all the
+  same): the command is under "Operations" in `docs/designs/status-site.md`.
+- **Signed out means signed out.** A chat or a voice conversation that is still open somewhere ends within seconds
+  when you sign out everywhere else or remove that person. Before, it went on until it was closed.
+- **Prepared, and off:** keeping your notes, private files and commands out of turns for other people.
+  See `docs/components/other_people.md`.
+
 ### What's new
 
 - **A safe way to give Alice a key or password.** In the console, under your picture → Secrets. It goes

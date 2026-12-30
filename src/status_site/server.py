@@ -4,7 +4,10 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
 
     GET  /, /index.html, /marked.min.js, /chat-ux.js   packaged frontend (status_site/static/)
     GET  /<page>.md, /pages.json, images  content, read from STATUS_DIR (top level only)
-    GET  /api/threads                     {thread_id: [message, ...]} for every thread
+    GET  /api/health                      {"ok": true}: the server answers (container health check; no key)
+    GET  /api/threads                     {thread_id: [message, ...]} for every thread (shared-key
+                                          auth, like /api/note, /api/history and /api/review below:
+                                          ``?k=`` or an ``X-Status-Key`` header)
     GET  /api/pages                       slugs of all markdown pages (for item detail links)
     GET  /api/note?slug=<s>               leaf-item write-up from STATUS_DIR/notes/<s>.md (item modal)
     GET  /api/history?slug=<s>            {events, thread, extra} for one item (item modal timeline):
@@ -246,6 +249,9 @@ _ALICE_CHAT_FILES = {
     "manifest.json",
 }
 
+#: What people wrote to each other, and what is written about them. The rest of the
+#: site is for anybody on the home network.
+KEYED_READS = frozenset({"/api/threads", "/api/note", "/api/history", "/api/review"})
 # Content files served from STATUS_DIR: flat names only (no '/', no leading dot).
 CONTENT_NAME_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\.(md|json|png|jpe?g|gif|webp|txt)$"
@@ -6632,8 +6638,17 @@ class Handler(BaseHTTPRequestHandler):
                 return p
         return None
 
+    def _has_key(self) -> bool:
+        key = (parse_qs(urlsplit(self.path).query).get("k") or [""])[0] or self.headers.get("X-Status-Key") or ""
+        return _sse_check_key(self.cfg.key, key)
+
     def _get(self, head: bool) -> None:
         path = urlsplit(self.path).path
+        if path == "/api/health":
+            return self._json(200, {"ok": True}, head=head)
+        if path in KEYED_READS and not self._has_key():
+            # Before anything that depends on what is there.
+            return self._json(403, {"error": "bad key"}, head=head)
         if path == "/api/note":
             q = parse_qs(urlsplit(self.path).query)
             note = read_note(self.cfg, (q.get("slug") or [""])[0])

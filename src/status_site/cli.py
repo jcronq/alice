@@ -289,6 +289,23 @@ def _react(args: list[str]) -> int:
     return 0
 
 
+def post_in_thread(d: Path, thread: str, text: str, *, reply: bool, record: dict | None = None) -> None:
+    """Alice's words in a console principal's own thread. Speaking's chat-status
+    sidecar tracks Jason's thread only, so it isn't consulted."""
+    record = {"id": uuid.uuid4().hex, "from": "alice", "at": now_iso(), "text": text, **(record or {}),
+              "kind": "reply" if reply else "status"}
+    if reply:
+        from status_site import chat_status as cs
+
+        if msg_at := cs.thread_turn(d, thread):
+            record["in_reply_to"] = msg_at
+        if cs.thread_by_voice(d, thread):
+            record |= WRITTEN
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / f".chat-{thread}.jsonl", "a") as f:
+        f.write(json.dumps(record) + "\n")
+
+
 def main_chat(argv: list[str] | None = None) -> int:
     """status-chat "text" [--attach PATH]... — post Alice's reply into the Chat tab."""
     argv = sys.argv[1:] if argv is None else argv
@@ -316,24 +333,13 @@ def main_chat(argv: list[str] | None = None) -> int:
     d = status_dir()
     d.mkdir(parents=True, exist_ok=True)
     if thread is not None:
-        # A principal's own thread: speaking's chat-status sidecar tracks
-        # Jason's thread only, so don't consult it. Speaking's own turn
-        # posts the reply; anything else is a status post.
+        # Speaking's own turn posts the reply; anything else is a status post.
         speaking = os.environ.get(SPEAKING_TURN_ENV) == "1"
-        record["kind"] = "reply" if speaking and not force_status else "status"
-        if record["kind"] == "reply":
-            from status_site import chat_status as cs
-
-            if msg_at := cs.thread_turn(d, thread):
-                record["in_reply_to"] = msg_at
-            if cs.thread_by_voice(d, thread):
-                record |= WRITTEN
-        log = d / f".chat-{thread}.jsonl"
+        post_in_thread(d, thread, text, reply=speaking and not force_status, record=record)
     else:
         record.update({"kind": "status"} if force_status else _chat_post_kind(d))
-        log = d / ".chat.jsonl"
-    with open(log, "a") as f:
-        f.write(json.dumps(record) + "\n")
+        with open(d / ".chat.jsonl", "a") as f:
+            f.write(json.dumps(record) + "\n")
     n = len(record.get("attachments") or [])
     print(("posted to chat" + (f" ({thread}'s thread)" if thread else "")) + (f" (+{n} attachment{'s' if n != 1 else ''})" if n else ""))
     _warn_home_only("status-chat", text)

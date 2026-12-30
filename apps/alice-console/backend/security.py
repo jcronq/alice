@@ -24,6 +24,7 @@ the LAN).
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -38,6 +39,8 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
+
+from .still_here import StillHere, socket_while_here
 
 # ─── request facts ───────────────────────────────────────────────────
 
@@ -393,8 +396,11 @@ class SecurityMiddleware:
         prefix_caps: tuple[tuple[str, int], ...] = (),
         authorize: Callable[[str | None, str, str], bool] | None = None,
         plain_http: Callable[[Request], Response | None] | None = None,
+        holder: Callable[[str | None, str], Any] | None = None,
     ) -> None:
         self.app = app
+        # Whose session a cookie is, for a path; asked again while a socket is open.
+        self.holder = holder
         self.session_ok = session_ok
         # Role gate (principals.route_allowed): a valid session that may
         # not reach this route (a household member on /api/config) → 403.
@@ -416,8 +422,8 @@ class SecurityMiddleware:
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
         if scope["type"] == "websocket":
-            # No WebSocket routes today; any added later must not skip the
-            # gate. Refuse unless same-origin with a valid session.
+            # Every WebSocket route: refuse unless same-origin with a valid
+            # session, and close it when that session is gone.
             ws = Request({**scope, "type": "http", "method": "GET"})
             cookie = ws.cookies.get(self.cookie_name)
             origin = ws.headers.get("origin")
@@ -435,7 +441,11 @@ class SecurityMiddleware:
             ):
                 await send({"type": "websocket.close", "code": 1008})
                 return
-            await self.app(scope, receive, send)
+            if self.holder is None or self.bypass():
+                await self.app(scope, receive, send)
+                return
+            here = StillHere(functools.partial(self.holder, cookie, scope.get("path") or "/"))
+            await socket_while_here(self.app, scope, receive, send, here)
             return
         if scope["type"] != "http":
             await self.app(scope, receive, send)

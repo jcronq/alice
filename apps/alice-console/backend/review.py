@@ -5,7 +5,7 @@ The status site keeps the items, their files and the answers
 put its review API behind the console's sign-in, so a review page opens away
 from home too, and the status key never reaches the browser:
 
-* ``GET  /api/review/{slug}``             ← ``GET /api/review?slug=``
+* ``GET  /api/review/{slug}``             ← ``GET /api/review?slug=`` (with the key, as a header)
 * ``GET  /api/review/{slug}/file/{id}``   ← ``GET /review-file/<slug>/<id>`` (byte ranges)
 * ``POST /api/review/{slug}/answer``      → ``POST /api/review-action``
 
@@ -46,7 +46,8 @@ def build_router(
     @r.get("/{slug}")
     async def review(slug: str, _s: dict = Depends(require_session)) -> Any:
         try:
-            resp = await (await client()).get("/api/review", params={"slug": checked(slug)}, timeout=10)
+            resp = await (await client()).get("/api/review", params={"slug": checked(slug)},
+                                               headers={"X-Status-Key": status_key()}, timeout=10)
             if resp.status_code == 404:
                 raise HTTPException(404, "no such review")
             resp.raise_for_status()

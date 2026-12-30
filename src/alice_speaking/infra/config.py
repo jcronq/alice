@@ -182,6 +182,11 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         "quick": True,
         "numbers": {},
     },
+    # Everybody but the owner and the ``private_principals`` above. ``lock``: in a turn for
+    # one of them (and in jobs it starts) her notes, the private folders and all commands are
+    # refused. Off: nothing is refused, and the event log gets who and which tool. Read when
+    # the daemon starts. See alice_speaking.other_people.
+    "other_people": {"lock": False},
     # A small model reads what others will read before it goes out, and stops
     # it if it gives something private away. Each ``on``, ``watch`` (send it,
     # but tell the owner what would have been stopped) or ``off``: ``groups``;

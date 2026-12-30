@@ -327,7 +327,7 @@ def test_api_threads_shape(site):
     (cfg.threads_dir / "broken.jsonl").write_text(
         '{"from": "alice", "text": "ok"}\nnot json\n'
     )
-    status, body, h = req(port, "GET", "/api/threads?123")
+    status, body, h = req(port, "GET", f"/api/threads?123&k={KEY}")
     assert status == 200 and h["Content-Type"] == "application/json"
     d = json.loads(body)
     assert set(d) == {"existing", "broken"}

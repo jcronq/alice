@@ -215,5 +215,5 @@ def test_chat_etag_changes_when_chat_does(site):
 
 def test_api_errors_stay_uncached(site):
     _cfg_, port = site
-    status, h, _ = _get(port, "/api/note?slug=missing")
+    status, h, _ = _get(port, "/api/note?slug=missing&k=k")
     assert status == 404 and h["cache-control"] == "no-store" and "etag" not in h

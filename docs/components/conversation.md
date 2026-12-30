@@ -74,6 +74,9 @@ messages, so a client has no pending copy; one that shows its own first replaces
 she stays silent is the message "…": show it faintly, it has no sound.
 A client without a chat needs neither. Don't read messages aloud that come while a conversation is on.
 
+A stream or socket that is open is checked again every few seconds (`backend/still_here.py`). When the session is
+gone (signed out everywhere, person removed, other role) it ends, a socket with code 1008.
+
 ## What the client must get right
 
 1. **Echo cancelling, always on.** Browser: `echoCancellation`, `noiseSuppression`, `autoGainControl`
