@@ -15,6 +15,10 @@ features, and the first one when an update needs real work from you.
   straight into a locked file on your server. It doesn't go through a chat, a log or a model, and Alice is only told
   the name. She uses it with `alice-secret`, which keeps the value out of what a command prints. The files are
   in `~/.alice-secrets`; how her container gets to see that folder: `docs/components/secrets.md`.
+- **One entry for each service.** The Secrets page lists GitHub and the other services by name, says what each key
+  is for and where to get it, and tests a new one before it is saved. Every key has a colour: safe, consider
+  swapping, change now, or not checked yet. Alice sets it when she notices something, and tells you once when a
+  key has to be changed.
 - **Books, music and sounds in a conversation (off).** While you talk with Alice by voice, she can play an
   audiobook or music from folders you name. It stops when anybody speaks and goes on only when you say "go on",
   and it keeps your place on every device. She knows a book only as far as you have heard it. How to switch it on:

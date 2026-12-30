@@ -159,6 +159,11 @@ Keys and passwords are files in `~/.alice-secrets`, saved in the console under S
 print or copy one. Give it to the command that needs it, and only to that:
 `bin/alice-secret use github-token --env GH_TOKEN -- gh api user`. More: `docs/components/secrets.md`.
 
+You printed a key, or found one where it doesn't belong? Mark it in the same turn, without the key in the
+sentence: `bin/alice-secret mark github yellow --why "It stood in my transcript of 3 May."` Yellow: it stayed
+inside our own systems (your own slips are yellow). Red: it got out, or somebody who shouldn't have it has
+read it; a logged key is not red unless that log has leaked or somebody else has accessed it.
+
 ## Notes on AI models
 
 `inner/models/` in the mind holds one YAML file per model we have tried;
