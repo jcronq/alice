@@ -99,7 +99,7 @@ class Wall:
             model=self._model, agent=lambda: str(daemon._personae.agent.name), is_home=self.router.is_home, run=run,
             ready=self._ready if run is harness.run else None)
         #: What public sessions may know (``speaking.public_knows``), and what guests have asked for.
-        self.knowledge = knows.Knowledge(pathlib.Path(daemon.cfg.mind_dir))
+        self.knowledge = knows.Knowledge(pathlib.Path(daemon.cfg.mind_dir), self._guests)
         self._whats_new = knows.News(self.knowledge)
         self.questions = asking.Questions(state / "questions.json")
         self._finding = asyncio.Lock()
@@ -486,11 +486,17 @@ class Wall:
 
     # -- what they may know, and what she finds out for them --------------------------------------
 
+    def _guests(self) -> list[str]:
+        people = self.router.people
+        return [] if people is None else [p for p in people.record.people if not self.router.is_home(who := people.by_id(p)) and who.known]
+
     def knows(self) -> str:
         return knows.mode_of(getattr(self._d.cfg, "speaking", None))
 
     async def reader(self, session: str, line: Line) -> knows.Reader:
         """Everybody who reads there, by code: in a group whoever is furthest out."""
+        if not self.knowledge.read_at:
+            await asyncio.to_thread(self.knowledge.refresh)
         if group := group_of(*line.channel):
             return knows.Reader(await self._furthest(group))
         route = self.route(line, session)
@@ -547,17 +553,15 @@ class Wall:
         return [Line(e.body, REACTION if e.reaction else HERS if e.from_alice else SAID, name=e.sender_name, at=e.at, way="signal", address=e.source)
                 for e in entries]
 
-    async def look_up(self, reader: knows.Reader, question: str, *, but: Any = (), sure: bool = False) -> list[knows.Known]:
-        if not self.knowledge.read_at:
-            await asyncio.to_thread(self.knowledge.refresh)
+    async def look_up(self, reader: knows.Reader, question: str, *, but: Any = (), sure: bool = False, whole: bool = False) -> list[knows.Known]:
         return await asyncio.to_thread(
-            self.knowledge.look_up, question, reader, but=tuple(but), sure=sure, limit=knows.BEFORE_A_TURN if sure else knows.HITS)
+            self.knowledge.look_up, question, reader, but=tuple(but), sure=sure, whole=whole, limit=knows.BEFORE_A_TURN if sure else knows.HITS)
 
     def may(self, ids: Any, reader: knows.Reader) -> bool:
         return self.knowledge.may(ids, reader)
 
     def news(self, reader: knows.Reader) -> list[knows.Known]:
-        return self._whats_new.of(reader) if self.knowledge.read_at else []
+        return self._whats_new.of(reader)
 
     def voice(self) -> str:
         speaking = self._d.cfg.speaking
@@ -613,7 +617,7 @@ class Wall:
         turn_id = uuid.uuid4().hex[:12]
         note_owner.expect(view, turn_id, note_owner.BY_SYSTEM)
         try:
-            await view._run_turn(asking.prompt(q, self.questions.of(q.person, q.session)), turn_id=turn_id, silent=True)
+            await view._run_turn(asking.prompt(q, self.questions.of(q.person, q.session)), turn_id=turn_id, outbound_recipient=None, silent=True)
         finally:
             forks._forget(copy)
             d.events.emit("guest_question_over", id=q.id, state=q.state, duration_ms=int((time.monotonic() - began) * 1000))
@@ -668,6 +672,15 @@ class Wall:
         line = Line(text, ANSWER, person=q.person, name=back["name"], way=back["way"], address=back["address"], channel=tuple(back["channel"]), ring=ring)
         if self.route(line, q.session).session == q.session:
             self.public.put(q.session, line)
+
+    async def _keep_up(self, read: bool) -> None:
+        """The notes, and what guests wait for. Whatever breaks here, the rest of the wall goes on."""
+        try:
+            if read:
+                await asyncio.to_thread(self.knowledge.refresh)
+            await self._say_nothing_came()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("what public sessions know can't be kept up to date: %s", type(exc).__name__)
 
     async def _say_nothing_came(self) -> None:
         """The same sentence, the same time after the question, whatever has happened."""
@@ -1005,16 +1018,14 @@ class Wall:
                     if not recovered:
                         recovered = True
                         self.public.recover()
-                        if self.questions.all and self.knows() == knows.ASK:
+                        if self.knows() == knows.ASK:
                             self._keep(asyncio.create_task(self._find_all_out(), name="guest-questions"))
                     if self._d._subject_desk is not None:
                         await self._subjects.look()
-                    if self.knows() != knows.OFF and time.monotonic() - read >= READ_S or not read:
-                        read = time.monotonic()
-                        if self.knows() != knows.OFF:
-                            await asyncio.to_thread(self.knowledge.refresh)
-                    if self.knows() == knows.ASK:
-                        await self._say_nothing_came()
+                    if self.knows() != knows.OFF:
+                        due = time.monotonic() - read >= READ_S or not read
+                        read = time.monotonic() if due else read
+                        await self._keep_up(due)
                     if time.monotonic() - looked >= NIGHT_LOOK_S:
                         looked = time.monotonic()
                         if not is_quiet_hours(self._d.cfg.speaking):

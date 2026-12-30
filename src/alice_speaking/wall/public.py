@@ -99,7 +99,7 @@ class Port(Protocol):
     def knows(self) -> str: ...
     async def reader(self, session: str, line: Line) -> knows.Reader: ...
     async def since(self, session: str) -> float: ...
-    async def look_up(self, reader: knows.Reader, question: str, *, but: Iterable[str] = (), sure: bool = False) -> list[knows.Known]: ...
+    async def look_up(self, reader: knows.Reader, question: str, *, but: Iterable[str] = (), sure: bool = False, whole: bool = False) -> list[knows.Known]: ...
     def may(self, ids: Iterable[str], reader: knows.Reader) -> bool: ...
     def news(self, reader: knows.Reader) -> list[knows.Known]: ...
     def chat(self, session: str) -> list[Line]: ...
@@ -407,7 +407,8 @@ class Public:
             answered = [i for i, x in enumerate(said[:first]) if x.kind != HERS]
             since = said[answered[-1]].at if answered else 0.0
             before = [*self._port.talk(turn.session, since, turn.lines[0].at), *(x for x in said[:first] if x.at > since)]
-        unique = {(x.at, x.text): x for x in sorted(before, key=lambda x: x.at) if x.at >= turn.since}
+        # What an agent or the admin session answered isn't said again: it was for whoever was there then. What she told of it is.
+        unique = {(x.at, x.text): x for x in sorted(before, key=lambda x: x.at) if x.at >= turn.since and x.kind != ANSWER}
         out = []
         if unique:
             out += ["Said before, for you to know, not to answer:", *map(_row, list(unique.values())[-LAST_LINES:]), ""]
@@ -490,7 +491,7 @@ class Public:
             raise No("once is enough. End here")
         said = [x.text for x in turn.lines]
         reader = await self._port.reader(turn.session, turn.last)
-        if not asking.not_hers(question, *said) and (found := await self._port.look_up(reader, question, but=turn.shown, sure=True)):
+        if not asking.not_hers(question, *said) and (found := await self._port.look_up(reader, question, whole=True)):
             turn.shown |= {k.id for k in found}
             return "Not asked, this is in your notes:\n" + "\n".join(map(_note, found))
         if why := await self._port.find_out(turn.session, turn.last, question, said, reader):

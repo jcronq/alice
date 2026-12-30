@@ -55,6 +55,14 @@ def _derive_title(content: str) -> str:
     return "untitled"
 
 
+#: While public sessions look things up (:mod:`..wall.knows`): else they'd never hear what is being built.
+_FOR_FRIENDS = (
+    "\n\nWhat you know here is all that your public self has to talk about with friends and in groups. So when something about a project is being built, has "
+    "come out, was tried or is planned, and people outside may hear of it, note that by itself, in a sentence or two that stand alone, with the ring they "
+    "are in (tag `news` if it is big), and keep costs, people, work and the house out of it."
+)
+
+
 def build(
     cfg: Config,
     *,
@@ -119,6 +127,7 @@ def build(
             f"{rings()[0].name} isn't put on a page others told, but beside it. "
             "`between_us`: true if they said it is between you two, or meant that. "
             "It makes no difference whether they wrote it or said it to you."
+            + (_FOR_FRIENDS if cfg.speaking.get("public_knows") in ("on", "ask") else "")
         ),
         input_schema={
             "type": "object",

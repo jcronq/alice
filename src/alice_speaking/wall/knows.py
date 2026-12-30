@@ -20,7 +20,7 @@ import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
 from core import passages
 from core.note_fields import SYSTEM, UNKNOWN, checked_ring, innermost, rings
@@ -162,11 +162,13 @@ def entries(path: pathlib.Path, text: str, *, loose: bool = False) -> list[Entry
     if loose:
         head, sep, body = text.partition("\n---\n") if text.startswith("---\n") else ("", "", text)
         text = head + sep + passages.defused(body)
+    page, daily = passages.page_fields(text), "dailies" in path.parts and not loose
+    if page is None and not daily and passages.KIND not in text.lower():
+        return []                                                # most pages: nothing on them is open
     title, day, tags = _front(text)
-    page = passages.page_fields(text)
     page = passages.tighter(page, passages._said_behind(title)) if passages._said_behind(title) else page
     opened, out = open_rings(), []
-    for p in passages.read(text, daily="dailies" in path.parts and not loose):
+    for p in passages.read(text, daily=daily):
         if p.fields is None or p.broken or p.fields.between_us:
             continue
         ring, person = p.ring, ""
@@ -194,7 +196,9 @@ def entries(path: pathlib.Path, text: str, *, loose: bool = False) -> list[Entry
 class Knowledge:
     """The open passages of a vault. Reading it anew runs beside everything; asking it is quick."""
 
-    def __init__(self, mind: pathlib.Path) -> None:
+    def __init__(self, mind: pathlib.Path, guests: Callable[[], Iterable[str]] = tuple) -> None:
+        """``guests``: whose own personal things are kept for them. Nobody else's personal passage is taken in."""
+        self._guests, self._for_whom = guests, frozenset(guests())
         self._vault, self._inbox = mind / "cortex-memory", mind / "inner" / "notes"
         self._files: dict[pathlib.Path, tuple[tuple[int, int], tuple[Entry, ...]]] = {}
         self._titles: dict[str, tuple[str, str]] = {}
@@ -215,7 +219,10 @@ class Knowledge:
 
     def refresh(self) -> bool:
         """``True``: something has changed. Only what is new is read."""
-        seen, changed = set(), False
+        seen, changed, now = set(), False, frozenset(self._guests())
+        if now != self._for_whom:
+            with self._lock:
+                self._for_whom, self._files, changed = now, {}, True
         for path, loose in self._pages():
             seen.add(path)
             changed |= self._look(path, loose)
@@ -239,7 +246,7 @@ class Knowledge:
             stamp = (st.st_mtime_ns, st.st_size)
             if (had := self._files.get(path)) and had[0] == stamp:
                 return False
-            found = tuple(entries(path, path.read_text(encoding="utf-8"), loose=loose))
+            found = tuple(e for e in entries(path, path.read_text(encoding="utf-8"), loose=loose) if not e.person or e.person in self._for_whom)
         except FileNotFoundError:
             return self._files.pop(path, None) is not None
         except (OSError, UnicodeDecodeError):
@@ -269,8 +276,9 @@ class Knowledge:
         got = [e for r in reader.rings() for e in self._by_ring.get(r, ())]
         return got + self._by_person.get(reader.person, []) if reader.person else got
 
-    def look_up(self, question: str, reader: Reader, *, limit: int = HITS, but: Iterable[str] = (), sure: bool = False) -> list[Known]:
-        """The passages that fit best. ``sure``: only what really fits; for what is put before her unasked.
+    def look_up(self, question: str, reader: Reader, *, limit: int = HITS, but: Iterable[str] = (), sure: bool = False,
+                whole: bool = False) -> list[Known]:
+        """The passages that fit best. ``sure``: only what really fits; for what is put before her unasked. ``whole``: only one with every word.
         Nothing there and nothing allowed come out as the same empty list."""
         asked = list(dict.fromkeys(words(question)))[:24]
         pool, skip = self._for(reader), set(but)
@@ -298,7 +306,7 @@ class Knowledge:
         scored.sort(key=lambda x: (-x[0], -_ordinal(x[2].day), x[2].id))
         out: list[Known] = []
         seen: set[str] = set()
-        need = 2 if sure and len(asked) > 2 else 1
+        need = len(asked) if whole else 2 if sure and len(asked) > 2 else 1
         for score, hits, e in scored:
             if score < 0.4 * scored[0][0] or len(out) >= limit:
                 break
@@ -314,13 +322,17 @@ class Knowledge:
         return e.id in self._ids and any(x.id == e.id for x in self._files.get(e.path, ((0, 0), ()))[1])
 
     def may(self, ids: Iterable[str], reader: Reader) -> bool:
-        """May they still know all of these?"""
-        may = set(reader.rings())
-        for i in ids:
+        """May they still know all of these? One that isn't where it was may have been filed on a page: looked for once more."""
+        may, ids = set(reader.rings()), list(ids)
+
+        def there(i: str) -> bool:
             for e in list(self._ids.get(i, ())):
                 self.add(e.path)
-            if not any(e.person == reader.person if e.person else e.ring in may for e in self._ids.get(i, ())):
-                return False
+            return any(e.person == reader.person if e.person else e.ring in may for e in self._ids.get(i, ()))
+
+        if gone := [i for i in ids if not there(i)]:
+            self.refresh()
+            return all(map(there, gone))
         return True
 
     def _shown(self, e: Entry, reader: Reader) -> Known:
