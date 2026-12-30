@@ -6,7 +6,7 @@ shape: argparse, config overrides, :class:`EventLogger`, one body
 of work, structured exit code. Phase 1 only wires the bookkeeping
 loop — Stage B/C/D bodies land in phases 2–4.
 
-What this entry point does today:
+What this entry point does:
 
 1. Touch the liveness probe so the container HEALTHCHECK sees a
    fresh mtime (same pattern as thinking's wake — see
@@ -14,21 +14,21 @@ What this entry point does today:
 2. Load ``memory_worker.*`` overrides from ``alice.config.json``.
 3. Replay the write-ahead journal so any in-flight mutation from a
    crashed prior wake is verified or skipped before new work runs.
-4. Run Stage B/C/D + thalamus intake + SM v2 task-index reindex
-   (issue #781 — the task index drifts whenever ``task.yaml`` is
-   written out-of-band; this wake rebuilds the index on a 2h
-   sub-cadence, configurable via
+4. File the new notes (Stage B), before anything that costs time, then the
+   thalamus intake.
+5. Read the vault once (:mod:`.vault_index`) and give that to all that
+   follows: corrections, Stage C, Stage D.
+6. SM v2 task-index reindex (issue #781 — the task index drifts whenever
+   ``task.yaml`` is written out-of-band; this wake rebuilds the index on a
+   2h sub-cadence, configurable via
    ``memory_worker.task_reindex_interval_seconds``).
-5. Emit a ``memory_worker_heartbeat`` event with the replay report
-   so operators can confirm the loop is firing.
-6. Exit 0. The s6 supervisor loop sleeps for ``cadence_minutes``
-   and fires us again.
+7. Emit ``memory_worker_heartbeat`` and touch :data:`COMPLETE_FILENAME`:
+   a whole run went through. :mod:`alice_thinking.memory_worker_stall`
+   says so when that hasn't happened for two hours.
 
-The B/C/D stage dispatch lives between steps 3 and 4 once those
-phases ship. The scaffold deliberately exits cleanly on the
-heartbeat path so the s6 service can be enabled in production
-ahead of the real stages — it'll write journal-replay telemetry
-without touching the vault.
+After each step there is a ``memory_worker_stage`` event with how long it
+took and what comes ``next``: if a run is stuck or killed, the last one
+in the log names the step.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ import json
 import pathlib
 import sys
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from core.events import EventLogger
 
@@ -50,6 +50,7 @@ from . import (
     stage_c,
     stage_d,
     thalamus,
+    vault_index,
 )
 
 # ``task reindex`` is run from this wake on a slower sub-cadence than
@@ -65,6 +66,9 @@ DEFAULT_MIND = pathlib.Path("/home/alice/alice-mind")
 DEFAULT_LOG = pathlib.Path("/state/worker/memory-worker.log")
 DEFAULT_STATE_DIR = pathlib.Path("/state/worker")
 DEFAULT_CADENCE_MINUTES = 30
+
+#: In the state dir, touched when a run has come to its end. The liveness file only says that one began.
+COMPLETE_FILENAME = "memory-worker-complete"
 DEFAULT_JOURNAL_PATH = pathlib.Path(
     "/home/alice/alice-mind/inner/state/memory-worker-journal.jsonl"
 )
@@ -123,6 +127,37 @@ def _resolve_journal_path(cfg: dict[str, Any]) -> pathlib.Path:
     """
     raw = cfg.get("journal_path") or str(DEFAULT_JOURNAL_PATH)
     return pathlib.Path(str(raw)).expanduser()
+
+
+class _Steps:
+    """Runs the steps of one wake. One that raises is noted, and the next has its turn."""
+
+    ORDER = ("replay", "stage_b", "thalamus", "read_vault", "corrections", "stage_c", "stage_d", "task_reindex")
+
+    def __init__(self, emitter: EventLogger) -> None:
+        self._emitter = emitter
+        self._began = time.monotonic()
+        self.errors: dict[str, Optional[str]] = {}
+
+    def run(self, name: str, do: Callable[[], Any], otherwise: Callable[[str], Any]) -> Any:
+        began = time.monotonic()
+        error: Optional[str] = None
+        try:
+            out = do()
+        except Exception as exc:  # noqa: BLE001 — telemetry-only path
+            error = f"{type(exc).__name__}: {exc}"
+            out = otherwise(error)
+        self.errors[name] = error
+        after = self.ORDER[self.ORDER.index(name) + 1:]
+        self._emitter.emit(
+            "memory_worker_stage", stage=name, seconds=round(time.monotonic() - began, 2),
+            next=after[0] if after else "heartbeat", error=error,
+        )
+        return out
+
+    @property
+    def seconds(self) -> float:
+        return round(time.monotonic() - self._began, 2)
 
 
 def main() -> int:
@@ -188,29 +223,12 @@ def main() -> int:
     # before marking the journal entry committed.
     stage_d.register_verifiers(mind)
 
-    # Phase 1: journal replay first so any in-flight mutation from a
-    # crashed prior wake is verified or skipped before new work runs.
-    # Replay is best-effort — a verifier raising is caught inside
-    # :func:`journal.replay` and recorded as ``skipped`` rather than
-    # crashing the wake.
-    report = journal.replay(journal_path)
+    # Issue #853: a raise from any of these used to kill the whole wake.
+    steps = _Steps(emitter)
 
-    # Pre-stage hook: correction-cascade auto-propagation. Fires on
-    # EVERY wake (not gated to Stage C) so corrections drain on the
-    # 30-min cadence instead of piling up between nightly Stage C
-    # runs. Empirical inflow was ~32 corrections/hr; 191 piled up over
-    # 18h before manual drain triggered this fix. Per-file vault locks
-    # are acquired inside :func:`autoprop_mod.auto_propagate`, so the
-    # hook is safe to run alongside Stage B/C/D's own locking.
-    # ``trigger="periodic_wake"`` makes the source identifiable in
-    # events.jsonl; Stage C's own call site keeps the default
-    # ``"stage_c"`` so both call sites stay distinguishable. Skip when
-    # ``total_unpropagated == 0`` so quiet cycles emit no event.
-    cascade_report = cascade_mod.detect_corrections(mind)
-    if cascade_report.total_unpropagated > 0:
-        autoprop_mod.auto_propagate(
-            mind, cascade_report, trigger="periodic_wake"
-        )
+    # Any in-flight mutation from a crashed prior wake is verified or
+    # skipped before new work runs.
+    report = steps.run("replay", lambda: journal.replay(journal_path), lambda _e: journal.ReplayReport())
 
     # Phase 2: Stage B inbox drain. Deterministic routing; no LLM
     # calls. Each note's vault write + journal commit must succeed
@@ -218,21 +236,9 @@ def main() -> int:
     # writer raising leaves the note in the inbox for the next
     # tick's retry. Stage B operates on ``mind`` directly (the
     # vault root), not on ``--state-dir``.
-    #
-    # Issue #853: Stage B/C/D + thalamus used to be unguarded, so a
-    # raise from any of them killed the whole wake. The DB-refresh
-    # phases that used to follow (phases 6/7/8) never ran. Those
-    # three are now in the dedicated alice-gh-poll service so a wake
-    # death no longer starves the status-site, but the wrap below
-    # also keeps the memory-worker's own stats emit intact — easier
-    # for operators to correlate a Stage D wedge with a specific
-    # stage's error marker.
-    try:
-        drain = stage_b.run(mind, journal_path=journal_path)
-        stage_b_error: Optional[str] = None
-    except Exception as exc:  # noqa: BLE001 — telemetry-only path
-        drain = stage_b.DrainReport(errors=1)
-        stage_b_error = f"{type(exc).__name__}: {exc}"
+    drain = steps.run(
+        "stage_b", lambda: stage_b.run(mind, journal_path=journal_path), lambda _e: stage_b.DrainReport(errors=1)
+    )
 
     # Phase 2b: Thalamus intake drain. Same 30-min cadence as the
     # inner/notes drain above. Applies the coalescing / aggregation
@@ -243,34 +249,35 @@ def main() -> int:
     # the Phase 1 scaffold yet). See
     # ``research/2026-06-02-thalamus-relay-layer.md`` §2.4 and
     # ``research/2026-08-07-agent-home-automation-integration-architecture.md`` §2.2.
-    try:
-        thalamus_report = thalamus.run(mind)
-        thalamus_error: Optional[str] = None
-    except Exception as exc:  # noqa: BLE001 — telemetry-only path
-        thalamus_report = thalamus.ThalamusReport(errors=1)
-        thalamus_error = f"{type(exc).__name__}: {exc}"
+    thalamus_report = steps.run("thalamus", lambda: thalamus.run(mind), lambda _e: thalamus.ThalamusReport(errors=1))
+
+    # From here on the vault as Stage B left it. ``None`` if it couldn't
+    # be read: each step then tries for itself.
+    index = steps.run("read_vault", lambda: vault_index.VaultIndex(mind / "cortex-memory"), lambda _e: None)
+
+    # Corrections drain on EVERY wake (not gated to Stage C) instead of
+    # piling up between nightly Stage C runs: 191 did over 18h before
+    # this. Per-file vault locks are acquired inside
+    # :func:`autoprop_mod.auto_propagate`. ``trigger="periodic_wake"``
+    # makes the source identifiable in events.jsonl; Stage C's own call
+    # site keeps the default ``"stage_c"``. Nothing found: no event.
+    steps.run("corrections", lambda: _propagate_corrections(mind, index), lambda _e: None)
 
     # Phase 3: Stage C vault grooming. UNION trigger over structural
     # debt + decay + orphan + broken-link signals; incremental cap
     # per category keeps wake budget bounded.
-    try:
-        groom = stage_c.run(mind, journal_path=journal_path)
-        stage_c_error: Optional[str] = None
-    except Exception as exc:  # noqa: BLE001 — telemetry-only path
-        groom = stage_c.StageCReport()
-        stage_c_error = f"{type(exc).__name__}: {exc}"
+    groom = steps.run(
+        "stage_c", lambda: stage_c.run(mind, journal_path=journal_path, index=index), lambda _e: stage_c.StageCReport()
+    )
 
     # Phase 4: Stage D recombination. Runs after Stage C so any
     # atomize/dedupe that touched a research note this cycle is
     # already reflected in the candidate set's frontmatter timestamps.
-    try:
-        synth = stage_d.run(mind, journal_path=journal_path)
-        stage_d_error: Optional[str] = None
-    except Exception as exc:  # noqa: BLE001 — telemetry-only path
-        synth = stage_d.StageDReport(
-            skipped_reason=f"exception: {type(exc).__name__}: {exc}"
-        )
-        stage_d_error = f"{type(exc).__name__}: {exc}"
+    synth = steps.run(
+        "stage_d",
+        lambda: stage_d.run(mind, journal_path=journal_path, index=index),
+        lambda e: stage_d.StageDReport(skipped_reason=f"exception: {e}"),
+    )
 
     # Phase 5: SM v2 task-index fsck / reindex (#781). The task store's
     # ``index.jsonl`` drifts whenever a task.yaml is written by a
@@ -279,10 +286,11 @@ def main() -> int:
     # sub-cadence so the drift never grows into a day-scale backlog
     # without demanding operator attention. See
     # :func:`_maybe_reindex_tasks` for the gate and stamp-file logic.
-    reindex_result = _maybe_reindex_tasks(
-        mind=mind,
-        state_dir=pathlib.Path(args.state_dir),
-        cfg=cfg,
+    state_dir = pathlib.Path(args.state_dir)
+    reindex_result = steps.run(
+        "task_reindex",
+        lambda: _maybe_reindex_tasks(mind=mind, state_dir=state_dir, cfg=cfg),
+        lambda e: {"ran": True, "status": "error", "error": e},
     )
 
     # Phases 6/7/8 (state_db derive, sm_seed, gh_poll) were lifted out
@@ -316,19 +324,31 @@ def main() -> int:
         ),
         **report.to_dict(),
         **{f"stage_b_{k}": v for k, v in drain.to_dict().items()},
-        stage_b_error=stage_b_error,
+        stage_b_error=steps.errors["stage_b"],
         **{f"thalamus_{k}": v for k, v in thalamus_report.to_dict().items()},
-        thalamus_error=thalamus_error,
+        thalamus_error=steps.errors["thalamus"],
         **{f"stage_c_{k}": v for k, v in groom.to_dict().items()},
         stage_c_ran=bool(groom.ran),
-        stage_c_error=stage_c_error,
+        stage_c_error=steps.errors["stage_c"],
         **{f"stage_d_{k}": v for k, v in synth.to_dict().items()},
         stage_d_ran=bool(synth.ran),
-        stage_d_error=stage_d_error,
+        stage_d_error=steps.errors["stage_d"],
+        corrections_error=steps.errors["corrections"],
         **{f"task_reindex_{k}": v for k, v in reindex_result.items()},
+        seconds=steps.seconds,
     )
+    _touch_liveness(state_dir / COMPLETE_FILENAME)
 
     return 0
+
+
+def _propagate_corrections(mind: pathlib.Path, index: Optional[vault_index.VaultIndex]) -> None:
+    most = stage_c._load_stage_c_config(mind).cap("corrections")
+    if not most:
+        return
+    found = cascade_mod.detect_corrections(mind, index)
+    if found.total_unpropagated > 0:
+        autoprop_mod.auto_propagate(mind, found, trigger="periodic_wake", index=index, max_notes=most)
 
 
 def _maybe_reindex_tasks(

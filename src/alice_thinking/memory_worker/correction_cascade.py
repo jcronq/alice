@@ -394,7 +394,8 @@ def _find_correction_notes(vault: pathlib.Path, index: Optional[VaultIndex] = No
         # picked up and its ``references:`` field is treated as a
         # supersedes-target, generating false-positive unpropagated
         # corrections for every note that references the same target.
-        if note.fm.get("is_meta_correction"):
+        # Nor is a piece split off a correction one, though it has its name.
+        if note.fm.get("is_meta_correction") or note.fm.get("derived_from"):
             continue
         # By name: "correction" as a word of its own, so "note-correction.md"
         # and "note-correction-extra.md" but not "miscorrection.md".

@@ -77,9 +77,9 @@ WAKE_COUNT_THRESHOLD = 8
 #     (``total_wakes_last_night == 0``).
 # A missing heartbeat file is treated as "unknown" (not stale) so dev /
 # CI environments without /state/worker don't fire spuriously.
-# Path mirrors ``alice_thinking.memory_worker.wake.MEMORY_WORKER_LIVENESS_PATH``
-# (not imported: that module pulls in every stage module).
-MEMORY_WORKER_LIVENESS_PATH = Path("/state/worker/memory-worker-alive")
+# Touched when a run has come to its end (``COMPLETE_FILENAME`` in
+# ``alice_thinking.memory_worker.wake``), not when one begins.
+MEMORY_WORKER_LIVENESS_PATH = Path("/state/worker/memory-worker-complete")
 MEMORY_WORKER_STALE_SECONDS = 2 * 3600
 
 # ---------------------------------------------------------------------------

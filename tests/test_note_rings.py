@@ -134,9 +134,9 @@ def test_a_new_vault_note(mind, front, after):  # noqa: F811
 
 
 @pytest.mark.parametrize("there, added, ring", [
-    ("home", "public", "home"), ("public", "home", "home"), ("friends", "nonsense", None), ("personal", "home", None), ("home", "personal", None)])
+    ("home", "public", "home"), ("home", "home", "home"), ("public", "home", None), ("friends", "nonsense", None), ("personal", "home", None), ("home", "personal", None)])
 def test_adding_somebody_elses_to_a_page(mind, there, added, ring):  # noqa: F811
-    """The innermost wins; personal ones never come together. None: a note beside the page."""
+    """Nothing goes on a page that more people may see than it. None: a note beside the page."""
     target = mind / "cortex-memory/research/barn.md"
     before = page(f"of: owner\nheard: alone\nring: {there}\n")
     target.write_text(before)
@@ -154,7 +154,7 @@ def test_adding_somebody_elses_to_a_page(mind, there, added, ring):  # noqa: F81
 
 def test_the_same_persons_come_together_and_keep_the_mark(mind):  # noqa: F811
     target = mind / "cortex-memory/research/barn.md"
-    target.write_text(page("of: partner\nheard: alone\nring: family\n"))
+    target.write_text(page("of: partner\nheard: alone\nring: personal\n"))
     drained(mind, "tag: correction\ntarget: barn\nof: partner\nheard: alone\nring: personal\n" + MARKED, "It is red.")
     assert read(fm_of(target)).lines() == "of: partner\nheard: alone\nring: personal\n" + MARKED
     drained(mind, "tag: correction\ntarget: barn\nof: partner\nheard: alone\nring: public\n", "Very red.", "m.md")
@@ -187,11 +187,11 @@ def test_the_mark_behind_a_line():
         " (personal)", " (home)", " (pat, personal)", " (pat, home)", " (pat, between us)", ""]
 
 
-@pytest.mark.parametrize("a, b, merged", [("home", "friends", "home"), ("personal", "home", None), ("personal", "personal", None)])
+@pytest.mark.parametrize("a, b, merged", [("home", "home", "home"), ("home", "friends", None), ("personal", "home", None), ("personal", "personal", None)])
 def test_duplicates(mind, a, b, merged):  # noqa: F811
     research = mind / "cortex-memory/research"
     for name, of, ring in (("red-barn-door", "owner", a), ("red-barn-doors", "partner", b)):
-        (research / f"{name}.md").write_text(f"---\ntitle: The red barn door\ncreated: 2026-01-01\nof: {of}\nring: {ring}\n---\n\n{name}\n")
+        (research / f"{name}.md").write_text(f"---\ntitle: The red barn door\ncreated: 2026-01-01\nof: {of}\nring: {ring}\n---\n\nIt is red.\n")
     assert stage_c.dedupe_merge(mind, 5, None) == (1 if merged else 0)
     left = [fm_of(p) for p in research.glob("*.md")]
     assert [f["ring"] for f in left] == [merged] if merged else len(left) == 2

@@ -115,6 +115,18 @@ DEFAULT_MAX_ITEMS_PER_CATEGORY = 20
 #: :func:`metrics.vault_health.count_stage_c_candidates`'s default.
 BLOATED_LINE_THRESHOLD = 250
 
+#: What a section needs to become a note of its own.
+MIN_CHILD_LINES = 15
+
+#: Sections that belong to their note, however long they are.
+_STAY_IN_PARENT = frozenset(
+    {"abstract", "backlinks", "changelog", "linked notes", "references", "related", "related notes", "see also",
+     "sources", "status", "sub-notes", "summary", "tl;dr", "tldr"}
+)
+
+#: A file name has 255 bytes, and ``.md``, a number and the lock's name have to fit in too.
+_MAX_SLUG = 200
+
 #: Daily older than this many days is an archive candidate.
 STALE_DAILY_DAYS = 90
 
@@ -506,6 +518,10 @@ def _decay_priority_score(
     return round(_decay(note, len(linked_from), index, _today()) * 10.0, 4)
 
 
+def _own_note(title: str, section: str) -> bool:
+    return title.strip().lower() not in _STAY_IN_PARENT and section.count("\n") + 1 >= MIN_CHILD_LINES
+
+
 def _heading_lines(lines: list[str]) -> set[int]:
     """Which lines are ``## `` headings. Not those in a code block: a note split there falls apart."""
     out: set[int] = set()
@@ -660,6 +676,8 @@ def atomize(
         # wikilinks. See 2026-08-03 higher-dose-erosion-prevention
         # protocol. String compare because ``split_frontmatter`` does
         # not YAML-coerce booleans.
+        if note.fm.get("derived_from"):
+            continue                              # a piece already
         if str(note.fm.get("experiment_anchor") or "").lower() == "true":
             logger.info(
                 "stage_c atomize-exempt-experiment-anchor: %s",
@@ -698,8 +716,8 @@ def atomize(
                     index=index,
                 ):
                     processed += 1
-        except vault_lock.VaultLockTimeout as exc:
-            logger.warning("stage_c atomize: lock timeout for %s: %s", md, exc)
+        except (OSError, vault_lock.VaultLockTimeout) as exc:
+            logger.warning("stage_c atomize: %s left as it is: %s", md, exc)
             continue
     return processed
 
@@ -734,10 +752,13 @@ def _atomize_one(
         logger.warning("stage_c atomize: read failed for %s: %s", md, exc)
         return False
     fm, body = split_frontmatter(text)
-    sections = _split_on_headings(body)
-    if not sections:
+    every_section = _split_on_headings(body)
+    sections = [(title, part) for title, part in every_section if _own_note(title, part)]
+    if not sections or len(every_section) < 2:
+        # One section is the note itself: split off, it would be split again
+        # in the next run, and again.
         logger.info(
-            "stage_c atomize-skipped-no-headings: %s has no ## sections",
+            "stage_c atomize-skipped-no-headings: %s has no ## sections to split off",
             md.relative_to(vault),
         )
         return False
@@ -755,15 +776,18 @@ def _atomize_one(
     # where ``disambiguate_on_collision`` is False. We keep them inline
     # in the parent rather than atomize them out — losing their
     # content would be the worst possible failure mode.
-    skipped_sections: list[tuple[str, str]] = []
+    # They stay in the order they had, with the sections that belong to it.
+    stay = {i for i, (title, part) in enumerate(every_section) if not _own_note(title, part)}
     # Build child files first so we can journal them with their final paths.
-    for title, section_text in sections:
-        child_slug = f"{parent_slug}-{_slugify(title)}"
+    for at, (title, section_text) in enumerate(every_section):
+        if at in stay:
+            continue
+        child_slug = f"{parent_slug}-{_slugify(title)}"[:_MAX_SLUG].rstrip("-")
         child_path = md.parent / f"{child_slug}.md"
         # Don't clobber an existing file; suffix until unique.
         suffix = 2
         while child_path.exists() and child_path.resolve() != md.resolve():
-            child_slug = f"{parent_slug}-{_slugify(title)}-{suffix}"
+            child_slug = f"{f'{parent_slug}-{_slugify(title)}'[:_MAX_SLUG].rstrip('-')}-{suffix}"
             child_path = md.parent / f"{child_slug}.md"
             suffix += 1
 
@@ -811,11 +835,11 @@ def _atomize_one(
                     title,
                     md.relative_to(vault),
                 )
-                skipped_sections.append((title, section_text))
+                stay.add(at)
                 continue
 
         child_fm: dict[str, Any] = {
-            "title": title,
+            "title": f"{parent_title}: {title}",
             "tags": fm.get("tags", []),
             "created": fm.get("created", today_iso),
             "updated": today_iso,
@@ -885,9 +909,8 @@ def _atomize_one(
     ]
     for bullet in sorted(sub_note_bullets):
         parent_body_lines.append(bullet)
-    # Inline-preserved sections (slug-collision SKIPs) — append after
-    # the Sections list so the parent still reads top-to-bottom.
-    for title, section_text in skipped_sections:
+    # What stays, after the list, so the parent still reads top-to-bottom.
+    for _name, section_text in (every_section[i] for i in sorted(stay)):
         parent_body_lines.append("")
         parent_body_lines.append(section_text.rstrip("\n"))
     new_parent_text = with_fields(
