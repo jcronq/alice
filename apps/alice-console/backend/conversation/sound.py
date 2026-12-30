@@ -24,6 +24,11 @@ STARVED_S = 0.5              # no sound for so long: the network stalls, and it 
 MOST_S = 15.0                # so much sound waits for this process
 STILL_MS = 5000              # at most, in one frame
 WAITING = 40                 # pieces for a client that doesn't take them
+BUFFERED_S = 0.2             # a client holds this much back before it plays: rather hear it twice than not
+GONE_S = 2.0                 # nothing at all from the client for so long: the line is broken
+FILE_URL = "/api/voice/conversation/audio/{}"
+FILE_BEGINS_S = 15.0
+FILE_DB = -20.0              # how loud a file is that the client plays itself, about
 
 
 class _Line:
@@ -58,6 +63,12 @@ class ClientAudio(CallAudio):
         self.interrupted = False               # the client's system has given the sound to somebody else
         self.echoes = False                    # the client can't cancel her echo: deaf while she speaks
         self._odd = np.zeros(0, "<i2")
+        self.plays_files = False               # it said so in its hello
+        self._file: Any = None                 # …and plays this one
+        self._file_at, self._file_since = 0, None      # where it was, and when it said that it plays from there
+        self._file_over: asyncio.Event | None = None
+        self._file_ended = False
+        self._fed_at = time.monotonic()        # when the client was last heard of
 
     # ── the connection ──
 
@@ -77,6 +88,7 @@ class ClientAudio(CallAudio):
         self.more.set()
 
     def feed(self, pcm: bytes) -> None:
+        self._fed_at = time.monotonic()
         if self.muted or self._waiting > MOST_S * STT_RATE * 2:
             return
         self._in.append(pcm[:len(pcm) // 2 * 2])
@@ -168,6 +180,90 @@ class ClientAudio(CallAudio):
         if n:
             self.out.append(x[:n:2].tobytes())
             self.more.set()
+
+    # ── a file ──
+    # Mixed here like on a call, or, for a client that says it can, played by the client from an
+    # address: then it has the file's own quality, and nothing of it goes through here.
+
+    async def file_play(self, tape: Any, at: int) -> bool:
+        if not self.plays_files or tape.short:      # that is there sooner than any address
+            return await super().file_play(tape, at)
+        self._file, self._file_at, self._file_since = tape, at, None
+        self._file_over, self._file_ended = asyncio.Event(), False
+        self.tell(type="player", op="load", id=tape.id, url=FILE_URL.format(tape.id), at_ms=round(at * 1000 / RATE),
+                  title=tape.title or tape.path.stem)
+        self.tell(type="player", op="volume", id=tape.id, gain=self._file_gain)
+        self.tell(type="player", op="play", id=tape.id)
+        over, asked = self._file_over, time.monotonic()
+        while self._file is tape and not over.is_set():
+            if self._file_since is None and time.monotonic() - asked > FILE_BEGINS_S:
+                raise OSError("the client doesn't play it")
+            try:
+                await asyncio.wait_for(over.wait(), 1)
+            except asyncio.TimeoutError:
+                pass
+        if self._file is tape:
+            self._file = None
+        return self._file_ended and over is self._file_over
+
+    def file_news(self, state: str, at: int) -> bool:
+        """The client says where it is. False: it can't know yet what it was told last."""
+        if self._file is None or state != "playing" and self._file_since is None:
+            return False
+        self._file_at = at
+        self._file_since = time.monotonic() if state == "playing" else None
+        if state == "ended":
+            self._file_ended = True
+            self._file_over.set()
+        return True
+
+    @property
+    def rolling(self) -> bool:
+        return self._file is not None or super().rolling
+
+    @property
+    def file_at(self) -> int:
+        if not self.plays_files or self._tape is not None:
+            return super().file_at
+        since = self._file_since if self._file is not None else None
+        return self._file_at + (int((time.monotonic() - since) * RATE) if since is not None else 0)
+
+    def file_off(self) -> int:
+        if self.plays_files and self._tape is None:
+            self._file_at, tape, self._file = self.file_at, self._file, None
+            self._file_since = None
+            self._file_over.set()
+            self.tell(type="player", op="pause", id=tape.id)       # it answers with the exact place
+            at = self._file_at
+        else:
+            at = super().file_off() - int(BUFFERED_S * RATE)
+        if not self.muted and (gap := time.monotonic() - self._fed_at) > GONE_S:
+            at -= int(gap * RATE)              # the line broke that long ago, and only now it is known
+        return max(0, at)
+
+    def _file_quiet(self) -> None:
+        self.take_back()
+
+    _file_ahead_off = _file_quiet
+
+    def _again(self, at: int) -> None:
+        self.take_back()
+        self.sent = at
+
+    @property
+    def file_gain(self) -> float:
+        return self._file_gain
+
+    @file_gain.setter
+    def file_gain(self, gain: float) -> None:
+        self._file_gain = gain
+        if getattr(self, "_file", None) is not None:
+            self.tell(type="player", op="volume", id=self._file.id, gain=gain)
+
+    @property
+    def level(self) -> float:
+        # What the client plays isn't known here, only that it does.
+        return max(super().level, FILE_DB if self._file is not None and self._file_since is not None else -120.0)
 
     async def close(self) -> None:
         self.stop()

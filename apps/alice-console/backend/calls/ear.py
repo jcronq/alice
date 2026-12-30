@@ -64,6 +64,7 @@ class Ear:
         self._run = 0
         self.talking = False                   # a voice that isn't hers, and no pause since
         self._silent = 0                       # windows without it
+        self.careful = False                   # a file is playing: whoever reads it is a voice, too, and never pauses for long
         self._since: int | None = None         # windows since the caller's voice; None: they are quiet
 
     def hear(self, x: np.ndarray, hers: float) -> bool:
@@ -107,7 +108,7 @@ class Ear:
         room = float(np.percentile(self._room, 20))
         if her > HERS_DB:
             self._unsure.append(db - her if db > room + 6 else ECHO_DB - 10)
-        if p > VOICE and db > max(her + self._echo + self._margin, room + ROOM_DB, MIN_DB):
+        if p > VOICE and db > max(her + self._echo + (SURE_MARGIN_DB if self.careful else self._margin), room + ROOM_DB, MIN_DB):
             self._run += 1
             if self.talking or self._run >= IN_A_ROW:
                 self.talking, self._silent = True, 0

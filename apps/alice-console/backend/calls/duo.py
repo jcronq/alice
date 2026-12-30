@@ -536,7 +536,8 @@ class Duo(Pair):
             in_chat=self.in_chat, busy_with=list(self.owed.values()), coming=coming,
             cut_off=[l.text for l in last[since:] if l.broken_off and (l.said or l.by == "big" and l.sounded)
                      and l.text not in coming], hint=hint, company=not call.private and self._may_be_silent(lines),
-            private=call.private, may_text=call.who.private and not call.private)
+            private=call.private, may_text=call.who.private and not call.private,
+            audio=call.player.lately())
         return To(known, [
             ("user", f"{quick.label(call.who.name, l.who)} {l.words}") if l.by == "them"
             else ("assistant", l.said) for l in last], last[-1])
