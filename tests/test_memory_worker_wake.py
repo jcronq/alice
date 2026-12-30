@@ -48,6 +48,13 @@ def _write_config(mind: pathlib.Path, blob: dict) -> None:
     (cfg_dir / "alice.config.json").write_text(json.dumps(blob))
 
 
+def _heartbeat(log: pathlib.Path) -> dict:
+    """The one heartbeat of a run, which is its last line."""
+    records = [json.loads(ln) for ln in log.read_text().splitlines()]
+    assert [r["event"] for r in records] == ["memory_worker_stage"] * len(wake._Steps.ORDER) + ["memory_worker_heartbeat"]
+    return records[-1]
+
+
 def test_disabled_short_circuit_is_noop(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -120,9 +127,7 @@ def test_heartbeat_event_carries_replay_report(
     assert (tmp_path / "liveness").is_file()
     assert log.is_file()
 
-    lines = [ln for ln in log.read_text().splitlines() if ln.strip()]
-    assert len(lines) == 1
-    record = json.loads(lines[0])
+    record = _heartbeat(log)
     assert record["event"] == "memory_worker_heartbeat"
     # Phase 2 onward: the heartbeat advertises the latest stage
     # that landed. Phase 1's "scaffold" was a placeholder.
@@ -350,7 +355,7 @@ def test_journal_cli_override_wins_over_config(
     rc = wake.main()
     assert rc == 0
 
-    record = json.loads(log.read_text().splitlines()[0])
+    record = _heartbeat(log)
     assert record["journal_path"] == str(cli_journal)
 
 
@@ -399,9 +404,7 @@ def _run_wake_with_stage_raising(
     rc = wake.main()
     assert rc == 0, "wake must return 0 even when a stage raises"
     assert log.is_file(), "heartbeat emit should still land"
-    lines = [ln for ln in log.read_text().splitlines() if ln.strip()]
-    assert len(lines) == 1
-    return json.loads(lines[0])
+    return _heartbeat(log)
 
 
 def test_wake_swallows_stage_d_exception(

@@ -212,8 +212,8 @@ def apply_action(
         if target.exists():
             existing = target.read_text(encoding="utf-8")
             page = note_fields.read(_parse_frontmatter(existing))
-            if not page.may_join(whose):
-                # Personal, and not of the same people: a note beside it.
+            if not whose.may_go_on(page):
+                # Not for everybody who may see the page: a note beside it.
                 n = 2
                 while (beside := target.with_stem(f"{target.stem}-v{n}")).exists():
                     n += 1

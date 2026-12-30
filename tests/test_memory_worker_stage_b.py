@@ -1071,3 +1071,29 @@ def test_drain_report_skipped_sm_in_dict() -> None:
     d = report.to_dict()
     assert "skipped_sm" in d
     assert d["skipped_sm"] == 0
+
+
+@pytest.mark.parametrize(
+    "tag, folder",
+    [("design-decision", "projects"), ("decision", "projects"), ("research", "research"), ("idea", "research"),
+     ("observation", "research"), ("correction", "projects"), ("something-new", "projects")],
+)
+def test_her_own_notes_are_filed_whatever_their_tag(vault: pathlib.Path, tag: str, folder: str) -> None:
+    """``append_note`` takes any tag. A note must not end in ``.failed/`` because of it."""
+    _drop_note(
+        vault, f"2026-12-30-174601-{tag}.md",
+        f"---\ntag: {tag}\ntitle: Off by default\nnote_type: fleeting\nring: contributors\n---\n\nThinking is off by default.\n",
+    )
+    report = stage_b.run(vault)
+    assert (report.routed_concept, report.unclassified) == (1, 0)
+    text = (vault / "cortex-memory" / folder / f"2026-12-30-174601-{tag}.md").read_text(encoding="utf-8")
+    assert "Thinking is off by default." in text
+    assert "ring: contributors" in text
+
+
+@pytest.mark.parametrize("tag, body", [("correction", "Target: no-such-page\n\nIt is on."), ("pending-verify", "Look at this.")])
+def test_a_page_that_is_not_there_and_what_waits_for_somebody_still_come_back(
+    vault: pathlib.Path, tag: str, body: str
+) -> None:
+    _drop_note(vault, "n.md", f"---\ntag: {tag}\ntitle: T\nnote_type: fleeting\n---\n\n{body}\n")
+    assert stage_b.run(vault).unclassified == 1
