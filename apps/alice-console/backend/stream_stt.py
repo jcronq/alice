@@ -78,6 +78,7 @@ MASK_PAD_S = 0.2             # kept around each Silero speech segment
 # the window → no words, no model run. (0.15 let a breath through as a
 # hallucinated word on a real clip, 20261220T205303.)
 MIN_PARTIAL_SPEECH_S = _vad.MIN_SPEECH_S
+STALL_S = 1.0                # the console stood still for so long: that is worth a line in the log
 MAX_STREAM_S = 120.0         # audio past this is ignored (the client caps a turn at 60 s)
 
 router = APIRouter(prefix="/api/voice")
@@ -305,7 +306,19 @@ async def voice_stream(ws: WebSocket) -> None:
             s.busy = True
             spawn(run_partial(s))
 
+    # For the next "why was I cut off": times and lengths in the log, never a word of it.
+    line = f"{id(ws) & 0xffff:04x}"
+
+    async def watch() -> None:
+        while True:
+            t0 = time.perf_counter()
+            await asyncio.sleep(0.5)
+            if (late := time.perf_counter() - t0 - 0.5) >= STALL_S:
+                log.warning("stream %s: the console stood still for %.1f s", line, late)
+
     async def run_final(s: StreamSession, meta: Any) -> None:
+        t0 = time.perf_counter()
+        log.info("stream %s: %.40r ended after %.1f s, %d partials", line, s.id, s.n / RATE, s.seq)
         try:
             x = s.audio()
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
@@ -315,11 +328,16 @@ async def voice_stream(ws: WebSocket) -> None:
             res = await _voice.transcribe_file(path, ".wav", path.stat().st_size, m, client=_kept.client_of(ws),
                                                of=_voice._clips.whose(ws))
             await send({"type": "final", "id": s.id, "result": res})
+            log.info("stream %s: %.40r written down in %.1f s%s", line, s.id, time.perf_counter() - t0,
+                     ", but the line is gone" if gone else "")
         except Exception as ex:
             detail = getattr(ex, "detail", None) or type(ex).__name__
             log.warning("stream: final failed: %s", detail)
             await send({"type": "error", "id": s.id, "detail": str(detail)})
 
+    gone = False
+    watching = asyncio.create_task(watch())
+    log.info("stream %s: line opened (%s)", line, _kept.client_of(ws))
     await send({"type": "settings", "interrupt": _voice.interrupt(), "quiet_min": _voice.quiet_min()})
     try:
         while True:
@@ -357,6 +375,10 @@ async def voice_stream(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        gone = True
+        watching.cancel()
+        log.info("stream %s: line closed, %s, %d still at work", line,
+                 f"{cur.n / RATE:.1f} s of sound in an open stream" if cur is not None else "no stream open", len(tasks))
         if cur is not None:
             cur.closed = True
         for t in list(tasks):

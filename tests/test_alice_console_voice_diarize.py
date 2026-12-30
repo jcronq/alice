@@ -372,3 +372,90 @@ def test_fireside_affect_keeps_prosody_on_any_ser_error(client, env, monkeypatch
     assert len(j["affect"]) == 1 and "rms_db" in j["affect"][0] and "a" not in j["affect"][0]
     msg = [r.getMessage() for r in caplog.records if "speech emotion skipped" in r.getMessage()]
     assert msg and "RuntimeError" in msg[0]
+
+
+# ── the console goes on while it works ──
+
+_HOLDS_THE_LOCK = '''
+import ctypes, os
+
+
+class _Any:
+    def __init__(self, **k): self.__dict__.update(k)
+    def validate(self): return True
+
+
+OfflineSpeakerDiarizationConfig = OfflineSpeakerSegmentationModelConfig = _Any
+OfflineSpeakerSegmentationPyannoteModelConfig = SpeakerEmbeddingExtractorConfig = FastClusteringConfig = _Any
+
+
+class _Result(list):
+    def sort_by_start_time(self): return sorted(self, key=lambda s: s.start)
+
+
+class OfflineSpeakerDiarization:
+    sample_rate = 16000
+
+    def __init__(self, cfg): pass
+
+    def process(self, x):
+        if x[0] < 0:
+            os._exit(3)
+        print("something the library says")
+        ctypes.PyDLL(None).usleep(2_000_000)      # PyDLL: with Python's lock held, like the real one
+        return _Result([_Any(start=1.0, end=len(x) / 16000, speaker=1), _Any(start=0.0, end=1.0, speaker=0)])
+'''
+
+
+@pytest.fixture
+def real(monkeypatch, tmp_path):
+    import hashlib
+
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "sherpa_onnx.py").write_text(_HOLDS_THE_LOCK)
+    monkeypatch.delitem(sys.modules, "sherpa_onnx", raising=False)
+    monkeypatch.syspath_prepend(str(tmp_path / "lib"))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "lib"))
+    (tmp_path / diarize.SEG_MODEL_NAME).write_bytes(b"model")
+    (tmp_path / "emb.onnx").write_bytes(b"model")
+    monkeypatch.setattr(diarize, "SEG_MODEL_SHA256", hashlib.sha256(b"model").hexdigest())
+    d = diarize.SherpaDiarizer(tmp_path, tmp_path / "emb.onnx")
+    yield d
+    getattr(d, "_stop", lambda: None)()
+    sys.modules.pop("sherpa_onnx", None)
+
+
+def test_the_console_does_not_stand_still_meanwhile(real):
+    import threading
+    import time
+
+    real.load()
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(real.segments(np.full(R * 3, 0.1))))
+    worst, last = 0.0, time.perf_counter()
+    t.start()
+    while t.is_alive():
+        time.sleep(0.01)
+        now = time.perf_counter()
+        worst, last = max(worst, now - last), now
+    assert out == [[(0.0, 1.0, 0), (1.0, 3.0, 1)]]
+    assert worst < 1.0                            # it works for 2 s
+
+
+def test_a_dead_process_costs_one_clip(real):
+    with pytest.raises(RuntimeError):
+        real.segments(np.full(R, -1.0))
+    assert real.segments(np.full(R * 2, 0.1)) == [(0.0, 1.0, 0), (1.0, 2.0, 1)]
+
+
+def test_one_that_never_answers_is_given_up(real, monkeypatch):
+    real.load()
+    monkeypatch.setattr(real, "TIMEOUT_S", 0.3)
+    with pytest.raises(RuntimeError):
+        real.segments(np.full(R, 0.1))
+
+
+def test_the_process_gets_no_keys(real, monkeypatch):
+    monkeypatch.setenv("SOME_API_KEY", "x")
+    real.load()
+    assert b"SOME_API_KEY" not in Path(f"/proc/{real._proc.pid}/environ").read_bytes()

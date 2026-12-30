@@ -28,13 +28,19 @@ each overlapped stretch becomes one line per voice, marked "(overlapping)".
 Without it (Bazzite, busy, unreachable, over budget) they stay "overlapping".
 
 sherpa-onnx gotchas (diar-research): one OfflineSpeakerDiarization instance
-is not safe across threads (one instance + a lock here), input must be 16 kHz
+is not safe across threads (one instance + a lock here), it stops every other
+thread of its process while it works (so it has its own), input must be 16 kHz
 mono float32, and segment ends can run past the clip (clamped).
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import os
+import struct
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -71,55 +77,105 @@ MAX_SEPARATIONS = 2       # per clip
 
 
 class SherpaDiarizer:
+    """In a process of its own. ``OfflineSpeakerDiarization.process`` keeps Python's lock for as long as it
+    works, some 5 s for 25 s of speech: in the console's own process nothing else ran meanwhile, no words for
+    whoever was talking, no page, no answer (2026-12-30: a phone took that for a dead line, sent everything
+    again, and so on without end)."""
+
+    TIMEOUT_S = 60.0       # for a clip of MAX_STREAM_S on a busy machine; then the message goes out without
+    #: All it gets of the console's environment, which holds keys.
+    ENV = ("PATH", "HOME", "LANG", "LD_LIBRARY_PATH", "PYTHONPATH", "TMPDIR")
+
     def __init__(self, model_dir: Path, emb_model: Path) -> None:
         self._dir = model_dir
         self._emb_model = emb_model
-        self._sd = None
-        self._lock = threading.Lock()   # one instance, never two threads in it
+        self._proc: subprocess.Popen | None = None
+        self._lock = threading.Lock()   # one clip at a time
 
-    def _load(self):
-        if self._sd is None:
-            import sherpa_onnx
+    def _start(self) -> subprocess.Popen:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        path = self._dir / SEG_MODEL_NAME
+        if not path.exists():
+            from .voice import _fetch
 
-            path = self._dir / SEG_MODEL_NAME
-            if not path.exists():
-                from .voice import _fetch
+            log.info("diarize: downloading %s", SEG_MODEL_NAME)
+            _fetch(SEG_MODEL_URL, path)
+        h = hashlib.sha256(path.read_bytes()).hexdigest()
+        if h != SEG_MODEL_SHA256:
+            path.unlink(missing_ok=True)
+            raise RuntimeError(f"segmentation model checksum mismatch ({h[:12]})")
+        if not self._emb_model.exists():
+            raise RuntimeError("speaker model not downloaded yet")
+        self._proc = subprocess.Popen(
+            [sys.executable, "-m", "backend.diarize", str(path), str(self._emb_model)],
+            cwd=Path(__file__).resolve().parents[1], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            env={k: os.environ[k] for k in self.ENV if k in os.environ})
+        return self._proc
 
-                log.info("diarize: downloading %s", SEG_MODEL_NAME)
-                _fetch(SEG_MODEL_URL, path)
-            h = hashlib.sha256(path.read_bytes()).hexdigest()
-            if h != SEG_MODEL_SHA256:
-                path.unlink(missing_ok=True)
-                raise RuntimeError(f"segmentation model checksum mismatch ({h[:12]})")
-            if not self._emb_model.exists():
-                raise RuntimeError("speaker model not downloaded yet")
-            cfg = sherpa_onnx.OfflineSpeakerDiarizationConfig(
-                segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
-                    pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(model=str(path)),
-                    num_threads=THREADS, provider="cpu"),
-                embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-                    model=str(self._emb_model), num_threads=THREADS, provider="cpu"),
-                clustering=sherpa_onnx.FastClusteringConfig(num_clusters=-1, threshold=CLUSTER_THRESHOLD),
-                min_duration_on=MIN_DURATION_ON, min_duration_off=MIN_DURATION_OFF)
-            if not cfg.validate():
-                raise RuntimeError("diarization config invalid")
-            self._sd = sherpa_onnx.OfflineSpeakerDiarization(cfg)
-        return self._sd
+    def _stop(self) -> None:
+        p, self._proc = self._proc, None
+        if p is not None:
+            p.kill()
+            p.wait()
+            p.stdin.close()
+            p.stdout.close()
+
+    def _ask(self, samples: bytes) -> list[Any]:
+        p = self._start()
+        late = threading.Timer(self.TIMEOUT_S, p.kill)
+        late.start()
+        try:
+            p.stdin.write(struct.pack("<I", len(samples)) + samples)
+            p.stdin.flush()
+            line = p.stdout.readline()
+            if not line:
+                raise RuntimeError("the diarization process is gone")
+            return json.loads(line)
+        except Exception:
+            self._stop()                # the next clip gets a new one
+            raise
+        finally:
+            late.cancel()
 
     def load(self) -> None:
         with self._lock:
-            self._load()
+            self._ask(b"")
 
     def segments(self, x) -> list[tuple[float, float, int]]:
         import numpy as np
 
-        x = np.ascontiguousarray(x, dtype="float32")
         with self._lock:
-            sd = self._load()
-            if sd.sample_rate != RATE:
-                raise RuntimeError(f"diarization wants {sd.sample_rate} Hz")
-            res = sd.process(x).sort_by_start_time()
-        return [(float(s.start), float(s.end), int(s.speaker)) for s in res]
+            return [(float(a), float(b), int(s)) for a, b, s in
+                    self._ask(np.ascontiguousarray(x, dtype="<f4").tobytes())]
+
+
+def _serve(seg_model: str, emb_model: str) -> None:
+    """The process of ``SherpaDiarizer``: samples in (length in bytes, then float32), a line of JSON out.
+    Over when the console is: its end of the pipe closes."""
+    import numpy as np
+    import sherpa_onnx
+
+    out = os.fdopen(os.dup(1), "w")
+    os.dup2(2, 1)                       # whatever the library prints doesn't get between the answers
+    cfg = sherpa_onnx.OfflineSpeakerDiarizationConfig(
+        segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
+            pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(model=seg_model),
+            num_threads=THREADS, provider="cpu"),
+        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=emb_model, num_threads=THREADS, provider="cpu"),
+        clustering=sherpa_onnx.FastClusteringConfig(num_clusters=-1, threshold=CLUSTER_THRESHOLD),
+        min_duration_on=MIN_DURATION_ON, min_duration_off=MIN_DURATION_OFF)
+    if not cfg.validate():
+        raise RuntimeError("diarization config invalid")
+    sd = sherpa_onnx.OfflineSpeakerDiarization(cfg)
+    if sd.sample_rate != RATE:
+        raise RuntimeError(f"diarization wants {sd.sample_rate} Hz")
+    while len(head := sys.stdin.buffer.read(4)) == 4:
+        n = struct.unpack("<I", head)[0]
+        x = np.frombuffer(sys.stdin.buffer.read(n), dtype="<f4")
+        res = sd.process(x).sort_by_start_time() if len(x) else []
+        out.write(json.dumps([[float(s.start), float(s.end), int(s.speaker)] for s in res]) + "\n")
+        out.flush()
 
 
 class FakeDiarizer:
@@ -460,3 +516,7 @@ def separate_overlaps(turns: list[dict[str, Any]], x, people: dict[str, Any],
         else:
             out.append(t)
     return out, done
+
+
+if __name__ == "__main__":
+    _serve(*sys.argv[1:3])

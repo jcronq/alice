@@ -208,7 +208,8 @@ def test_it_is_there_before_the_first_word_and_waits_for_nobody(house, short) ->
             # One turn for both: the second joined it, with an answer of its own that is closed.
             assert len(model.talk) == 3 and "They have gone on talking" in model.talk[2] and "and canoes" in model.talk[2]
             assert [a["at"][-7] for a in console.asked[1:]] == ["1", "2"]
-            await until(lambda: all(got[-1].get("end") for got in console.got))
+            # The end of an answer comes after its words, so it may still be on its way.
+            await until(lambda: all(got and got[-1].get("end") for got in console.got))
             assert not chat.done()
             assert len(on_disk(d)) == 2
             # Nothing that was said stands in its file.
