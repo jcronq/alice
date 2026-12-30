@@ -115,6 +115,7 @@ def _pair(tid, call="toolu_1", handle=JOB, ts=100.0, exact=True, desc="Fix it"):
     ({"outcome": "done", "pr_urls": []}, "done", None),
     ({"outcome": "failed"}, "rejected", None),
     ({"outcome": "cancelled"}, "rejected", None),
+    ({"outcome": "cut_off"}, "rejected", None),
     ({"status": "running"}, "building", None),
 ])
 def test_a_task_ends_with_its_job(tmp_path, worker, status, merge):

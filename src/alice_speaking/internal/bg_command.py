@@ -60,7 +60,9 @@ class BackgroundCommand:
         log_path: pathlib.Path,
         cwd: Optional[str],
         timeout: float,
+        env: Optional[dict[str, str]] = None,
     ) -> "BackgroundCommand":
+        """``env``: on top of the daemon's own."""
         log_path.parent.mkdir(parents=True, exist_ok=True)
         _prune(log_path.parent)
         with open(log_path, "wb", opener=_private) as out:
@@ -69,6 +71,7 @@ class BackgroundCommand:
                 "-c",
                 command,
                 cwd=cwd if cwd and os.path.isdir(cwd) else None,
+                env={**os.environ, **env} if env else None,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=out,
                 stderr=asyncio.subprocess.STDOUT,

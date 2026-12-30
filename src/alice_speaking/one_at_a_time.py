@@ -64,14 +64,14 @@ def what_is_it(tool: str, given: Any) -> str:
     if name not in ("Bash", "BackgroundBash"):
         return ""
     command = str(given.get("command") or "").replace("\\\n", " ")
-    return _in_text(command) or next((what for text in _scripts(command) if (what := _in_text(text))), "")
+    return _in_text(command) or next((what for text in scripts(command) if (what := _in_text(text))), "")
 
 
 def _in_text(text: str) -> str:
     return next((what for pattern, what in _COMMANDS if pattern.search(text)), "")
 
 
-def _scripts(command: str) -> Iterator[str]:
+def scripts(command: str) -> Iterator[str]:
     """What stands in the scripts it runs, as far as they are here and can be read."""
     folders = [os.path.expanduser(f) for f in _CD.findall(command)]
     for name in _RUNS.findall(command):

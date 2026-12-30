@@ -450,6 +450,8 @@ class TurnRunner:
         # off by the pi watchdog / hard ceiling, else ``None``. Read by
         # ``_dispatch`` to tag the turn-log entry.
         self.last_interrupted: Optional[str] = None
+        #: Did the last turn come to its own end?
+        self.clean_end = True
         # Most recent cue-runner packet (verbatim text injected at the
         # top of the turn's prompt). Reset to ``None`` at the start of
         # each non-silent turn and set after :meth:`_build_cue_packet`
@@ -1339,6 +1341,7 @@ class TurnRunner:
         # (_dispatch's turn-log writer, the correctness-eval harness)
         # can read them off the runner, mirroring ``last_vault_*``.
         self.last_tool_calls = list(self._tool_capture)
+        self.clean_end = False
         if result.error == "interrupted":
             # They said more; the next turn answers that. A tool that was
             # stopped for it is no sign of a dead bridge.
@@ -1348,7 +1351,7 @@ class TurnRunner:
                 self.prime_bootstrap_preamble()
             self._events.emit("turn_interrupted", turn_id=turn_id)
             return ""
-        clean_end = not (result.is_error or result.error or self._bridge_interrupt)
+        clean_end = self.clean_end = not (result.is_error or result.error or self._bridge_interrupt)
         self.soul.done(
             session_id=self.session_id, ok=not (result.is_error or result.error)
         )

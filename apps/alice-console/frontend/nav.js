@@ -553,7 +553,8 @@
       ]) : "",
     });
   };
-  const OUTCOME = { done: ["done", "st-merged"], failed: ["failed", "st-blocked"], cancelled: ["stopped", "st-ready"] };
+  const OUTCOME = { done: ["done", "st-merged"], failed: ["failed", "st-blocked"], cancelled: ["stopped", "st-ready"],
+    cut_off: ["cut off by a restart", "st-blocked"] };
   const doneWorkerCard = (w) => {
     const [label, cls] = OUTCOME[w.outcome] || [w.outcome || "done", "st-ready"];
     const prs = (w.prs || []).map(p => ({ url: p.url, label: `Pull request ${p.label || ""}`.trim() }));
