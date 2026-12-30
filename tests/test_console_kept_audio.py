@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 np = pytest.importorskip("numpy")
+pytest.importorskip("ruamel.yaml")       # the console's own libraries: not in the plain test run
 
 from tests.test_alice_console_calls import (  # noqa: E402,F401
     KATES, NOBODYS, ROBIN, ROBINS, SAM, enrolled, hears, house, no_fillers, run, session, tone, until, voice)
@@ -457,7 +458,7 @@ def test_a_clip_that_is_on_its_way_when_the_call_is_deleted(nas, console, words,
 def test_a_clip_whose_record_never_arrived(nas, console, words):
     """The NAS went away between the sound and its record."""
     cid = clip()
-    [sound] = [p for p in buffered() if p.suffix == ".flac"]
+    [sound] = [p for p in buffered() if p.suffix != ".json"]       # .wav where av is missing
     there = nas / sound.relative_to(kept.BUFFER)
     there.parent.mkdir(parents=True, mode=0o700)
     there.write_bytes(sound.read_bytes())
