@@ -156,7 +156,7 @@ except Exception: print(0, 999999)')
   # A child is a podman-exec send for the whole Alice turn. Python's
   # multiprocessing resource_tracker (started when the voice models load)
   # lives as long as the service and is not work in flight.
-  kids=0; [ "\$pid" != 0 ] && kids=\$(pgrep -a -P "\$pid" | grep -Evc 'multiprocessing.resource_tracker|backend.reading.voice' || true)
+  kids=0; [ "\$pid" != 0 ] && kids=\$(pgrep -a -P "\$pid" | grep -Evc 'multiprocessing.resource_tracker|backend.reading.voice|backend.diarize' || true)
   [ "\$inflight" = 0 ] && [ "\$kids" = 0 ] && [ "\$idle" -ge ${QUIET_S:-60} ] && break
   [ \$(date +%s) -ge \$deadline ] && { echo "✗ chat still in flight after ${WAIT_IDLE}s — not restarting"; exit 1; }
   echo "  waiting: chat_inflight=\$inflight children=\$kids idle_s=\$idle"; sleep 5
