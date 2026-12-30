@@ -66,3 +66,29 @@ eSpeak says something else; notation and accents ("marry" as "merry") are not co
 are in the list, with misaki's phonemes: "handsome" with its d and "some", "species" as "spee-seez", "coup" as
 "coop". Compounds were compared with their parts: "stagehand" had one syllable too many ("stage-i-hand"),
 "shipowner" was "ship-ouner".
+
+## Words said two ways
+
+"Everything lives behind there" and "our lives", "I read it" and "to read", "it's live" and "I live here": no list
+can say which. `apps/alice-console/backend/by_context.py` decides by the neighbouring words, for some 130 words and forms
+that are spelled one way and said two. It changes the phonemes of that word and nothing else; a sentence without
+one goes to Kokoro as before. When it can't tell, it takes the commoner reading. An entry in the lists above goes first.
+
+| wrong readings (2026-12-30) | eSpeak alone | rules | spaCy's tagger (misaki's) | NLTK's tagger | rules, spaCy where they are unsure |
+|---|---|---|---|---|---|
+| 798 spoken sentences by a writer who didn't know the rules, before anything was mended by them | 29% | **3.3%** | 7.4% | 10.9% | 3.4% |
+| 709 sentences of Wikipedia, never looked at ([Google's data](https://github.com/google-research-datasets/WikipediaHomographData)) | 19% | **5.2%** | 3.9% | 6.2% | |
+| added time for a sentence, median | | 0.05 ms | 1.2 ms | 0.1 ms | |
+| added memory | | 1 MB | 110 MB, tagger alone | 120 MB with its package | |
+
+The taggers had help: "used to", "supposed to" and "Polish" were given to them. In short spoken sentences they lose
+against the rules, and beside the rules they add nothing; on long written ones spaCy is a little better. So there is no
+tagger. Nor does Alice mark the reading herself while she writes: too little is left for it.
+
+Those sentences and 1,300 more are `tests/fixtures/homographs.txt`. After mending what they showed, 6 of the 2,081 are still
+wrong; expect about one in thirty in sentences nobody has tried. A new mistake goes in there, then into the rules.
+
+Weak spots: a bare noun before a verb in s ("Wood contracts in winter"), two nouns with "and" before the verb ("copper and
+silver conduct"), orders that begin with a rare verb ("Transfer fifty dollars"), "tear" and "lead" where only the sense
+tells, "I read" with nothing that says when. "Row", "sewer", "number" and "axes" are left as they are: the other
+reading hardly comes up. Pages that were read aloud before keep their old sound until they change or it expires.
