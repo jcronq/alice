@@ -52,7 +52,40 @@ command that is made to write the value elsewhere will.
 
 Nothing in this repository backs the folder up. Keep the originals where you have them.
 
+## When one comes in a message all the same
+
+The net (`src/core/secret_net.py`) cuts it out before the message is written down and before Alice
+gets it. `[secret removed]` stands in its place. The value is kept nowhere. Her turn says what
+happened, and she tells the person where to enter it: the owner on the Secrets page, anybody else
+through the owner, who alone has that page.
+
+| Where | What is cleaned, and when |
+|---|---|
+| Signal | `alice_speaking/infra/signal_net.py`, in the reader of signal-cli's log: the line in the log (where it stands), quotes, edits, link previews, attached text files, and the file signal-cli may leave for a long text. Then the daemon gets the message |
+| Console chat, answers to a to-do | `status_site/server.py`, before the row is written or shown on other open pages: text, quoted reply, text files. On a host without the status site (`podman-exec`) and when a message is edited, the console does it |
+
+signal-cli has written the line before anybody can clean it, so a value is in its log for about
+0.2 seconds, or until the daemon runs again. The log is readable for Alice's user only.
+
+**It goes by** the formats of keys (GitHub, Anthropic, OpenAI, AWS, Slack, Google, private key blocks,
+JWT) and by plain wording: "password: X", "the password is X", PINs, `DB_PASSWORD=X`,
+`scheme://user:X@host`. In files, a plain word after "password" stays. When in doubt it
+leaves the text alone, because a wrong cut damages an ordinary message.
+
+**It doesn't catch** a password that doesn't look like one or isn't called one ("it's hunter2"), several
+words in the middle of a sentence, wording in other languages, one-time codes, a JWT inside a link,
+pictures, PDFs, text files over 512 KB, and what is said aloud: voice clips and calls are
+kept as sound, with their transcripts. Discord, mail and other channels don't have the net.
+
+If the net fails, the message arrives as it was and the log has the kind of error, without any text.
+
+**Switch it off:** `echo off > ~/alice-mind/inner/status-server/secret-net`. No restart. Delete the
+file to switch it on again.
+
 ## Tests
+
+The net: `tests/test_secret_net.py` (with 300 invented messages in `tests/secret_net_messages.py`),
+`tests/test_secret_net_signal.py`, `tests/test_secret_net_console.py`. The page:
 
 `tests/test_alice_secret.py`, `tests/test_alice_console_secrets.py`, and in a browser
 `python3 apps/alice-console/scripts/verify_secrets_page.py --out /tmp/secrets-shots`, which also

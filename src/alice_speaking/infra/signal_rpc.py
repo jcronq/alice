@@ -23,7 +23,9 @@ from typing import Any, AsyncIterator, Optional
 
 import httpx
 
-from ..secret_gate import Receipt, SecretGate, blank_line, lock_log
+from core import secret_net
+
+from . import signal_net
 
 
 log = logging.getLogger(__name__)
@@ -87,6 +89,8 @@ class Attachment:
     content_type: str = "application/octet-stream"
     filename: Optional[str] = None
     size: Optional[int] = None
+    # A password or key was cut out of the file.
+    secret_removed: bool = False
 
 
 @dataclass
@@ -134,9 +138,11 @@ class SignalEnvelope:
     # The message is its text and nothing else: no reply to something, no
     # attachment, mention, sticker or anything signal-cli may add one day.
     plain: bool = False
-    # Set when this was a secret for the server: ``body`` then says only that
-    # one came (:mod:`alice_speaking.secret_gate`).
-    secret: Optional[Receipt] = None
+
+    @property
+    def secret_removed(self) -> bool:
+        """Was a password or key cut out of it (:mod:`core.secret_net`)?"""
+        return secret_net.MARK in self.body or any(a.secret_removed for a in self.attachments)
 
 
 def _group_target(recipient: str) -> Optional[str]:
@@ -189,8 +195,8 @@ class SignalRPC:
         )
         self.log_path = log_path
         self.offset_path = offset_path
-        # Takes secrets out of the log before anything else sees them.
-        self.secret_gate: Optional[SecretGate] = None
+        # Where the net's switch is (:data:`core.secret_net.SWITCH`). None: on.
+        self.net_folder: Optional[pathlib.Path] = None
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=3, read=10, write=10, pool=10)
         )
@@ -408,17 +414,8 @@ class SignalRPC:
 
     def _sent_lately(self, body: Any, now: float) -> bool:
         return any(
-            now - sent_at <= _SELF_SENT_TEXT_WINDOW_S and text == body
+            now - sent_at <= _SELF_SENT_TEXT_WINDOW_S and body in (text, secret_net.clean(text))
             for sent_at, text in self._sent_texts
-        )
-
-    def _own_note(self, env: dict, sent: dict) -> bool:
-        """Is this copy of a sent message a note the owner wrote to himself?"""
-        return (
-            self.note_to_self
-            and _is_note_to_self(env, sent, self.account)
-            and sent.get("timestamp") not in self._sent_ts
-            and not self._sent_lately(sent.get("message"), time.monotonic())
         )
 
     async def list_groups(self) -> list[dict]:
@@ -494,8 +491,7 @@ class SignalRPC:
         # If the log isn't there yet, wait patiently — daemon may still be warming up.
         while not self.log_path.exists():
             await asyncio.sleep(0.5)
-        if self.secret_gate is not None:
-            lock_log(self.log_path)
+        signal_net.lock(self.log_path)
 
         # Reset if saved offset overshoots (log was truncated since last run).
         if current > self.log_path.stat().st_size:
@@ -539,26 +535,20 @@ class SignalRPC:
                     yield line
 
     def _screen(self, raw: bytes, at: int) -> str:
-        """One line of the log, which begins at byte ``at``. A secret in it is
-        put away, and overwritten in the log, before anybody else sees it."""
+        """One line of the log, which begins at byte ``at``. Secrets in it are cut
+        out, in the log too, before anybody else sees it."""
         line = raw.decode("utf-8", errors="replace").strip()
-        gate = self.secret_gate
-        found = gate and gate.screen(
-            line, attachments_dir=DEFAULT_ATTACHMENTS_DIR, note_to_self=self._own_note
-        )
-        if not found:
+        try:
+            if self.net_folder is not None and not secret_net.enabled(self.net_folder):
+                return line
+            data = signal_net.screen(line, DEFAULT_ATTACHMENTS_DIR)
+            return line if data is None else signal_net.rewrite(self.log_path, at, raw, data)
+        except Exception as exc:  # noqa: BLE001 — a message must always arrive
+            log.error("secret net failed, a message went through unchecked: %s", type(exc).__name__)
             return line
-        if not blank_line(self.log_path, at, raw, _dump(found.data).encode("utf-8", "replace")):
-            if found.receipt is not None:
-                found.receipt["leftover"] = True
-        return _dump(found.data)
 
 
 # -- module-level helpers (testable in isolation) ------------------------------
-
-
-def _dump(data: dict) -> str:
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
 def _whole_lines(buf: bytes) -> bytes:
@@ -650,9 +640,6 @@ def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[Sig
             return None
         data_msg = {k: data_msg.get(k) for k in ("groupInfo", "groupV2")}
     body = data_msg.get("message") or ""
-    secret = Receipt.read(data_msg.get("secret"))
-    if secret is not None and ts is not None:
-        body = secret.for_alice(int(ts))
     attachments = _parse_attachments(data_msg.get("attachments") or [])
     if not source or ts is None:
         return None
@@ -678,7 +665,6 @@ def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[Sig
         group_name=_group_name(data_msg) if group_id else "",
         reaction=reaction,
         plain=bool(body) and not {k for k, v in data_msg.items() if v} - _PLAIN_MESSAGE,
-        secret=secret,
     )
 
 
@@ -831,6 +817,7 @@ def _parse_attachments(raw: list) -> list[Attachment]:
                 ),
                 filename=entry.get("filename") or None,
                 size=entry.get("size") if isinstance(entry.get("size"), int) else None,
+                secret_removed=entry.get(signal_net.CUT) is True,
             )
         )
     return out

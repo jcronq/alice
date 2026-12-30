@@ -40,6 +40,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Optional
 
+from core import secret_net
 from core.mentions import own_mentions
 
 from .. import signal_group, signal_reactions, silent_ack
@@ -263,6 +264,16 @@ def _as_own(ev: SignalEvent) -> str:
     return own_mentions(body) if ev.reaction is None else body
 
 
+def _secret_note(batch: list[SignalEvent], *, owner: bool, owner_name: str, group: bool = False) -> str:
+    """What Alice is told when a password or key was cut out of one of these."""
+    for ev in batch:
+        if getattr(ev.envelope, "secret_removed", False):
+            return "\n\n" + secret_net.note(
+                ev.sender_name, owner="" if owner else owner_name or "the owner", group=group
+            )
+    return ""
+
+
 class SignalTransport:
     """Transport adapter for Signal. Wraps an existing :class:`SignalClient`."""
 
@@ -380,6 +391,7 @@ class SignalTransport:
         stamp: str,
         batch: list[SignalEvent],
         own: bool = False,
+        owner_name: str = "",
     ) -> str:
         """Compose the per-turn prompt for one or more Signal envelopes.
         ``own``: the owner wrote them, so their file references work.
@@ -418,7 +430,7 @@ class SignalTransport:
             messages=messages,
             capability=capability_prompt_fragment("signal", SIGNAL_CAPS),
             reaction_only=all(ev.reaction for ev in batch),
-        )
+        ) + _secret_note(batch, owner=own, owner_name=owner_name)
 
     def _seed_group_state(self) -> None:
         """Rebuild group history + the unseen queue from the durable log."""
@@ -600,7 +612,7 @@ class SignalTransport:
             messages=messages,
             capability=capability_prompt_fragment("signal", SIGNAL_CAPS),
             reaction_only=all(ev.reaction for ev in batch),
-        )
+        ) + _secret_note(batch, owner=actionable, owner_name=owner_name, group=True)
 
     # ------------------------------------------------------------------
     # Dispatcher integration (Phase 2a of plan 01)
@@ -823,10 +835,6 @@ class SignalTransport:
                 continue
             ctx.dedup.mark(env.timestamp)
             sender_name = ctx.address_book.display_name_for("signal", env.source)
-            if getattr(env, "secret", None) is not None:
-                task = asyncio.create_task(self._confirm_secret(ctx, env), name="sig-secret")
-                self._ack_tasks.add(task)
-                task.add_done_callback(self._ack_tasks.discard)
             # Sender-based dispatch fork — if a forward rule covers
             # this sender, POST the envelope to a peer Alice via A2A
             # JSON-RPC and skip the local inbox entirely. Forwarding
@@ -866,7 +874,13 @@ class SignalTransport:
             # per-transport inbox in that case.
             channel = ChannelRef(transport="signal", address=env.source, durable=True)
             divert = getattr(ctx, "divert_to_mid_turn", None)
-            if divert is not None and divert(channel, env.body or "", event):
+            owner_name = getattr(getattr(getattr(ctx, "_personae", None), "user", None), "name", "") or ""
+            text = (env.body or "") + _secret_note(
+                [event],
+                owner=signal_group.is_owner_source(ctx.address_book, owner_name, env.source),
+                owner_name=owner_name,
+            )
+            if divert is not None and divert(channel, text, event):
                 # Mid-turn stitch: the message rolled into the active
                 # turn instead of starting a new one. Fire a reaction
                 # on the inbound so the sender sees "yes, caught it"
@@ -884,31 +898,6 @@ class SignalTransport:
                     )
                 continue
             await self._inbox.put(event)
-
-    async def _confirm_secret(self, ctx: DaemonContext, env: SignalEnvelope) -> None:
-        """Tell the owner what became of the secret he sent: a fixed line, no
-        turn needed. The turn that follows only learns that one came."""
-        receipt = env.secret
-        assert receipt is not None
-        told = False
-        for wait in (1.0, 5.0, None):
-            try:
-                await self._signal.send(env.source, receipt.for_owner())
-                told = True
-                break
-            except Exception as exc:  # noqa: BLE001
-                log.warning("secret: he couldn't be told: %s", type(exc).__name__)
-                if wait is not None:
-                    await asyncio.sleep(wait)
-        with contextlib.suppress(Exception):
-            ctx.events.emit(
-                "signal_secret",
-                outcome=receipt.outcome,
-                name=receipt.name,
-                chars=receipt.chars,
-                leftover=receipt.leftover,
-                told=told,
-            )
 
     def _route_group_envelope(
         self, ctx: DaemonContext, env: SignalEnvelope

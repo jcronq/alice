@@ -96,7 +96,6 @@ from .internal import (
 )
 from .pipeline import compaction as compaction_module
 from .pipeline.dedup import DedupStore
-from .secret_gate import SecretGate, SecretStore
 from .pipeline.drafts import persist_reply_attachments
 from .outbound_privacy import PrivacyGuard
 from .pipeline.outbox import OutboxRouter
@@ -289,6 +288,8 @@ class SpeakingDaemon:
             if cfg.signal_account
             else None
         )
+        if self.signal:
+            self.signal.net_folder = cfg.mind_dir / "inner" / "status-server"
         # Inbound requests that haven't finished a turn yet (queued or
         # running). Leftovers at startup = cut off by a restart; see
         # :meth:`_recover_inbound_journal`.
@@ -303,15 +304,6 @@ class SpeakingDaemon:
             )
             self.signal_transport._outbound_only = cfg.signal_outbound_only
         self.dedup = DedupStore(cfg.seen_path)
-        if self.signal:
-            # "secret <name>" from the owner: a file, and nothing in any log.
-            self.signal.secret_gate = SecretGate(
-                SecretStore(cfg.state_dir.parent / "secrets"),
-                is_owner=lambda source: signal_group_module.is_owner_source(
-                    self.address_book, self._personae.user.name, source
-                ),
-                seen=self.dedup.seen,
-            )
         self.turns = TurnLog(cfg.turn_log_path)
         self.events = EventLogger(cfg.event_log_path)
         self.face = FacePresence(

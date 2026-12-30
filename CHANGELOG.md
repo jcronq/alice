@@ -15,6 +15,9 @@ features, and the first one when an update needs real work from you.
   straight into a locked file on your server. It doesn't go through a chat, a log or a model, and Alice is only told
   the name. She uses it with `alice-secret`, which keeps the value out of what a command prints. The files are
   in `~/.alice-secrets`; how her container gets to see that folder: `docs/components/secrets.md`.
+- **A password sent by mistake is cut out.** If somebody writes Alice a password, key or token on Signal or in the
+  console chat, it is removed before it reaches her, her notes or a log, and she says where to enter it instead. It
+  can't catch everything, so use the Secrets page. To switch it off: `docs/components/secrets.md`.
 - **Books, music and sounds in a conversation (off).** While you talk with Alice by voice, she can play an
   audiobook or music from folders you name. It stops when anybody speaks and goes on only when you say "go on",
   and it keeps your place on every device. She knows a book only as far as you have heard it. How to switch it on:

@@ -15,8 +15,10 @@ set +a
 
 LOG_FILE=/state/daemon/signal-daemon.log
 mkdir -p "$(dirname "$LOG_FILE")"
-touch "$LOG_FILE"
+# Holds every message in plain text: for alice only. chmod for a log from before.
+(umask 077; touch "$LOG_FILE")
 chown alice:alice "$LOG_FILE"
+chmod 600 "$LOG_FILE"
 
 if [ -z "${SIGNAL_ACCOUNT:-}" ]; then
     echo "[signal-daemon] SIGNAL_ACCOUNT not set — Signal disabled, idling" >> "$LOG_FILE"

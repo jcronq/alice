@@ -698,6 +698,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 stamp=stamp,
                 batch=batch,
                 own=_from_owner(ctx, "signal", source),
+                owner_name=getattr(getattr(getattr(ctx, "_personae", None), "user", None), "name", "") or "",
             )
             prompt = _with_outbound_awareness(ctx, prompt, source, turn_id)
             calls = getattr(ctx, "_calls", None)

@@ -79,6 +79,7 @@ Anything else is a 404: dotfiles (``.replies.jsonl``, ``.item-state.json``, ``.c
 
 from __future__ import annotations
 
+from core import secret_net as _secret_net
 from core.forge_repos import primary_repo as _primary_repo, unless_unset as _unless_unset
 import base64
 import binascii
@@ -824,10 +825,13 @@ class Config:
         default_factory=PresenceState, repr=False
     )
 
+    @property
+    def settings_dir(self) -> Path:
+        return self.config_dir or _public_links.config_dir(self.status_dir)
+
     def page_url(self, page: str = "") -> str:
         """The address to give the owner for ``page`` (``""`` = the overview)."""
-        folder = self.config_dir or _public_links.config_dir(self.status_dir)
-        return _public_links.page_url(_public_links.console_url(folder), self.public_url, page)
+        return _public_links.page_url(_public_links.console_url(self.settings_dir), self.public_url, page)
 
     @property
     def threads_dir(self) -> Path:
@@ -1533,6 +1537,9 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         if not hmac.compare_digest(str(d.get("key", "")).encode(), cfg.key.encode()):
             raise ReplyError(403, "bad key")
         thread = chat_thread(d.get("thread"))
+        net = _secret_net.enabled(cfg.settings_dir)
+        if net:  # before anything is written, or goes to the pages that are open
+            d = {**d, **{k: _secret_net.clean(d[k]) for k in ("text", "reply_quote", "spoken_over") if k in d}}
         text = str(d.get("text", "")).strip()[:MAX_TEXT]
         raw_files = d.get("files") or []
         if not text and not raw_files and not uploads:
@@ -1552,6 +1559,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
     streamed = ingest_uploads(cfg, uploads, subdir) if uploads else None
     with cfg.lock:
         files = streamed if streamed is not None else ingest_attachments(cfg, raw_files, subdir)
+        secret_note = _secret_note(cfg, text, files, thread) if net else ""
         history = read_chat(cfg, limit=0, thread=thread)
         prior = history[-CHAT_SURFACE_TAIL:]
         at = now_iso()
@@ -1608,7 +1616,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
 
         if thread is None:
             doc = render_chat_surface(
-                cfg, text=text, prior=prior, files=files, message_at=at, voice=voice,
+                cfg, text=_with_note(text, secret_note), prior=prior, files=files, message_at=at, voice=voice,
                 speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
                 spoken_over=d.get("spoken_over") if voice else None,
@@ -1620,7 +1628,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
             )
         else:
             doc = render_thread_chat_surface(
-                cfg, thread=thread, text=text, prior=prior, files=files, message_at=at,
+                cfg, thread=thread, text=_with_note(text, secret_note), prior=prior, files=files, message_at=at,
                 voice=voice, speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
                 spoken_over=d.get("spoken_over") if voice else None,
@@ -1629,6 +1637,21 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         if not quick.get("hold"):
             _drop_chat_surface(cfg, doc)
     return {"ok": True}
+
+
+def _with_note(text: str, note: str) -> str:
+    return "\n".join(x for x in (text, note) if x)
+
+
+def _secret_note(cfg: Config, text: str, files: list[dict], thread: str | None = None) -> str:
+    """Cut passwords and keys out of the files that were just stored. Returns what
+    Alice is told if there were any, there or in ``text`` (cut already)."""
+    found = [f for f in files if _secret_net.clean_file(_real_of(cfg, f["path"]))]
+    for f in found:
+        f["bytes"] = _real_of(cfg, f["path"]).stat().st_size
+    if not found and _secret_net.MARK not in text:
+        return ""
+    return _secret_net.note("Jason") if thread is None else _secret_net.note(thread.capitalize(), owner="Jason")
 
 
 def _drop_chat_surface(cfg: Config, doc: str) -> None:
@@ -1863,7 +1886,7 @@ def handle_chat_send_now(cfg: Config, d: dict) -> dict:
         req = {
             "message_at": at,
             "surface": surface.name,
-            "text": str(row.get("text") or ""),
+            "text": _with_note(str(row.get("text") or ""), _secret_note(cfg, str(row.get("text") or ""), [])),
             "requested_at": now_iso(),
         }
         dest = _chat_claim.inject_request_path(cfg.surface_dir, at)
@@ -2049,7 +2072,9 @@ def handle_reply(cfg: Config, d: dict) -> dict:
         raise ReplyError(403, "bad key")
     item = str(d.get("item", "")).strip()[:MAX_ITEM]
     tid = thread_id(d.get("thread"), item)
-    text = str(d.get("text", "")).strip()[:MAX_TEXT]
+    net = _secret_net.enabled(cfg.settings_dir)
+    text = str(d.get("text", "")).strip()
+    text = (_secret_net.clean(text) if net else text)[:MAX_TEXT]
     page = (
         re.sub(r"[^a-z0-9-]", "", str(d.get("page", "index")).lower())[:40] or "index"
     )
@@ -2060,6 +2085,7 @@ def handle_reply(cfg: Config, d: dict) -> dict:
 
     with cfg.lock:
         files = ingest_attachments(cfg, raw_files, tid)
+        secret_note = _secret_note(cfg, text, files) if net else ""
 
         prior = read_threads(cfg).get(tid, [])[-12:]
         append_thread(
@@ -2082,7 +2108,7 @@ def handle_reply(cfg: Config, d: dict) -> dict:
             item=item,
             tid=tid,
             page=page,
-            text=text,
+            text=_with_note(text, secret_note),
             prior=prior,
             files=files,
             effort=effort_level,
