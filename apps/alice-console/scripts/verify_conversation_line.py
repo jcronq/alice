@@ -26,6 +26,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
@@ -290,6 +291,17 @@ async def main_(out: Path, only: str) -> list[str]:
                     await page.context.set_offline(False)
                     assert await until(page, f"{js}.ready"), "the line isn\'t as expected"
                     want(True, "…and it is back by itself")
+                    # He talks on another device. This page is open as well, with "read aloud" on.
+                    await chat.locator(".conv-end").click()
+                    await page.wait_for_timeout(4500)
+                    n = await page.evaluate("window.__line.sounds.length")
+                    async with httpx.AsyncClient() as http:
+                        await http.post(f"http://127.0.0.1:{ports['status']}/api/chat", json={"text": "how was your day", "client_id": "call-0123", "input": "voice"})
+                    await page.wait_for_timeout(3500)
+                    want(await chat.locator(".chat-bubble.alice").count() >= 2 and await page.evaluate("window.__line.sounds.length") == n,
+                         "an answer to what he said on another line isn't read aloud here")
+                    await chat.locator(".voice-btn.conv").click()
+                    await page.wait_for_timeout(500)
                     # Switched off while the page is open: the server refuses, and the page's own engine takes over.
                     await chat.locator(".conv-end").click()
                     await page.wait_for_timeout(4500)

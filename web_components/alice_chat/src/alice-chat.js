@@ -5795,7 +5795,20 @@ export class AliceChatElement extends HTMLElement {
 
   // Is a conversation on the server's? Asked before he begins one: that can't wait for an answer.
   async _askForLine() {
-    if (this._voiceUrl) this._lineOn = await lineIsOn(`${this._voiceUrl}/conversation`).catch(() => null) === true;
+    if (!this._voiceUrl) return;
+    this._lineOn = await lineIsOn(`${this._voiceUrl}/conversation`).catch(() => null) === true;
+    // What he says on a line, here, in the app or on a call: the answer is heard there, and never read aloud by a page
+    // that is open as well (on an iPhone that would take the microphone from the app).
+    if (this._lineOn && !this._byLine) {
+      this._byLine = new Set();
+      for (const el of this._log.querySelectorAll(".chat-bubble.jason")) if (el._row) this._saidOnLine(el._row);
+    }
+  }
+
+  _saidOnLine(row) {
+    const yes = !!this._byLine && String(row.client_id).startsWith("call-");
+    if (yes) this._byLine.add(String(row.at));
+    return yes;
   }
 
   // Small listening sounds ("mm-hm"), only where the console has switched them on for this
@@ -6222,10 +6235,7 @@ export class AliceChatElement extends HTMLElement {
         queueMicrotask(() => { this._contPass = false; this._hideContinued(); });
       }
       const c = this._conv;
-      if (this._byLine && String(row.client_id).startsWith("call-")) {
-        this._byLine.add(String(row.at));
-        if (c && c.line) c.line.onHeard("");
-      }
+      if (this._saidOnLine(row) && c && c.line) c.line.onHeard("");
       if (!c || !row.client_id) return;
       const turn = c.clientTurn.get(row.client_id);
       if (turn && !row._pending && !row.queued) this._convDispatch({type: "turn_ingested", turn});

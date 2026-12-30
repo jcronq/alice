@@ -20,8 +20,8 @@ export const LINE_RETRY_MS = [300, 1000, 2000, 4000, 8000, 15000];
 /** Broken for longer than this, he is told. */
 export const LINE_HICCUP_MS = 1500;
 export const LINE_ANSWER_MS = 15000;
-/** So much sound waits in the browser (3 s of it): the line is dead, whatever the browser thinks. */
-export const LINE_STUCK_BYTES = 3 * 32000;
+/** So much sound waits in the browser (8 s of it): the line is dead. A console that is only busy catches up. */
+export const LINE_STUCK_BYTES = 8 * 32000;
 export const LINE_STILL_MS = 10000;
 const STILL_PREROLL_MS = 500;
 const PIECE_MS = 100;              // at most, in one frame
@@ -329,7 +329,6 @@ export function talkOnLine(el, c, held = null) {
   const mobile = !!(navigator.connection && navigator.connection.type === "cellular");
   const wsUrl = Object.assign(new URL(url), {protocol: url.protocol === "https:" ? "wss:" : "ws:"}).href;
   let ctx = null;                                     // it outlives a microphone that is opened again
-  el._byLine = el._byLine || new Set();               // his messages that were said on a line: their answers aren't read aloud
   const line = held && !held.over ? held : new EngineLine({url: url.href, socket: () => new WebSocket(wsUrl),
     voice: new HerVoice({mobile, ctx: () => ctx, onQuiet: () => line.onChange()})});
   line.voice.ctx = () => ctx;
