@@ -24,7 +24,7 @@ sys.path.insert(0, str(_ROOT / "apps" / "alice-console"))
 from backend import say_as, voice  # noqa: E402
 from backend.calls import answer  # noqa: E402
 
-VOCAB = {c: i for i, c in enumerate(";:,.!?—…\"()“” ˈˌːabcdefghijklmnopqrstuvwxyzæðŋɐɑɔəɚɛɜɡɪɹʃʊʌʒʤʧθᵻ↓", 1)}
+VOCAB = {c: i for i, c in enumerate(";:,.!?—…\"()“” ˈˌːabcdefghijklmnopqrstuvwxyzæðŋɐɑɔəɚɛɜɡɪɹʃʊʌʒʤʧθᵻᵊɾTAIOWY↓", 1)}
 
 
 def espeak(text: str) -> str:
@@ -64,6 +64,16 @@ MM, HM, MM_HM = "mm", "hmm", "mhˈm"
     ("The hitchhiker's bag, two hitchhikers, hitchhiking", "the hitch-hiker's bag, two hitch-hikers, hitch-hiking"),
 ])
 def test_what_the_words_stand_for(said, text, phonemes):
+    assert said(text) == phonemes
+
+
+@pytest.mark.parametrize("text, phonemes", [
+    ("A handsome species, two species.", "a hˈænsəm spˈiʃiz, two spˈiʃiz."),
+    ("The coup's end, three coups", "the kˈuz end, three kˈuz"),
+    ("Feta and mozzarella on the necktie, neckties", "fˈɛɾə and mˌɑtsəɹˈɛlə on the necktie, neck-ties"),
+    ("Stagehands and shipowners", "stage-hands and ship-owners"),
+])
+def test_words_espeak_gets_wrong(said, text, phonemes):
     assert said(text) == phonemes
 
 
