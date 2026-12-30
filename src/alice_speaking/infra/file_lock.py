@@ -168,12 +168,12 @@ class FileLock:
             raise Refused("it can't be read")
         if method != "send":
             if method not in _NO_FILE or any("avatar" in str(k).lower() and k != "removeAvatar" for k in params):
-                raise Refused(f"{_plain(method, 30)} could carry a file past the owner")
+                raise Refused(f"{_plain(method, 30)} could carry a file past the lock")
             if method == "remoteDelete" and self._is_question(params.get("targetTimestamp")):
                 raise Refused("the question about a file stays as it is")
             return ""
         if odd := set(params) - _TEXT:
-            raise Refused(f"{', '.join(sorted(_plain(k, 30) for k in odd))[:100]} could carry a file past the owner")
+            raise Refused(f"{', '.join(sorted(_plain(k, 30) for k in odd))[:100]} could carry a file past the lock")
         if self._is_question(params.get("editTimestamp")):
             raise Refused("the question about a file stays as it is")
         files = [f for name in _FILES for f in _list(params.get(name))]
@@ -208,7 +208,7 @@ class FileLock:
             if any(h.to == to and h.sha256 == digest for h in self._open.values()):
                 continue                               # he has been asked
             if len(self._open) >= MAX_OPEN or sum(len(h.data) for h in self._open.values()) + len(data) > MAX_OPEN_BYTES:
-                raise Refused("too many files are waiting for the owner's yes")
+                raise Refused("too many files are waiting for a yes")
             held = Held(secrets.token_hex(8), to, who, name, digest, data, dict(params), self._clock() + OPEN_S, members)
             if i:
                 held.params["message"] = ""            # the words go with the first file
@@ -217,9 +217,9 @@ class FileLock:
                 held.asked = _time_of(await self._say(self._question(held), held))
             except Exception:
                 del self._open[held.id]
-                raise Refused("the owner couldn't be asked") from None
+                raise Refused("the question about it couldn't be asked") from None
             await self._ask_in_the_app(held)
-        return (f"Not sent yet. The owner was shown the file and asked whether it may go to {who}. With their yes it goes out by itself, "
+        return (f"Not sent yet. A file needs a yes first: it was shown on Signal, with the question whether it may go to {who}. After the yes it goes out by itself, "
                 "together with the words of this message. Don't send it again.")
 
     @staticmethod
@@ -280,7 +280,7 @@ class FileLock:
         try:
             await self._say(text)
         except Exception as exc:  # noqa: BLE001
-            log.error("the owner couldn't be told: %s", type(exc).__name__)
+            log.error("an answer couldn't be sent: %s", type(exc).__name__)
 
     # -- the same question in the app ----------------------------------------------------------
 
