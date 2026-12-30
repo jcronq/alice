@@ -76,6 +76,8 @@ talk leaves nothing. A job begun in a private conversation leaves no pending-ver
 * Thinking, when it drains instead of the memory worker, is told the same in its prompt
   (`src/alice_thinking/prompts/prelude.md`). There it is an instruction: code doesn't check its edits.
 
+* With `memory_worker.mark_passages`, a note that goes onto an existing page keeps a ring of its own there: [`passages.md`](passages.md).
+
 ## Who is shown which note
 
 This holds for the automatic lookup, `search_notes` and `read_memory` (`src/alice_speaking/retrieval/readers.py`). Whether a turn may look

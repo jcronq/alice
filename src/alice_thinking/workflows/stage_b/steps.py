@@ -33,7 +33,8 @@ from alice_thinking._frontmatter import (
     render_frontmatter as _fm_render_frontmatter,
 )
 
-from core import note_fields
+from alice_thinking import filing
+from core import note_fields, passages
 
 from .scoring import score_candidates
 from .subroutines import (
@@ -199,6 +200,7 @@ def apply_action(
     mind_dir: pathlib.Path,
     today: _dt.date,
     whose: note_fields.NoteFields = note_fields.NoteFields(),
+    note: str = "",
 ) -> Optional[SurfacePayload]:
     """Apply one classified action. Returns a SurfacePayload when the
     action is RouteToSurface (collected by Step 6); other actions write
@@ -217,6 +219,10 @@ def apply_action(
                     n += 1
                 beside.write_text(note_fields.stamped(action.new_content, whose), encoding="utf-8")
                 return None
+            if filing.on(mind_dir):
+                words = _split_frontmatter(action.new_content)[1]
+                target.write_text(filing.added(existing, words, whose.as_dict(), note), encoding="utf-8")
+                return None
             both = note_fields.added_to(page, whose)
             if both != page:
                 existing = note_fields.stamped(existing, both)
@@ -232,7 +238,7 @@ def apply_action(
         _ensure_dir(daily_dir)
         daily = daily_dir / f"{today.isoformat()}.md"
         with daily.open("a", encoding="utf-8") as f:
-            f.write(f"- {action.line.strip()}{note_fields.named(whose, note_fields.owner_names(mind_dir))}\n")
+            f.write(f"- {action.line.strip()}{filing.behind(mind_dir, whose)}\n")
         return None
     if isinstance(action, CreateConflictNote):
         conflicts_dir = mind_dir / "cortex-memory" / "conflicts"
@@ -301,7 +307,7 @@ async def drain_inbox(
             continue
         try:
             whose = note_fields.read(_parse_frontmatter(note_body))
-            surface = apply_action(action, mind_dir=state.mind_dir, today=today, whose=whose)
+            surface = apply_action(action, mind_dir=state.mind_dir, today=today, whose=whose, note=note_path.name)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{note_path.name}: apply failed — {exc}")
             continue
@@ -430,6 +436,8 @@ def apply_diff(target_path: pathlib.Path, diff: Diff) -> bool:
     new_text = _serialize_frontmatter(fm) + body
     if note_fields.widens(original, new_text):
         new_text = note_fields.stamped(new_text, note_fields.read(_parse_frontmatter(original)))
+    if passages.widens(original, new_text):
+        return False
     if new_text == original:
         return False
     target_path.write_text(new_text, encoding="utf-8")

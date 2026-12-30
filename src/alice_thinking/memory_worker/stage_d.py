@@ -90,7 +90,7 @@ from typing import Any, Callable, Iterable, Optional
 from indexer.yaml_lite import _strip_code, split_frontmatter
 
 from alice_thinking import vault_lock
-from core import note_fields
+from core import note_fields, passages
 from alice_thinking._frontmatter import (
     render_frontmatter as _fm_render_frontmatter,
     render_kv as _fm_render_kv,
@@ -342,7 +342,8 @@ def _read_note(md: pathlib.Path) -> tuple[dict[str, Any], str]:
         text = md.read_text(encoding="utf-8")
     except OSError:
         return {}, ""
-    fm, body = split_frontmatter(text)
+    # What is made from two pages goes as far out as the pages do: a passage meant for fewer stays out of it.
+    fm, body = split_frontmatter(passages.for_the_page(text))
     return fm, body
 
 

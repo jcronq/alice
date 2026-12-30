@@ -16,7 +16,8 @@ from dataclasses import replace
 from typing import Any, Callable, Iterable, Optional
 
 from core.note_fields import BY_SYSTEM as BY_SYSTEM
-from core.note_fields import HEARD, NOBODY_KNOWS, UNKNOWN, NoteFields, chosen, stamped, widens
+from core.note_fields import HEARD, NOBODY_KNOWS, UNKNOWN, NoteFields, chosen, stamped
+from core.passages import widens
 
 from .internal.activity import _COZYHEM_MESSAGE, _front
 from .retrieval.cue_query import OWNER_ONLY_TRANSPORTS, is_shared_mode, owners_only
@@ -279,10 +280,10 @@ def refuse_widening(ctx: Any, tool: str, given: Any, cwd: Optional[str] = None) 
         else:
             after = before.replace(str(given.get("old_string") or ""), str(given.get("new_string") or ""),
                                    -1 if given.get("replace_all") else 1)
-        why = widens(before, after)
+        why = widens(before, after, daily="dailies" in path.parts)
     except (OSError, ValueError):
         return ""
-    return f"Blocked: {why}. Only whoever told it may do that. Keep the lines `of`, `ring` and `between_us` as they are." if why else ""
+    return f"Blocked: {why}. Only whoever told it may do that. Keep the lines `of`, `ring` and `between_us`, and each `[!told]` with its `>`, as they are." if why else ""
 
 
 def stamp_written(ctx: Any, hook_input: dict[str, Any], fields: Optional[NoteFields] = None) -> None:

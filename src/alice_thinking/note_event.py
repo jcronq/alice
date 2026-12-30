@@ -28,7 +28,7 @@ import shutil
 import sys
 from typing import Any, Mapping, Optional
 
-from alice_thinking import vault_lock
+from alice_thinking import filing, vault_lock
 from core import note_fields
 from indexer.yaml_lite import split_frontmatter
 
@@ -297,7 +297,7 @@ def write(mind: pathlib.Path, front: Mapping[str, Any], body: str, name: str, ki
         record = there or record
         day = record["ts"][:10]
         daily = mind / "cortex-memory" / "dailies" / f"{day}.md"
-        line = _line(record, name, note_fields.named(whose, note_fields.owner_names(mind)))
+        line = _line(record, name, filing.behind(mind, whose))
         with vault_lock.acquire(daily):
             old = daily.read_text(encoding="utf-8") if daily.is_file() else new_daily(day)
             if there and line in old.split("\n"):

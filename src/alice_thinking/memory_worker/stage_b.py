@@ -67,8 +67,8 @@ import pathlib
 import re
 from typing import Any, Callable, Optional
 
-from alice_thinking import note_event, vault_lock
-from core import note_fields
+from alice_thinking import filing, note_event, vault_lock
+from core import note_fields, passages
 from indexer.yaml_lite import split_frontmatter
 
 
@@ -625,7 +625,7 @@ def _append_to_daily(vault: pathlib.Path, day: datetime.date, line: str) -> None
 
 def _whose(vault: pathlib.Path, fm: dict[str, Any]) -> str:
     """`` (pat)`` behind a line or heading, unless it is the owner's own."""
-    return note_fields.named(note_fields.read(fm), note_fields.owner_names(vault))
+    return filing.behind(vault, note_fields.read(fm))
 
 
 def _local_hhmm() -> str:
@@ -821,6 +821,9 @@ def _write_concept(
 
     if kind == "retry":
         # Crash-retry of the same source — preserve legacy merge.
+        if filing.on(vault):
+            target.write_text(filing.added(target.read_text(encoding="utf-8"), body, fm, filename), encoding="utf-8")
+            return
         existing = _also_of(target.read_text(encoding="utf-8"), fm)
         if existing and not existing.endswith("\n"):
             existing += "\n"
@@ -845,6 +848,9 @@ def _write_concept(
                 folder,
                 slug,
             )
+            if filing.on(vault):
+                target.write_text(filing.added(target.read_text(encoding="utf-8"), body, fm, filename), encoding="utf-8")
+                return
             existing = _also_of(target.read_text(encoding="utf-8"), fm)
             if existing and not existing.endswith("\n"):
                 existing += "\n"
@@ -904,7 +910,7 @@ def _write_concept(
 
 def _new_note(fm: dict[str, Any], slug: str, folder: str, body: str) -> str:
     today = _today().isoformat()
-    title = str(fm.get("title") or slug)
+    title, body = passages.defused(str(fm.get("title") or slug)), passages.defused(body)
     fm_tag = _frontmatter_tag(fm) or folder
     return (
         "---\n"
@@ -1042,6 +1048,10 @@ def _write_target(
             ) from exc
         if not _may_join(target_path, fm):
             return _write_beside(vault, fm, body, filename, target_path)
+        if filing.on(vault):
+            # The passage keeps its own ring, and the page the one it has.
+            _atomic_write_text(target_path, filing.added(_bump_updated_field(raw, today), body, fm, filename))
+            return target_slug
         bumped = _bump_updated_field(_also_of(raw, fm), today)
         if bumped and not bumped.endswith("\n"):
             bumped += "\n"

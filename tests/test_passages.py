@@ -135,9 +135,9 @@ def test_a_heading_is_given_only_to_whoever_may_know_it():
 
 
 def test_in_a_daily_each_line_goes_by_itself():
-    text = "---\ntitle: x\n---\n\n# 2026-12-30\n\n- released it (friends)\n- pancakes (pat, home)\n- an old line\n  - (public) not a mark\n"
+    text = "---\ntitle: x\n---\n\n# 2026-12-30\n\n- released it (sam, friends)\n- it is open (public)\n- pancakes (pat, home)\n- an old line\n  - (public) not a mark\n"
     assert rings_of(text, daily=True) == {
-        "- released it (friends)": "friends", "- pancakes (pat, home)": "home", "- an old line": "", "  - (public) not a mark": ""}
+        "- released it (sam, friends)": "friends", "- it is open (public)": "", "- pancakes (pat, home)": "home", "- an old line": "", "  - (public) not a mark": ""}
 
 
 def test_what_is_made_from_a_page_is_as_tight_as_its_tightest_passage():
@@ -165,6 +165,12 @@ def test_an_edit_that_may_be_made():
                   OPEN.replace("[!told] home", "[!told] parents"), OPEN.replace("More.", block("Quiet.", HOME, note="m")),
                   OPEN.replace("Free.\n\n", "")):
         assert widens(OPEN, after) == ""
+
+
+def test_a_line_of_a_daily_cannot_be_let_out_either():
+    text = "# x\n\n- pancakes (pat, home)\n- a walk (pat, friends)\n"
+    assert widens(text, text.replace("(pat, home)", "(pat, friends)"), daily=True)
+    assert not widens(text, text.replace("(pat, friends)", "(pat, home)") + "- more (pat, home)\n", daily=True)
 
 
 def test_the_command_shows_how_a_page_is_read(tmp_path, capsys):

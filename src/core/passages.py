@@ -45,6 +45,7 @@ _HEAD = re.compile(
     rf"\[!told\][+-]?[ ]+(?P<ring>[a-z][a-z ]*?) · by (?P<by>{SOMEBODY}|{_PERSON}(?: \+ (?:{SOMEBODY}|{_PERSON}))*)"
     rf" · (?P<day>{_DAY}|{UNDATED}) · (?P<note>[\w.-]+)[ ]*")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+BEHIND = re.compile(r" \([^()]+\)\s*$")
 _HEADING = re.compile(r"(#{1,6})\s+(.*)")
 _ENDS = re.compile(r"\r\n|[\n\r\x0b\x0c\x1c-\x1e\x85  ]")
 
@@ -216,7 +217,9 @@ def read(text: str, *, daily: bool = False) -> list[Passage]:
             put()
         elif line.strip():
             now = here()
-            loose.append((at, line, now if behind is None else behind if daily else tighter(now, behind)))
+            # "(public)" alone may be part of the sentence: only a name and a ring open a line of a daily.
+            opens = daily and behind is not None and ", " in line[line.rindex("("):]
+            loose.append((at, line, now if behind is None else behind if opens else tighter(now, behind)))
         if daily:
             put()
         at += 1
@@ -241,6 +244,18 @@ def innermost_fields(text: str) -> Optional[NoteFields]:
     return now
 
 
+def for_the_page(text: str) -> str:
+    """The page without what is meant for fewer people than it is. As it is, if it doesn't say."""
+    page = page_fields(text)
+    if page is None:
+        return text
+    lines: list[Optional[str]] = list(text.split("\n"))
+    for p in read(text):
+        if p.fields != page and not (p.fields and not p.fields.personal and innermost(p.ring, page.effective_ring) == page.effective_ring):
+            lines[p.first - 1:p.last] = [None] * (p.last - p.first + 1)
+    return "\n".join(x for x in lines if x is not None)
+
+
 # -- changes ------------------------------------------------------------------------
 
 
@@ -249,35 +264,39 @@ def _words(line: str) -> str:
     return re.sub(r"[\W_]+", " ", _QUOTE.sub("", line)).strip().lower()
 
 
-def _of_lines(text: str) -> dict[str, list[Optional[NoteFields]]]:
+def keys(text: str) -> list[str]:
+    """Its lines, as :func:`of_lines` finds them again."""
+    return [k for line in text.split("\n") if (k := _words(BEHIND.sub("", line)))]
+
+
+def of_lines(text: str, daily: bool) -> dict[str, list[Optional[NoteFields]]]:
     out: dict[str, list[Optional[NoteFields]]] = {}
-    for p in read(text):
-        for line in p.text.split("\n"):
-            if key := _words(line):
-                out.setdefault(key, []).append(p.fields)
+    for p in read(text, daily=daily):
+        for key in keys(p.text):
+            out.setdefault(key, []).append(p.fields)
     return out
 
 
-def widens(before: str, after: str) -> str:
+def widens(before: str, after: str, *, daily: bool = False) -> str:
     """Why the page may not be changed like this, or "": something in it would then go further out than it does, or
     something new says of itself that it may go far out."""
     if why := note_fields.widens(before, after):
         return why
-    old, new = _of_lines(before), _of_lines(after)
+    old, new = of_lines(before, daily), of_lines(after, daily)
     for key, now in new.items():
         was = old.get(key)
         if was is None:
             continue
         for f in now:
-            if not any(_no_wider(f, w) for w in was):
+            if not any(no_wider(f, w) for w in was):
                 return "a passage would go further out than it does now"
     kept = {(p.ring, p.day, p.note) for p in read(before) if p.marked}
-    if any(p.marked and not p.broken and (p.ring, p.day, p.note) not in kept and _is_open(p.fields) for p in read(after)):
+    if any(p.marked and not p.broken and (p.ring, p.day, p.note) not in kept and is_open(p.fields) for p in read(after)):
         return "only the filing of a note writes marks that let something out"
     return ""
 
 
-def _no_wider(now: Optional[NoteFields], was: Optional[NoteFields]) -> bool:
+def no_wider(now: Optional[NoteFields], was: Optional[NoteFields]) -> bool:
     if now is None or now == was:
         return True
     was = was or NoteFields(of=(UNKNOWN,))                  # old: as in note_fields.widens
@@ -286,7 +305,7 @@ def _no_wider(now: Optional[NoteFields], was: Optional[NoteFields]) -> bool:
     return not was.personal and innermost(now.effective_ring, was.effective_ring) == now.effective_ring
 
 
-def _is_open(fields: Optional[NoteFields]) -> bool:
+def is_open(fields: Optional[NoteFields]) -> bool:
     """Further out than the house."""
     names = [r.name for r in rings()]
     return fields is not None and names.index(fields.effective_ring) > names.index(checked_ring("home") or names[0])
@@ -310,4 +329,4 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["CLOSED", "KIND", "Passage", "block", "defused", "innermost_fields", "page_fields", "read", "tighter", "widens"]
+__all__ = ["CLOSED", "KIND", "Passage", "block", "defused", "for_the_page", "innermost_fields", "is_open", "page_fields", "read", "tighter", "widens"]

@@ -200,7 +200,10 @@ def whose(frontmatter: Mapping[str, Any]) -> NoteFields | None:
 
 def added_to(page: NoteFields, note: NoteFields) -> NoteFields:
     """What ``page`` carries once ``note`` is part of it. An old page stays without an owner: with
-    only the new name on it, it would look as if it were all that person's."""
+    only the new name on it, it would look as if it were all that person's. If it says only its ring, that
+    moves inwards."""
+    if not page.of and page:
+        return replace(page, ring=innermost(page.effective_ring, note.effective_ring), between_us=page.between_us or note.between_us)
     return page.plus(note if note.of else replace(note, of=(UNKNOWN,))) if page.of else page
 
 

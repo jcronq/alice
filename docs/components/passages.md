@@ -71,7 +71,7 @@ The model is trained every night on the machine in the cellar.
 | a mark in a code block | it can only close, not open |
 | two `ring:` lines in the frontmatter | the inner one |
 | a heading or line with `(pat, home)` behind it, as filing wrote them before | only inwards; on a page without a ring it stays closed |
-| in `dailies/` | each line by what stands behind it: `- released it (friends)`; without it, closed |
+| in `dailies/` | each line by who told it and the ring behind it: `- released it (pat, friends)`, or `(system, friends)` if nobody did; without both, closed |
 
 ## Checking and writing
 
@@ -87,3 +87,17 @@ widens(before, after)    # why an edit would let something out, or ""
 ```
 
 `block` quotes each line and takes out what looks like a mark in the text itself, so nothing that somebody has said can open its own passage.
+
+## Who writes them
+
+Off unless `"memory_worker": {"mark_passages": true}` in `alice.config.json`; it counts from the next run. Then (`src/alice_thinking/filing.py`):
+
+- **The memory worker** puts each note it adds to a page into a passage of its own. The page's own ring stays as it is. Heading: only the day; the note's name
+  stands in the mark. What is personal still gets a page of its own beside one of other people.
+- **Thinking**, when she files, uses a command that does the same: `python3 -m alice_thinking.filing NOTE --page SLUG` or `--new FOLDER/SLUG`. After each wake code looks at the
+  pages she has named in her calls: text she has added by hand to an open page, a mark no note stands behind, a ring moved outwards, a page she has opened herself.
+  All that is closed to outside the house (`parents`); `passages_closed` in the log names the pages. A page she changes in a shell loop without naming it isn't seen.
+- **A daily line** always ends with a name and the ring.
+
+Whether on or off: splitting a page can't cut a passage; merging two pages keeps each passage's ring, and a page's own ring only moves inwards; what is combined from two pages (stage D)
+leaves out the passages meant for fewer people than the page; an edit with Alice's file tools that would let something out is refused.

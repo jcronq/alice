@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Optional
 
 from core.kernel import make_kernel
 
+from . import filing
+
 
 if TYPE_CHECKING:
     from core.config.model import BackendSpec
@@ -59,6 +61,9 @@ async def run_wake(
 
     wake_id = f"wake-{int(time.time())}"
     prompt_text = await mode.build_prompt(ctx)
+    watch = filing.Watch(ctx.mind_dir) if filing.on(ctx.mind_dir) else None
+    if watch is not None:
+        prompt_text += filing.TOLD
     spec = mode.kernel_spec(ctx)
     if not spec.model and getattr(backend, "model", ""):
         spec = replace(spec, model=getattr(backend, "model"))
@@ -97,7 +102,7 @@ async def run_wake(
     terminated = False
     try:
         try:
-            result = await kernel.run(prompt_text, spec)
+            result = await kernel.run(prompt_text, spec, *([[watch]] if watch is not None else []))
         except Exception as exc:  # noqa: BLE001
             emitter.emit(
                 "exception",
@@ -133,6 +138,8 @@ async def run_wake(
         terminated = True
         return 0
     finally:
+        if watch is not None and (closed := watch.finish()):
+            emitter.emit("passages_closed", wake_id=wake_id, pages=closed)
         if not terminated:
             # Only reachable on cancellation (SIGTERM, KeyboardInterrupt,
             # asyncio.CancelledError) — emit so the viewer doesn't show a
