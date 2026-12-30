@@ -18,6 +18,7 @@ while running; ``ALWAYS`` and ``EVERYTHING`` below are for what goes past it, an
 from __future__ import annotations
 
 import ast
+import multiprocessing
 import re
 import subprocess
 from collections import defaultdict
@@ -39,8 +40,9 @@ ALWAYS = {
     "tests/test_no_real_phone_numbers.py",
     "tests/test_daemon.py",
 }
-# These copy or read the whole tree. They run when something changes that isn't
-# plain source of the parts named in OWN_PARTS, which have tests of their own.
+# These copy the whole tree and try the scripts at its top on it. None of the parts in
+# OWN_PARTS runs in them (a recording showed it), so of those only a file that they
+# name by its full path matters, and another test they import.
 WHOLE_TREE = {
     "tests/test_alice_release.py", "tests/test_alice_update.py", "tests/test_autopush_created_date.py",
     "tests/test_install_scripts.py", "tests/test_replace_hooks.py",
@@ -84,14 +86,19 @@ class Graph:
         # Files it uses, and packages it only passes through (see _import).
         self.edges: dict[str, set[str]] = {}
         self.passed: dict[str, set[str]] = {}
-        for f in self.files:
-            self.edges[f], self.passed[f] = set(), set()
-            self._read(f)
+        with multiprocessing.get_context("fork").Pool(8) as pool:      # a third of the time
+            for f, edges, passed in pool.imap_unordered(self._one, self.files, chunksize=20):
+                self.edges[f], self.passed[f] = edges, passed
         self._data_beside_modules()
         for f in self.files:
             self.edges[f].discard(f)
 
     # ─── one file ────────────────────────────────────────────────────────
+
+    def _one(self, f: str) -> tuple[str, set[str], set[str]]:
+        self.edges[f], self.passed[f] = set(), set()
+        self._read(f)
+        return f, self.edges[f], self.passed[f]
 
     def _read(self, f: str) -> None:
         path = self.root / f
@@ -184,7 +191,7 @@ class Graph:
             if f.endswith(".py") and not is_test(f):
                 modules[f.rpartition("/")[0]].add(f)
         for f in self.files:
-            if f.startswith("src/") and not f.endswith(".py") and f not in named:
+            if f.startswith("src/") and Path(f).suffix in PROSE | DATA | BINARY and f not in named:
                 folder = f.rpartition("/")[0]
                 while folder and folder not in modules:
                     folder = folder.rpartition("/")[0]
@@ -301,8 +308,17 @@ class Graph:
             told = f.startswith("docs/") or "/" not in f and Path(f).suffix in PROSE
             if not told and not any(f in r for r in reach.values()):
                 return tests, f"no test is known to use {f}"
-        always = ALWAYS if all(f.startswith(OWN_PARTS) for f in changed) else ALWAYS | WHOLE_TREE
-        return [t for t in tests if t in always or reach[t] & want], ""
+        own = all(f.startswith(OWN_PARTS) or "/" not in f and Path(f).suffix in PROSE for f in changed)
+        out = []
+        for t in tests:
+            if t in WHOLE_TREE:
+                text = (self.root / t).read_text(encoding="utf-8")
+                chosen = not own or t in want or any(f in text or is_test(f) and f in self.edges[t] for f in want)
+            else:
+                chosen = t in ALWAYS or bool(reach[t] & want)
+            if chosen:
+                out.append(t)
+        return out, ""
 
 
 def git(root: Path, *args: str) -> str:

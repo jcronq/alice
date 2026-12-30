@@ -98,7 +98,7 @@ def test_speaker_id_in_browser(tmp_path):
 TURN_SCRIPT = SCRIPT.parent / "verify_turn_taking.py"
 
 
-# Spoken conversations in real time, 25 s each and nearly all of it waiting: four at a
+# Spoken conversations in real time, 25 s each and nearly all of it waiting: eight at a
 # time, each with a console and a browser of its own.
 TURN_RUNS = [
     "pause_merge", "unfinished", "capture_order", "adds", "adds-iphone", "short_sent", "unknown_sent",
@@ -113,7 +113,7 @@ def test_no_turn_taking_run_is_left_out():
     assert r.stdout.split() == TURN_RUNS, r.stderr[-2000:]
 
 
-@pytest.mark.parametrize("runs", [TURN_RUNS[i::6] for i in range(6)], ids=" ".join)
+@pytest.mark.parametrize("runs", [TURN_RUNS[i::3] for i in range(3)], ids=" ".join)
 def test_conversation_turn_taking_in_browser(tmp_path, runs):
     """Adaptive end of turn, capture order, what he adds while she thinks, never-held clips,
     speaker inheritance, status posts silent, barge-in (user vs echo), End + Undo."""
