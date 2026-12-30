@@ -14,7 +14,7 @@ from typing import Iterable
 
 import numpy as np
 
-from .. import voice
+from .. import voice, word_times
 from .audio import wav_to_call
 from .private import NEUTRAL
 
@@ -30,6 +30,7 @@ CHECKS = ("Yes, I can hear you.", "I can hear you.", "Yes, I'm here.")
 #: "Pause" while something plays. Never "Okay.": in her voice that sounds worried.
 PAUSED = ("Paused.", "Got it, paused.", "Right, paused.")
 ELSEWHERE = "I've written the answer in the chat."
+KEPT = 200                   # sentences of which it is known when their words are said
 
 
 def greeting(name: str) -> str:
@@ -77,6 +78,7 @@ class Phrases:
     def __init__(self) -> None:
         self._sounds: dict[tuple[str, str], np.ndarray] = {}
         self._last = ""
+        self._said: dict[str, word_times.Said] = {}      # when the words of the last sentences are said
 
     def sound(self, text: str) -> np.ndarray | None:
         return self._sounds.get((voice.current_voice(), text))
@@ -88,8 +90,17 @@ class Phrases:
 
     async def make(self, sentence: str) -> np.ndarray:
         async with voice._TTS_SEM:
-            wav = await asyncio.to_thread(voice.engines()[1].synth, sentence)
+            wav, said = await asyncio.to_thread(word_times.make, voice.engines()[1], sentence)
+        self._said.pop(sentence, None)
+        self._said[sentence] = said
+        for old in list(self._said)[:-KEPT]:
+            del self._said[old]
         return await asyncio.to_thread(wav_to_call, wav)
+
+    def said(self, sentence: str, seconds: float) -> word_times.Said:
+        """When its words are said, in a sound that is this long."""
+        known = self._said.get(sentence)
+        return known if known and abs(known.seconds - seconds) < .05 else word_times.spread(sentence, seconds)
 
     async def prepare(self, names: Iterable[str]) -> None:
         """Have everything ready for calls with these people."""

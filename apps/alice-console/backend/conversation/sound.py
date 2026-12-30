@@ -70,11 +70,14 @@ class ClientAudio(CallAudio):
         self._file_ended = False
         self._mixed = False                    # what played last went through here all the same
         self._fed_at = time.monotonic()        # when the client was last heard of
+        self._words: tuple[str, Any] | None = None     # what is on the screen with what she is saying
+        self._tell_words = False               # …and the client has to be told where it is in that
 
     # ── the connection ──
 
     def attach(self) -> int:
         self.line += 1
+        self._tell_words = True
         self.there.set()
         return self.line
 
@@ -141,7 +144,24 @@ class ClientAudio(CallAudio):
     async def play(self, pcm: np.ndarray, on_first: Any = None) -> bool:
         self.aside_over()
         self._full_until = 0.0                 # nothing has to be written over here
-        return await super().play(pcm, on_first)
+        self._tell_words = True
+        try:
+            return await super().play(pcm, on_first)
+        finally:
+            self._words = None
+
+    def show(self, key: str, words: Any) -> None:
+        self._words = (key, words) if words is not None else None
+
+    def _tell_them(self) -> None:
+        """Before the first sound they belong to, and again if some of it got lost: the times count from the
+        sound that comes next."""
+        self._tell_words = False
+        if self._words is None or self._pcm is None:
+            return
+        key, w = self._words
+        gone = self.sent * 1000 // RATE
+        self.tell(type="words", id=key, n=w.n, text=w.text, at=[max(0, t - gone) for t in w.at], by=w.by)
 
     def aside_over(self) -> None:
         if self._aside is not None:
@@ -159,6 +179,7 @@ class ClientAudio(CallAudio):
         self.out = deque(x for x in self.out if isinstance(x, dict))
         self._odd = np.zeros(0, "<i2")
         self.tell(type="stop")
+        self._tell_words = True
 
     @property
     def gain(self) -> float:
@@ -174,7 +195,10 @@ class ClientAudio(CallAudio):
 
     def _write(self, x: np.ndarray) -> None:
         if self.closed or self.interrupted or not self.there.is_set() or not len(x):
+            self._tell_words = True            # that much is lost
             return
+        if self._tell_words:
+            self._tell_them()
         x = np.concatenate([self._odd, x.astype("<i2")])
         n = len(x) // 2 * 2
         self._odd = x[n:]

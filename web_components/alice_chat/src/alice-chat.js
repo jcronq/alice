@@ -140,6 +140,7 @@
 
 import {
   isSilentText,
+  ttsSource,
   orderMoves,
   parseIso,
   MAX_FILES,
@@ -301,6 +302,7 @@ import {
   tmStreamOpen,
   parseContinuation,
 } from "./turn-machine.js";
+import { AsSaid, parseWords, visible } from "./as-said.js";
 import { MediaViewer, guardAppNavigation, wireShareSave } from "./lightbox.js";
 
 // /transcribe's JSON (or a stream's final pass, same shape) → the client's view.
@@ -506,6 +508,7 @@ const HTML = `
   </form>
 </section>
 <p class="offscreen" aria-live="polite" data-role="status"></p>
+<div class="offscreen said-lines" aria-live="polite"></div>
 <div class="copy-toast" part="copy-toast" role="status" aria-live="polite" hidden>Copied</div>
 <div class="msg-sheet-backdrop" part="sheet-backdrop" hidden>
   <div class="msg-sheet" part="sheet" role="dialog" aria-modal="true" aria-label="Message actions">
@@ -1183,6 +1186,8 @@ const STYLE = `
 .chat-bubble.jason.superseded { display: none; }
 /* The answer to a turn he carried on from (it arrived after his continuation
    went out): shown in full, never hidden, just not read aloud. */
+.chat-bubble.as-said.nothing-yet,
+.chat-bubble.as-said .ts, .chat-bubble.as-said .bubble-attachments, .chat-bubble.as-said .msg-actions-btn { display: none; }
 .chat-bubble.alice.reply-superseded { border-left: 3px solid var(--ac-muted); }
 .chat-bubble.alice.reply-superseded::before {
   content: "Not read aloud · you kept talking"; display: block; font-size: 0.72rem; color: var(--ac-muted);
@@ -2773,7 +2778,7 @@ export class AliceChatElement extends HTMLElement {
       el.appendChild(ts);
       this._log.appendChild(el);
       el._draftTurn = String(p.turn_id);
-      d = {el, body, text: "", dirty: false, turnId: String(p.turn_id), since: Date.now()};
+      d = {el, body, key: k, text: "", dirty: false, turnId: String(p.turn_id), since: Date.now()};
       this._drafts.set(k, d);
       this._afterAppend();
     }
@@ -2797,6 +2802,8 @@ export class AliceChatElement extends HTMLElement {
     if (!d || d.interrupted) return;
     if (!d.text) { this._dropDraft(k); return; }  // nothing to keep
     d.interrupted = true;
+    const t = this._told && this._told.get(k);
+    if (t) this._told.write(t, d.text, true);
     d.el.classList.add("interrupted");
     d.el.removeAttribute("aria-busy");
   }
@@ -2810,6 +2817,9 @@ export class AliceChatElement extends HTMLElement {
       for (const d of this._drafts.values()) {
         if (!d.dirty) continue;
         d.dirty = false;
+        const t = this._told && this._told.get(d.key);
+        if (t) { this._told.write(t, d.text); this._drawSaid(t); continue; }
+        if (this._holdBack(d.el, d.text, true)) continue;
         d.body.innerHTML = renderBody(d.text, this._marked);
         fixLinks(d.body, this.linkFixer);
       }
@@ -5516,21 +5526,24 @@ export class AliceChatElement extends HTMLElement {
   // Later sentences go right after this message's previous one, so
   // anything queued meanwhile (a streamed reply's next prose) stays after
   // it. Any failure falls back to the local sentence chunker.
-  async _speakMessage(text, id, context = "") {
+  // ``said``: {t, from, to}, where on the screen it stands (conversation mode, as-said.js).
+  async _speakMessage(text, id, context = "", said = null) {
     text = stripFiresideDirectives(text);
     if (!speakableChunks(text, 0, {final: true}).chunks.length) return;
     const gen = this._fillGen;
     let fill, drop;
     const slot = {text: "…"};
+    if (said) said.t.loading = (said.t.loading || 0) + 1;
+    const partOf = (to) => said ? this._told.add(said.t, to ? said.from + to : said.t.next) : null;
     slot.res = new Promise((r, j) => { fill = r; drop = j; })
       .then(t => { slot.text = t; slot.res = null; return this._fetchSpeech(slot); });
     slot.res.catch(() => {});
     this._enqueueSpeech(slot.text, slot);
     let n = 0, prev = slot;
-    const put = (t) => {
+    const put = (t, to) => {
       if (gen !== this._fillGen || !t) return;
-      if (!n++) { fill(t); return; }
-      const item = {text: t};
+      if (!n++) { slot.part = partOf(to); if (slot.current) this._told.wait(slot.part); fill(t); return; }
+      const item = {text: t, part: partOf(to)};
       this._speakQ.splice(this._speakQ.indexOf(prev) + 1, 0, item);   // -1 (already playing) → front
       prev = item;
       if (!this._speakingNow && !(this._conv && !tmCanSpeak(this._conv.tm)) && !(this._listen && this._listen.utter)) this._drainSpeech();
@@ -5549,12 +5562,18 @@ export class AliceChatElement extends HTMLElement {
         buf += done ? "" : dec.decode(value, {stream: true});
         const lines = done ? (buf + "\n").split("\n") : buf.split("\n");
         buf = done ? "" : lines.pop();
-        for (const ln of lines) if (ln.trim()) put(JSON.parse(ln).text);
+        for (const ln of lines) if (ln.trim()) { const s = JSON.parse(ln); put(s.text, s.to); }
         if (done) break;
       }
     } catch {}
-    if (!n) speakableChunks(text, 0, {final: true}).chunks.forEach(put);
+    if (!n) speakableChunks(text, 0, {final: true}).chunks.forEach(t => put(t));
     if (!n) drop(new Error("stopped"));   // stopped before the first sentence
+    if (said) {
+      // What of it isn't said, or in other words, comes when its last sentence is over.
+      if (gen === this._fillGen && prev.part && !prev.part.done && prev.part.t.next === prev.part.to) prev.part.to = said.t.next = said.to;
+      said.t.loading--;
+      this._told.write(said.t, said.t.text);
+    }
   }
 
   _enqueueSpeech(text, item) {
@@ -5574,11 +5593,12 @@ export class AliceChatElement extends HTMLElement {
       item.res = fetch(this._voiceUrl + "/speak", {
         method: "POST", credentials: "same-origin",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({text: item.text}),
+        body: JSON.stringify({text: item.text, ...(item.part ? {shown: this._told.shown(item.part)} : {})}),
       }).then(async (r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const blob = await r.blob();
-        return {blob, t0, t1: performance.now(), ms: Number(r.headers.get("X-Voice-Ms")) || null};
+        return {blob, t0, t1: performance.now(), ms: Number(r.headers.get("X-Voice-Ms")) || null,
+          words: parseWords(r.headers.get("X-Voice-Words"))};
       });
       item.res.catch(() => {});
     }
@@ -5606,6 +5626,8 @@ export class AliceChatElement extends HTMLElement {
     while (this._speakQ.length && gen === this._speakGen) {
       const item = this._speakQ.shift();
       if (conv && !item.check) conv.playing = item;
+      item.current = true;
+      if (item.part) this._told.wait(item.part);
       let url = "";
       try {
         if (!this._conv) this._setVoiceStatus(this._rec ? this._voiceStatus.textContent : "Alice is speaking…");
@@ -5626,6 +5648,7 @@ export class AliceChatElement extends HTMLElement {
           };
           const onPlaying = () => {
             this._convFirstAudio(res);
+            if (item.part && gen === this._speakGen) this._told.begin(item.part, a, res.words);
             if (conv && conv.sounds) conv.sounds.answer();
             if (conv && !item.check) conv.unheard.clear();      // he hears the answer to it
           };
@@ -5647,6 +5670,8 @@ export class AliceChatElement extends HTMLElement {
         if (gen === this._speakGen) this._showComposerError(`Couldn't speak the reply (${err.message || err}).`);
       } finally {
         if (url) URL.revokeObjectURL(url);
+        item.current = false;
+        if (item.part && gen === this._speakGen) this._told.end(item.part);     // also if it failed
         if (conv && conv.playing === item) { conv.playing = null; conv.said.push(item.text); }
       }
     }
@@ -5697,6 +5722,7 @@ export class AliceChatElement extends HTMLElement {
       c.part = words.slice(0, Math.round(words.length * part)).join(" ");
       this._speakQ.unshift(c.playing);
     }
+    if (this._told) this._told.hush();
     if (c) c.playing = null;
     if (!hold) { this._fillGen += 1; this._speakQ = []; }
     if (a) {
@@ -6144,6 +6170,7 @@ export class AliceChatElement extends HTMLElement {
 
   // A reply to a turn he abandoned by carrying on: collapsed, never spoken.
   _convMarkSuperseded(key) {
+    if (key && this._told) this._told.release(key);
     const d = key && this._drafts.get(key);
     if (d) this._collapseSuperseded(d.el);
     for (const el of this._log.querySelectorAll(".chat-bubble.alice")) {
@@ -6168,7 +6195,11 @@ export class AliceChatElement extends HTMLElement {
       if (!c || !row.client_id) return;
       const turn = c.clientTurn.get(row.client_id);
       if (turn && !row._pending && !row.queued) this._convDispatch({type: "turn_ingested", turn});
+    } else if (row.from === "alice" && this._elsewhere && !el.parentNode && !this._conv) {
+      this._holdBack(el, row.text);
     } else if (row.from === "alice" && this._conv) {
+      const t = this._told && this._told.get(draftKeyOf(row) || spokenKey(row));
+      if (t) { t.el = el; t.text = String(row.text || ""); this._drawSaid(t); }
       const v = this._conv.verdicts.get(draftKeyOf(row) || spokenKey(row));
       if (v === "superseded") this._collapseSuperseded(el);
     }
@@ -6188,6 +6219,68 @@ export class AliceChatElement extends HTMLElement {
         if (r && String(r.text || "").trim() === prev.trim()) { all[j].classList.add("superseded"); break; }
       }
     });
+  }
+
+  // ── her words when she says them (as-said.js) ──
+
+  // The message with this key is going to be spoken: from now on it comes with her voice.
+  _asSaid(key, text) {
+    if (!this._told) {
+      const still = globalThis.matchMedia && matchMedia("(prefers-reduced-motion: reduce)");
+      const ear = this.shadowRoot.querySelector(".said-lines");
+      const line = (text) => { const p = document.createElement("p"); p.textContent = ttsSource(text); ear.appendChild(p); };
+      this._told = new AsSaid({draw: t => this._drawSaid(t), line, calm: () => !!(still && still.matches)});
+    }
+    const t = this._told.open(key, text);
+    if (!t.el) {
+      const d = this._drafts.get(key);
+      t.el = d ? d.el : [...this._log.querySelectorAll(".chat-bubble.alice")].reverse()
+        .find(el => el._row && (draftKeyOf(el._row) || spokenKey(el._row)) === key);
+      this._drawSaid(t);
+    }
+    return t;
+  }
+
+  // What can be seen of it. A screen reader gets whole sentences, each when she begins it.
+  _drawSaid(t) {
+    const d = this._drafts.get(t.key), el = t.el = d ? d.el : t.el, body = el && el.querySelector(".body");
+    if (!body) return;
+    const stick = this._stickToBottom || isNearBottom(this._log, STICK_THRESHOLD_PX);
+    el.classList.toggle("as-said", !t.whole);
+    el.classList.toggle("nothing-yet", !t.whole && !t.upto);
+    if (!t.whole) el.removeAttribute("aria-busy");
+    if (!t.whole) body.setAttribute("aria-hidden", "true");
+    body.innerHTML = renderBody(t.whole ? t.text : visible(t.text, t.upto), this._marked);
+    fixLinks(body, this.linkFixer);
+    if (t.whole) body.removeAttribute("aria-hidden");
+    if (stick) this._log.scrollTop = this._log.scrollHeight;
+    this._updateJump();
+  }
+
+  // The phone app has the conversation, and this page is open in it: ``full`` is her answer, ``said`` its
+  // beginning that was heard. Nothing here is ahead of her voice. null: she isn't speaking.
+  saying(x) {
+    this._elsewhere = x && x.full ? {full: String(x.full), said: String(x.said || "").length} : null;
+    for (const d of this._drafts.values()) { d.dirty = true; }
+    if (this._drafts.size) this._scheduleDraftPaint();
+    for (const el of [...this._log.children].reverse()) {
+      if (el.classList.contains("jason")) break;
+      if (el._row && el._row.from === "alice") this._holdBack(el, el._row.text);
+    }
+    for (const el of this._log.querySelectorAll(".as-said")) if (!this._elsewhere && el._row) this._holdBack(el, el._row.text);
+  }
+
+  // True: only a part of it can be seen, and that is drawn.
+  _holdBack(el, text, live = false) {
+    text = String(text || "");
+    const x = this._elsewhere, was = el.classList.contains("as-said");
+    let upto = text.length;
+    if (x) {
+      const at = x.full.indexOf(text.trim().slice(0, 40));
+      if (at >= 0) upto = Math.max(0, x.said - at); else if (live) upto = 0;       // the app hasn't got it yet
+    }
+    if (upto < text.length || was) this._drawSaid({key: "", el, text, upto, whole: upto >= text.length});
+    return upto < text.length;
   }
 
   _convAfterSpeech() {
@@ -6264,6 +6357,8 @@ export class AliceChatElement extends HTMLElement {
     }
     try { localStorage.setItem(TM_PAUSES_KEY, JSON.stringify(tmPausesOf(c.tm))); } catch {}
     this._conv = null;
+    this.shadowRoot.querySelector(".said-lines").replaceChildren();
+    if (this._told) this._told.releaseAll();   // the conversation is over: this is the chat again
     clearTimeout(c.idle);
     const ms = globalThis.navigator && navigator.mediaSession;
     micSessionBind(ms, null);
@@ -6543,42 +6638,50 @@ export class AliceChatElement extends HTMLElement {
     if (!res.items.length && c.verdicts.has(key)) return;
     const v = this._convVerdict(c, key, "reply");
     if (v !== "speak") { r.muted = true; return; }
-    if (!res.items.length) return;
+    if (!res.items.length) { if (!isSilentText(text)) this._asSaid(key, text); return; }
+    const t = this._asSaid(key, text), from = r.next;
+    this._told.write(t, text);
     r.next = res.next;
     r.src = text.slice(0, r.next);
     this._convGotReply();
-    this._speakDraftItems(res.items);
+    this._speakDraftItems(res, t, from);
   }
 
   _convOnReply(row) {
     const c = this._conv;
     if (!c || !row) return;
-    if (!shouldSpeakRow(row, {speakOn: true, voiceSentAt: this._voiceSentAt, spoken: this._spoken})) return;
     const key = draftKeyOf(row) || spokenKey(row);
+    const plain = () => { if (this._told) this._told.release(key); };      // not said: it stands there at once
+    if (!shouldSpeakRow(row, {speakOn: true, voiceSentAt: this._voiceSentAt, spoken: this._spoken})) { plain(); return; }
     const kind = row.kind === "status" || row.kind === "reply" ? row.kind : undefined;
     const r = c.replies.get(key);
     const v = this._convVerdict(c, key, kind, this._convReplyTurn(c, row));
     this._spoken.add(spokenKey(row));
     if (v === "superseded") { this._convMarkSuperseded(key); return; }
-    if (v !== "speak") return;
+    if (v !== "speak") { plain(); return; }
     let from = 0;
     if (r) {
       c.replies.delete(key);
-      if (r.muted) return;
+      if (r.muted) { if (this._told && this._told.get(key)) this._told.write(this._told.get(key), row.text, true); return; }
       // The stored text normally extends the streamed draft; if it was
       // reworded, carry on from where they still agree.
       from = Math.min(r.next, commonPrefixLen(String(row.text || ""), r.src));
       if (from < r.next) from = r.next;
     }
     this._convGotReply();
-    if (from === 0) { this._speakMessage(row.text, spokenKey(row)); return; }
-    this._speakDraftItems(draftSpeech(row.text, from, {final: true, first: false}).items);
+    const t = this._asSaid(key, row.text);
+    t.text = row.text;
+    if (from === 0) this._speakMessage(row.text, spokenKey(row), "", {t, from: 0, to: row.text.length});
+    else this._speakDraftItems(draftSpeech(row.text, from, {final: true, first: false}), t, from);
+    this._told.write(t, row.text, true);
   }
 
-  _speakDraftItems(items) {
-    for (const it of items) {
-      if (it.block != null) this._speakMessage(it.block, "", it.context);
-      else this._enqueueSpeech(it.text);
+  // ``t``, ``from``: the message on the screen, and where in it they begin (as-said.js).
+  _speakDraftItems({items, ends}, t, from) {
+    for (const [n, it] of items.entries()) {
+      if (it.block != null) this._speakMessage(it.block, "", it.context, {t, from: t.text.indexOf(it.block, from), to: ends[n]});
+      else this._enqueueSpeech(it.text, {text: it.text, part: this._told.add(t, ends[n])});
+      from = ends[n];
     }
   }
 

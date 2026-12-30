@@ -7,7 +7,8 @@
 // <head>, before anything is drawn. In a browser this file does nothing.
 //
 // To the app:    {title} the view's name; {open} an address of ours to open next.
-// From the app:  consoleApp.talking(on), a conversation with Alice began or ended.
+// From the app:  consoleApp.talking(on), a conversation with Alice began or ended;
+//                consoleApp.saying({full, said}), her answer and how much of it was heard; null: she is silent.
 (() => {
   "use strict";
   if (!/\bAliceApp\/\d/.test(navigator.userAgent)) return;
@@ -39,6 +40,8 @@
       try { h = JSON.parse(localStorage.getItem(HAND) || "null"); localStorage.removeItem(HAND); } catch { /* nothing */ }
       return h && Date.now() - h.at < HAND_MS ? h : null;
     },
+    // The chat isn't ahead of her voice (web_components/alice_chat, ``saying``).
+    saying(x) { try { document.querySelector("alice-chat")?.saying?.(x); } catch { /* not drawn yet: the next word comes */ } },
     // During a conversation the app has the microphone and the loudspeaker. "ambient" lets a
     // sound here mix with that instead of taking the loudspeaker away from it.
     talking(on) { try { if (navigator.audioSession) navigator.audioSession.type = on ? "ambient" : "auto"; } catch { /* older iOS */ } },
