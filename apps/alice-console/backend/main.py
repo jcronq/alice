@@ -3220,6 +3220,14 @@ async def alice_chat_module(request: Request) -> Response:
 app.router.routes.insert(0, app.router.routes.pop())
 
 
+def _app_page(session: str | None) -> Response:
+    """The app, and whose sign-in it is: what the browser still has of somebody else's goes first
+    (frontend/app.js)."""
+    who = (_session_payload(session) or {}).get("p", "")
+    html = versioned_html("index.html").replace("<html ", f'<html data-person="{who}" ', 1)
+    return HTMLResponse(html, headers={"Cache-Control": _NO_CACHE})
+
+
 @app.get("/", include_in_schema=False)
 async def index(
     m: str = "",
@@ -3231,7 +3239,7 @@ async def index(
         # ``?m=<row>``: a tapped alert; the sign-in comes back to that message.
         back = f"?next=/%3Fm%3D{m}%23chat" if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", m) else ""
         return RedirectResponse(url=f"/login{back}", status_code=302)
-    return HTMLResponse(versioned_html("index.html"), headers={"Cache-Control": _NO_CACHE})
+    return _app_page(session)
 
 
 @app.get("/review/{slug}", include_in_schema=False)
@@ -3246,7 +3254,7 @@ async def review_page(
     if not _session_ok(session):
         return RedirectResponse(url=f"/login?next=/review/{slug}", status_code=302,
                                 headers={"Cache-Control": "no-store"})
-    return HTMLResponse(versioned_html("index.html"), headers={"Cache-Control": _NO_CACHE})
+    return _app_page(session)
 
 
 @app.get("/login", include_in_schema=False)
@@ -3394,7 +3402,15 @@ async def login_post(
 
 
 @app.post("/logout")
-async def logout(request: Request) -> Response:
+async def logout(
+    request: Request,
+    session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> Response:
+    """Body (optional): ``{"endpoint"}``, this browser's push subscription. It ends with the
+    session: the next one at this browser may be somebody else."""
+    s = _session_payload(session)
+    if s is not None and (endpoint := await _push.endpoint_in(request)):
+        app.state.push.store.delete_endpoint(str(s.get("u") or ""), endpoint)
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(
         SESSION_COOKIE, path="/", httponly=True, samesite="strict",
@@ -5808,6 +5824,7 @@ async def chat_send_now(
     ``{requested: true}``; 409 ``{delivered: true}`` when she already has
     it. Never drops the message: with no turn to inject into it stays
     queued and becomes the next turn."""
+    _require_default_thread(_s)
     try:
         body = await request.json()
     except ValueError:
@@ -6683,8 +6700,8 @@ app.include_router(_review.build_router(
 # The swipe-keyboard page (/swipe/), built from its own repository.
 from . import swipe_page as _swipe_page  # noqa: E402
 
-app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE))
-app.include_router(_swipe_page.build_router(require_session, _session_ok, ALICE_MIND, SESSION_COOKIE, "move"))
+app.include_router(_swipe_page.build_router(require_session, _session_payload, ALICE_MIND, SESSION_COOKIE))
+app.include_router(_swipe_page.build_router(require_session, _session_payload, ALICE_MIND, SESSION_COOKIE, "move"))
 app.on_event("startup")(_voice.start_warmup)
 
 # Signal voice calls (backend/calls/): the same voice pipeline, with a phone at

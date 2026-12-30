@@ -39,6 +39,8 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from .push import endpoint_in
+
 # ─── request facts ───────────────────────────────────────────────────
 
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
@@ -444,6 +446,7 @@ class SecurityMiddleware:
         path = scope.get("path") or "/"
         https = is_https(request)
         attachment = path.startswith(ATTACHMENT_PREFIX) or REVIEW_FILE_RE.fullmatch(path) is not None
+        public = path_is_public(path)
         started = False
 
         async def send_wrapped(message: dict) -> None:
@@ -465,11 +468,14 @@ class SecurityMiddleware:
                     k.lower() == b"cache-control" for k, _ in headers
                 ):
                     headers.append((b"cache-control", b"no-store"))
+                if not public:
+                    # What a browser keeps, it keeps for this sign-in: the next person there
+                    # asks for the same address.
+                    headers.append((b"vary", b"Cookie"))
                 message = {**message, "headers": headers}
                 started = True
             await send(message)
 
-        public = path_is_public(path)
         limit = PUBLIC_MAX_BODY if public else self.max_body
         for prefix, cap in self.prefix_caps:
             if path.startswith(prefix):
@@ -720,6 +726,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         auth["session_key"] = m._b64e(secrets.token_bytes(32))
         auth["password_changed"] = _now_iso()
         write_private_json(m._auth_file_for(p), auth)
+        app.state.push.store.keep_only(str(_s.get("u") or ""), str(body.get("endpoint") or ""))
         resp = JSONResponse({"ok": True})
         m._issue_session(request, resp, auth, p, auth_at=time.time())
         return resp
@@ -727,13 +734,16 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
     @app.post("/api/account/sessions/revoke")
     async def sessions_revoke(request: Request, _s: dict[str, Any] = Depends(require_session)) -> Response:
         """Sign out everywhere else: a new session key kills every cookie
-        (a stolen one included); this browser gets a fresh one."""
+        (a stolen one included); this browser gets a fresh one. The others get no
+        alerts any more either. Body (optional): ``{"endpoint"}``, this browser's
+        push subscription, which stays."""
         require_fresh(_s)
         p = m._session_principal(_s)
         auth = m._load_auth_for(p)
         auth["session_key"] = m._b64e(secrets.token_bytes(32))
         auth["sessions_revoked"] = _now_iso()
         write_private_json(m._auth_file_for(p), auth)
+        app.state.push.store.keep_only(str(_s.get("u") or ""), await endpoint_in(request))
         resp = JSONResponse({"ok": True})
         m._issue_session(request, resp, auth, p, auth_at=_s.get("at"))
         return resp

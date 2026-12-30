@@ -638,6 +638,8 @@ def test_principals_file_validation():
         "principals:\n  jason: {role: root, primary: true}\n",
         "principals:\n  Jason: {role: owner, primary: true}\n",
         "principals:\n  owner: {role: owner, primary: true}\n  jason: {role: household}\n",  # shadows login
+        *(f"principals:\n  j: {{role: owner, primary: true}}\n  {x}: {{role: household}}\n"          # another chat's name
+          for x in sorted(pr.NOT_A_THREAD)),
         "principals:\n  j: {role: owner, primary: 'yes'}\n",
         "- not a mapping",
         "{{{",
@@ -645,6 +647,16 @@ def test_principals_file_validation():
     for text in bad:
         with pytest.raises(pr.PrincipalsError):
             pr.parse(text, "jason")
+    # Whatever the owner's login is: "jason" names the first chat, "robin" would share Robin's picture.
+    for person, login in (("jason", "robin"), ("robin", "Robin")):
+        with pytest.raises(pr.PrincipalsError):
+            pr.parse(f"principals:\n  boss: {{role: owner, primary: true}}\n  {person}: {{role: household}}\n", login)
+
+
+def test_the_status_site_and_the_console_refuse_the_same_names():
+    from status_site import server
+
+    assert pr.NOT_A_THREAD == server.NOT_A_THREAD | {server.DEFAULT_CHAT_THREAD}
 
 
 def test_broken_principals_file_fails_safe_to_primary_only(home):

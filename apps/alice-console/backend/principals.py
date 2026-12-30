@@ -48,6 +48,9 @@ log = logging.getLogger("alice-console.principals")
 
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ROLES = ("owner", "household")
+#: A person's id names their chat. These name something else there: the owner's own chat and who
+#: wrote a message (status_site.server.chat_thread), and the files beside it (``.chat-trace.jsonl``).
+NOT_A_THREAD = frozenset({"jason", "user", "alice", "trace", "status", "reactions"})
 
 
 @dataclass(frozen=True)
@@ -137,10 +140,13 @@ def parse(text: str, primary_username: str) -> dict[str, Principal]:
     if not primaries[0].is_owner:
         raise PrincipalsError("the primary principal must be an owner")
     # Login usernames must be unambiguous: a non-primary's username is its
-    # id, the primary's is auth.json's. Never let one shadow the other.
+    # id, the primary's is auth.json's. Never let one shadow the other, also
+    # where only the lower-case form is used (the picture's file name).
     for p in out.values():
-        if not p.primary and p.id == primary_username:
+        if not p.primary and p.id == re.sub(r"[^a-z0-9_-]", "_", primary_username.lower()):
             raise PrincipalsError(f"{p.id}: collides with the primary's login username")
+        if not p.primary and p.id in NOT_A_THREAD:
+            raise PrincipalsError(f"{p.id}: this name has a meaning in the chat, choose another id")
     return out
 
 

@@ -5,6 +5,30 @@
 (() => {
   "use strict";
 
+  // ─── whose browser is it? ───
+  // Unsent words and clips, lines of a transcript, a talk left open: they wait in this browser for
+  // whoever comes back after signing in. If that is somebody else, they go, and so do the last one's
+  // alerts. This runs before <alice-chat>, which would put them back into the box.
+  const person = document.documentElement.dataset.person || "";
+  const subscription = async () => {
+    const reg = await navigator.serviceWorker?.getRegistration("/");
+    return (await reg?.pushManager?.getSubscription()) || null;
+  };
+  try {
+    const last = localStorage.getItem("alice-person");
+    if (person && last && last !== person) {
+      localStorage.clear();
+      indexedDB.deleteDatabase("alice-chat-unsent");
+      subscription().then((s) => s?.unsubscribe()).catch(() => {});
+    }
+    if (person) localStorage.setItem("alice-person", person);
+  } catch { /* private mode: nothing is kept */ }
+  // This browser's push subscription, for signing out here or everywhere else.
+  window.consolePushEndpoint = () => Promise.race([
+    subscription().then((s) => s?.endpoint || "").catch(() => ""),
+    new Promise((done) => setTimeout(done, 2000, "")),
+  ]);
+
   // ─── helpers ───
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -61,7 +85,10 @@
 
   // ─── auth / me ───
   $("#logoutBtn")?.addEventListener("click", async () => {
-    await fetch("/logout", { method: "POST", credentials: "same-origin" });
+    await fetch("/logout", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: await window.consolePushEndpoint() }),
+    });
     location.href = "/login";
   });
 
