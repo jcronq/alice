@@ -8,6 +8,7 @@ import json
 import pytest
 
 from alice_speaking import calls as calls_module
+from alice_speaking.tools import calls as calls_tools
 from alice_speaking.tools import conversation_audio
 from status_site import server
 from tests.test_signal_calls import Bridge, folder, make, settings  # noqa: F401
@@ -76,6 +77,52 @@ def test_what_the_tool_asks_and_says():
     assert "stays paused" in use(action="resume")
     answer = {}
     assert "didn't answer" in use(action="status")
+
+
+def test_a_page_goes_through_the_tool():
+    asked = []
+
+    async def ask(**req):
+        asked.append(req)
+        return {"ok": False, "error": "company"} if len(asked) == 3 else {"ok": True, "now": "It is about to play."}
+
+    [tool] = conversation_audio.build(ask)
+
+    def use(**args):
+        return asyncio.run(tool.handler(args))["content"][0]["text"]
+
+    use(action="play", what="the boat house", kind="pages", chapter="decisions")
+    use(action="seek", chapter="next")
+    assert asked == [{"do": "play", "what": "the boat house", "kind": "pages", "chapter": "decisions"}, {"do": "seek", "chapter": 1}]
+    assert "private call" in use(action="play", what="pages/about") and "pages" in tool.input_schema["properties"]["kind"]["enum"]
+
+
+@pytest.mark.parametrize("answer, ok, says", [
+    ({"ok": True}, True, "Olive"), ({"ok": False, "error": "no_page", "why": "not_found"}, False, "no page like that"),
+    ({"ok": False, "error": "no_page", "why": "which", "items": ["pages/a (A)", "pages/b (B)"]}, False, "pages/a (A)\npages/b (B)"),
+    ({"ok": False, "error": "no_page", "why": "?"}, False, "can't be got at")])
+def test_she_calls_to_read_a_page(folder, answer, ok, says):  # noqa: F811
+    """If there is no such page, no phone has rung, so she may try again in the same turn."""
+    async def go():
+        calls = make(folder, settings(audio=AUDIO))
+        for _ in range(2):
+            calls.expect("t", "r", speaking_to=("console", None))
+            calls.new_turn("t")
+            async with Bridge(folder, answer) as b:
+                tool = calls_tools.build(place_call=lambda who, opening, urgent, **kw: calls.place(who, opening, urgent=urgent, **kw),
+                                         hang_up=None, learn_voice=None)[0]
+                got = (await tool.handler({"person": "owner", "opening": "I'll read it to you.", "urgent": True, "read_page": "boats"}))["content"][0]["text"]
+                assert b.asked[0] == {"op": "call", "to": "owner", "opening": "I'll read it to you.", "read_page": "boats"}
+            assert ("phone is ringing" in got) is ok and (ok or says in got)
+            if ok:
+                break
+
+    asyncio.run(go())
+
+
+def test_she_is_told_that_it_is_a_page():
+    note = server.spoken_over_note("Olive", {"audio": 'A page of the console, "X" (pages/page/x), is paused.'}, True)
+    assert "sentences they heard last" in note and "book" not in note
 
 
 def test_she_is_told_what_is_on():

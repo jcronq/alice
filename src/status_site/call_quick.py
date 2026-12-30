@@ -66,6 +66,10 @@ def audio_note(audio: object) -> list[str]:
     """What is playing, or was (apps/alice-console/backend/playing)."""
     if isinstance(audio, str) and audio.startswith("Short sounds"):
         return [f"({audio.strip()[:600]} What they say now may be about that.)"]
+    if isinstance(audio, str) and audio.startswith("A page of the console"):
+        return [f"(You are reading a page to them in this conversation. {audio.strip()[:600]} If it had begun, it stopped when they spoke, "
+                "and goes on only when they say so; the tool conversation_audio does that. If what they said is a remark on the page, that "
+                "tool's `text` has the sentences they heard last, so that you know which place they mean.)"]
     if isinstance(audio, str) and audio.strip():
         return [f"(They are listening to something in this conversation. {audio.strip()[:600]} It stopped when they spoke, "
                 "and goes on only when they say so; the tool conversation_audio does that, unless it says above that it plays "

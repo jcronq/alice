@@ -1,4 +1,4 @@
-"""``conversation_audio``: books, music and sounds in a voice conversation.
+"""``conversation_audio``: books, music, sounds and pages of the console in a voice conversation.
 
 Only there when ``speaking.calls.audio`` names somebody. The player is the console's
 (``apps/alice-console/backend/playing``), and so are the rules: whose conversation, which files,
@@ -27,7 +27,10 @@ _WHY = {
     "speaking": "they began to speak, so it stays paused",
     "echo": "their device doesn't cancel its echo, so you wouldn't hear them over it",
     "not_short": "only short sounds (up to 15 seconds each) from the sounds folders can be played in a row",
-    "no_chapter": "there is no such chapter",
+    "no_chapter": "there is no such chapter or section",
+    "company": "that page is about them, and somebody else may be listening. It can be read on a private call",
+    "not_allowed": "they may not open the console's pages",
+    "no_text": "there is nothing on that page that can be read out",
     "unreadable": "the file can't be read right now",
 }
 
@@ -40,7 +43,7 @@ def build(ask: Ask) -> list[SdkMcpTool[Any]]:
     @tool(
         name="conversation_audio",
         description=(
-            "Play a book, music or a recording to the person you are in a voice conversation with. `action`: "
+            "Play a book, music or a recording to the person you are in a voice conversation with, or read them a page of the console. `action`: "
             "`find` (what there is; `what` empty lists it), `play` (`what`: words from the title or author, or an id from "
             "find; a book goes on where they were, `from_start` begins it anew), `pause`, `resume`, `stop` (puts it away; the place is kept), "
             "`seek` (`by_seconds`, `to_seconds` in the current part, or `chapter`), `status`, `text` (what was read out of a book: the last "
@@ -58,6 +61,11 @@ def build(ask: Ask) -> list[SdkMcpTool[Any]]:
             "A book pauses by itself when anybody speaks, and goes on only when they say so: resume only if they have just "
             'asked for it. If it was you who spoke, it goes on without you. "Go on", "pause" and "go back a minute" '
             "work without you.\n"
+            "A page (kind `pages`): any text page of the console that they may open, published pages, review pages and their documents, "
+            "Model notes. It plays like a book, in the console's reading voice, and keeps the place the page's own Read aloud button has. "
+            'Never read a page out yourself. `chapter` is a heading: "go to the decisions" is `seek` with `chapter`: "decisions", and works '
+            "without you, too. When they remark on something in it, look with `text` first: it has the sentences they heard last, under "
+            "their headings, the last one where it stopped. So you know which place they mean.\n"
             "You know a book only as far as they have heard it, and `text` has just that. Never tell or hint at what comes later, "
             "also not from what you know of the book yourself: say that you two aren't there yet."
         ),
@@ -88,7 +96,7 @@ def build(ask: Ask) -> list[SdkMcpTool[Any]]:
                         "required": ["announce", "sounds"],
                     },
                 },
-                "kind": {"type": "string", "enum": ["books", "music", "sounds"]},
+                "kind": {"type": "string", "enum": ["books", "music", "sounds", "pages"]},
                 "from_start": {"type": "boolean"},
                 "by_seconds": {
                     "type": "number",
@@ -97,7 +105,7 @@ def build(ask: Ask) -> list[SdkMcpTool[Any]]:
                 "to_seconds": {"type": "number"},
                 "chapter": {
                     "type": "string",
-                    "description": 'Its number, a part of its name, or "next", "previous", "this" (from its beginning)',
+                    "description": 'Its number, a part of its name, or "next", "previous", "this" (from its beginning). Of a page: a heading. With `play`: begin there',
                 },
                 "minutes": {"type": "number"},
             },

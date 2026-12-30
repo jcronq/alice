@@ -9,7 +9,6 @@ Every one of them asks the page's own route first (pages.py), at every request.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import math
 import re
 from pathlib import Path
@@ -20,29 +19,14 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 from .. import voice as _voice
-from ..playing.places import Places
 from . import sounds as _s
 from . import text as _text
-from .pages import Page, Pages
-from .voice import BYTES_S, FRAME, Voice
+from .pages import Pages
+from .reader import Reader, Script
+from .voice import BYTES_S, FRAME
 
-FEWEST = 8                       # words: less than that isn't worth a button
 LONGEST = 5 * 3600 * BYTES_S     # what ?n= may ask for
 FOUND_AGAIN_S = 2.0              # a page that changed: so long is looked for the sentence they were at
-
-
-def possible() -> bool:
-    need = ("av", "numpy", *(("kokoro_onnx",) if _voice.VOICE_BACKEND == "local" else ()))
-    return _voice.VOICE_BACKEND != "off" and all(importlib.util.find_spec(m) for m in need)
-
-
-def _sounding() -> str:
-    """The voice, and the words it has been taught to say (scripts/say-as.sh): then other sounds."""
-    try:
-        taught = "#" + _s._h(_voice.SETTINGS_FILE.with_name("say-as.json").read_text())[:12]
-    except (OSError, ValueError):
-        taught = ""
-    return _voice.current_voice() + taught
 
 
 def _range(header: str | None, n: int) -> tuple[int, int] | None:
@@ -60,58 +44,35 @@ def build_router(require_session: Callable, pages: Pages, person: Callable[[dict
                  folder: Callable[[], Path] = lambda: _voice.SETTINGS_FILE.with_name("audio") / "pages",
                  voice: Any = None) -> APIRouter:
     r = APIRouter(prefix="/api/read")
-    says = voice or Voice()
-    stores: dict[Path, _s.Sounds] = {}
-    texts: dict[str, list[tuple[str, float]]] = {}
-    writing = asyncio.Lock()
+    reader = Reader(pages, folder, voice)
 
-    def sounds() -> _s.Sounds:
-        at = folder()
-        if at not in stores:
-            stores[at] = _s.Sounds(at, says)
-        return stores[at]
-
-    async def said(page: Page) -> list[tuple[str, float]]:
-        name = _s._h(page.text)
-        if name not in texts:
-            while len(texts) >= 16:
-                texts.pop(next(iter(texts)))
-            texts[name] = await asyncio.to_thread(_text.pieces, page.text)
-        return texts[name]
-
-    def where(marks: list[list[Any]], name: str, near: int) -> int | None:
-        """Where this sentence begins; if it is said several times, the one that was meant."""
-        return min((a for m, a, _ in marks if m == name), key=lambda a: abs(a - near), default=None)
-
-    async def place(name: str, key: str, words: list[tuple[str, float]], tts: str, s: dict[str, Any]) -> float:
-        """Where they were. The page may have changed since: then the same sentence."""
-        p = await asyncio.to_thread(Places(folder(), person(s)).get, name)
+    async def place(script: Script, s: dict[str, Any]) -> float:
+        """Where they were, in seconds. The page may have changed since: then the same sentence, or the same section."""
+        p, i, into = await asyncio.to_thread(reader.place, script, person(s))
         at = float(p.get("at") or 0)
-        if not at or p.get("key") == key:
+        if not at or p.get("key") == script.key:
             return at
-        store = sounds()
-        if not p.get("mark") or p["mark"] not in {_s.mark(t, tts) for t, _ in words} or not store.meta(p["key"]):
+        store = reader.sounds
+        if not i and not into or p.get("key") and not store.meta(p["key"]):
             return 0.0
-        store.want(key, name, words, tts)          # all but the new sentences is there already
+        store.want(script.key, script.name, script.said, script.voice)      # all but the new sentences is there already
         until = asyncio.get_running_loop().time() + FOUND_AGAIN_S
-        while (a := where(store.marks(key), p["mark"], int(at * BYTES_S))) is None:
+        while len(marks := store.marks(script.key)) <= i:
             if asyncio.get_running_loop().time() > until:
                 return 0.0
             await asyncio.sleep(0.05)
-        return round(a / BYTES_S + float(p.get("into") or 0), 2)
+        return round(marks[i][1] / BYTES_S + into, 2)
 
     @r.get("")
     async def state(page: str, s: dict = Depends(require_session)) -> dict[str, Any]:
-        p = await pages.get(page, s)
+        x = await reader.script(page, s)
+        p, words, tts, store = x.page, x.said, x.voice, reader.sounds
         if p.sound:
             return {"ok": True, "key": p.sound, "url": p.sound, "title": p.title, "seconds": None, "exact": True,
-                    "place": await place(page, p.sound, [], "", s)}
-        words = await said(p) if possible() else []
-        if sum(len(t.split()) for t, _ in words) < FEWEST:
+                    "place": await place(x, s)}
+        if not x.readable:
             return {"ok": False}
-        tts = _sounding()
-        key, store = _s.key_of(words, tts), sounds()
-        at = await place(page, key, words, tts, s)
+        key, at = x.key, await place(x, s)
         size, whole = store.size(key)
         if not whole:
             store.want(key, page, words, tts, all_=False)      # so that it begins at the tap
@@ -123,14 +84,14 @@ def build_router(require_session: Callable, pages: Pages, person: Callable[[dict
     async def sound(key: str, page: str, request: Request, n: int = 0, s: dict = Depends(require_session)) -> Response:
         if not _s.KEY_RE.fullmatch(key):
             raise HTTPException(404, "not found")
-        p, store = await pages.get(page, s), sounds()
+        p, store = await pages.get(page, s), reader.sounds
         if store.belongs(key, page):
             store.want(key, page, [], "")
         else:
-            words, tts = await said(p), _sounding()
-            if not possible() or p.sound or key != _s.key_of(words, tts):
+            x = await reader.script(page, s, p)
+            if not x.said or key != x.key:
                 raise HTTPException(404, "the page has changed")
-            store.want(key, page, words, tts)
+            store.want(key, page, x.said, x.voice)
         size, whole = store.size(key)
         if not 0 < n <= LONGEST or n % FRAME:
             if not whole:
@@ -149,7 +110,7 @@ def build_router(require_session: Callable, pages: Pages, person: Callable[[dict
         page, key, at = str(body.get("page") or ""), str(body.get("key") or ""), body.get("at")
         if not isinstance(at, (int, float)) or not math.isfinite(at) or not 0 <= at < 86400:
             raise HTTPException(400, "at: seconds")
-        p, store = await pages.get(page, s), sounds()
+        p, store = await pages.get(page, s), reader.sounds
         if key != p.sound and not (_s.KEY_RE.fullmatch(key) and store.belongs(key, page)):
             raise HTTPException(404, "not found")
         _voice.mark_activity()
@@ -159,16 +120,12 @@ def build_router(require_session: Callable, pages: Pages, person: Callable[[dict
             size, whole = store.size(key)
             answer = {"seconds": _s.seconds(size) if whole else None, "exact": whole, "made": _s.seconds(size)}
             if m := [m for m in store.marks(key) if m[1] <= at * BYTES_S]:
-                now |= {"mark": m[-1][0], "into": round(max(0.0, min(at, m[-1][2] / BYTES_S) - m[-1][1] / BYTES_S), 2)}
-        async with writing:
-            await asyncio.to_thread(Places(folder(), person(s)).save, page, now)
+                now |= {"mark": m[-1][0], "i": len(m) - 1, "into": round(max(0.0, min(at, m[-1][2] / BYTES_S) - m[-1][1] / BYTES_S), 2)}
+                x = await reader.script(page, s, p)
+                if x.key == key:                   # else this is the page as it was before
+                    now |= reader.marks_of(x, len(m) - 1)
+        await asyncio.to_thread(reader.save, person(s), page, now)
         return answer
 
-    def close() -> None:
-        for x in stores.values():
-            x.close()
-        if hasattr(says, "close"):
-            says.close()
-
-    r.close = close  # type: ignore[attr-defined]
+    r.close, r.reader = reader.close, reader  # type: ignore[attr-defined]
     return r

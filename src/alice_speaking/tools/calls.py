@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable
 
 from claude_agent_sdk import SdkMcpTool, tool
 
-PlaceCall = Callable[[str, str, bool], Awaitable[tuple[bool, str]]]
+PlaceCall = Callable[..., Awaitable[tuple[bool, str]]]
 HangUp = Callable[[], Awaitable[bool]]
 LearnVoice = Callable[[bool], Awaitable[dict[str, Any]]]
 
@@ -54,7 +54,10 @@ def build(*, place_call: PlaceCall, hang_up: HangUp, learn_voice: LearnVoice) ->
             "rings once, for up to a minute, and you are told if nobody answers. "
             "Once they pick up they hear `opening`; what they say then reaches you "
             "as messages in their console chat, so finish this turn right after "
-            "calling."
+            "calling.\n"
+            "To read them a page of the console, a published page or a review page for example, name it in "
+            "`read_page`: it is made while their phone rings and stands ready. Say in `opening` what you'll read "
+            "and that they only have to say \"go\"; then it starts, without you. They can stop it by speaking."
         ),
         input_schema={
             "type": "object",
@@ -74,6 +77,10 @@ def build(*, place_call: PlaceCall, hang_up: HangUp, learn_voice: LearnVoice) ->
                         "Has no effect unless somebody is talking to you. Default false."
                     ),
                 },
+                "read_page": {
+                    "type": "string",
+                    "description": "Only if they want something read to them: words of the page's title, or its id",
+                },
             },
             "required": ["person", "opening"],
         },
@@ -83,7 +90,8 @@ def build(*, place_call: PlaceCall, hang_up: HangUp, learn_voice: LearnVoice) ->
         if not opening:
             return _ok("Not called: say what they should hear first (`opening`).")
         ok, detail = await place_call(
-            str(args.get("person") or ""), opening, args.get("urgent") is True
+            str(args.get("person") or ""), opening, args.get("urgent") is True,
+            **({"read_page": page} if (page := str(args.get("read_page") or "").strip()) else {}),
         )
         if not ok:
             return _ok(f"Not called: {detail}.")

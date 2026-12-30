@@ -95,8 +95,17 @@ _ERRORS = {
     "unavailable": "calling isn't working right now (the console isn't connected to Signal)",
     "failed": "Signal couldn't place the call",
 }
+#: The page she wants to read to them (``read_page``).
+_NO_PAGE = {
+    "off": "reading pages to them isn't switched on",
+    "not_allowed": "they may not open the console's pages",
+    "not_found": "there is no page like that in the console. Try the words of its title",
+    "which": "several pages could be meant. Give the id of one",
+    "no_text": "there is nothing on that page that can be read out",
+}
+_NO_PAGE_ELSE = "that page can't be got at right now"
 #: Answers after which no phone has rung.
-_NOT_RUNG = frozenset({"not_allowed", "busy", "unavailable"})
+_NOT_RUNG = frozenset({"not_allowed", "busy", "unavailable", "no_page"})
 
 NOT_FROM_A_GROUP = "not from a group chat: somebody on the list has to ask you directly"
 
@@ -604,8 +613,9 @@ class Calls:
 
     # -- calling somebody --------------------------------------------------
 
-    async def place(self, person: str, opening: str, *, urgent: bool) -> tuple[bool, str]:
-        """Ring ``person`` once, if the running turn may."""
+    async def place(self, person: str, opening: str, *, urgent: bool, read_page: str = "") -> tuple[bool, str]:
+        """Ring ``person`` once, if the running turn may. ``read_page``: this page of the console stands ready
+        to be read to them when they pick up."""
         if not enabled(self._speaking):
             return False, "calls are switched off"
         turn = self._turn
@@ -636,12 +646,13 @@ class Calls:
             log.error("calls: %s can't be used, so nobody is rung: %s", self._folder / RINGS, e)
             return False, "you can't tell whether you have rung them already. Send a message instead"
         self._following.add(ring["at"])
-        ok, error = await self._ring(who, opening, ring)
+        ok, error = await self._ring(who, opening, ring, read_page)
         if ok:
             self.rung_last = who.id
             return True, spoken_name(who)
-        self._done(ring, None if error in _NOT_RUNG else "missed")
-        return False, _ERRORS[error]
+        code, _, why = error.partition(":")
+        self._done(ring, None if code in _NOT_RUNG else "missed")
+        return False, why or _ERRORS[code]
 
     def _rings(self) -> list[dict[str, Any]]:
         try:
@@ -676,13 +687,13 @@ class Calls:
         except (OSError, ValueError, KeyError, TypeError):
             log.exception("calls: couldn't note how the call went")
 
-    async def _ring(self, who: PrincipalRecord, opening: str, ring: dict[str, Any]) -> tuple[bool, str]:
+    async def _ring(self, who: PrincipalRecord, opening: str, ring: dict[str, Any], read_page: str = "") -> tuple[bool, str]:
         try:
             reader, writer = await asyncio.open_unix_connection(str(self._folder / BRIDGE))
         except OSError:
             return False, "unavailable"
         try:
-            writer.write(json.dumps({"op": "call", "to": who.id, "opening": opening}).encode() + b"\n")
+            writer.write(json.dumps({"op": "call", "to": who.id, "opening": opening, **({"read_page": read_page} if read_page else {})}).encode() + b"\n")
             await writer.drain()
             answer = json.loads(await asyncio.wait_for(reader.readline(), RING_TIMEOUT_S))
         except (OSError, ValueError, asyncio.TimeoutError):
@@ -691,6 +702,9 @@ class Calls:
         if not answer.get("ok"):
             writer.close()
             error = str(answer.get("error"))
+            if error == "no_page":
+                items = "".join(f"\n{x}" for x in answer.get("items") or ())
+                return False, f"no_page:{_NO_PAGE.get(str(answer.get('why')), _NO_PAGE_ELSE)}{items}"
             return False, error if error in _ERRORS else "failed"
         task = asyncio.create_task(self._follow(who, ring, reader, writer))
         self._tasks.add(task)

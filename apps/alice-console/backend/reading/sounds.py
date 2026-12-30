@@ -72,6 +72,8 @@ class Making:
         self.done = self.failed = False
         self.heard = False                     # somebody has tapped: make all of it
         self.wanted = time.monotonic()         # the latest one asked for is made first
+        self.asked: list[int] = []             # sentences wanted before their turn (somebody jumped there), the first one first
+        self.ahead: dict[str, bytes] = {}      # …and those that are made
         self._grew = asyncio.Event()
 
     def add(self, data: bytes) -> None:
@@ -125,6 +127,14 @@ class Sounds:
             return page in job.pages
         return page in ((self.meta(key) or {}).get("pages") or [])
 
+    def put(self, name: str, data: bytes) -> Path:
+        """A sound that was made elsewhere, for as long as it is being heard. Blocks."""
+        self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = self._file(_h("by hand", name, hashlib.sha256(data).hexdigest())[:40], "mp3")
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
+            fh.write(data)
+        return path
+
     # ─── making ───
 
     def want(self, key: str, page: str, said: list[tuple[str, float]], voice: str, *, all_: bool = True) -> None:
@@ -160,10 +170,13 @@ class Sounds:
         if not self._swept:
             self._swept = True
             await asyncio.to_thread(self._sweep)
-        while todo := [j for j in self._making.values() if j.heard or len(j.marks) < min(AHEAD, len(j.said))]:
-            job = max(todo, key=lambda j: (j.heard, j.wanted))
+        while todo := [j for j in self._making.values() if j.asked or j.heard or len(j.marks) < min(AHEAD, len(j.said))]:
+            job = max(todo, key=lambda j: (bool(j.asked), j.heard, j.wanted))
             try:
-                await self._next(job)
+                if job.asked:
+                    await self._ahead(job)
+                else:
+                    await self._next(job)
             except Exception as e:  # noqa: BLE001 — this page has no sound; the next one may
                 log.warning("reading: a page can't be read out (%s)", e if isinstance(e, RuntimeError) else type(e).__name__)
                 job.failed = True
@@ -171,6 +184,43 @@ class Sounds:
             if job.done or job.failed:
                 self._making.pop(job.key, None)
                 job.tell()
+
+    async def _ahead(self, job: Making) -> None:
+        """A sentence that isn't its turn yet."""
+        i = job.asked.pop(0)
+        name = mark(job.said[i][0], job.voice)
+        if i < len(job.marks) or name in job.ahead:
+            return
+        if not job.marks and not job.old:
+            job.old = await asyncio.to_thread(self._older, job)
+        old = job.old.get(name)
+        job.ahead[name] = old() if old else b""
+        if not job.ahead[name]:
+            job.ahead[name] = await self._voice.say(job.said[i][0], job.voice.partition("#")[0])
+        job.tell()
+
+    async def sentence(self, key: str, i: int) -> bytes:
+        """The sound of one sentence, without the silence before it. If it isn't made yet, it comes before
+        everything else. Of a sound that :meth:`want` was called for."""
+        while True:
+            job = self._making.get(key)
+            if job is None or i < len(job.marks):
+                _, a, b = self.marks(key)[i]       # IndexError: that sound failed, or has been cleared away
+                path = job.path if job else self._file(key, "mp3")
+                try:
+                    return await asyncio.to_thread(_cut, path, a, b)
+                except FileNotFoundError:
+                    if job is None or path == job.path:
+                        raise
+                    continue                       # it has just become whole, and has its final name
+            if data := job.ahead.get(mark(job.said[i][0], job.voice)):
+                return data
+            if i not in job.asked:
+                job.asked.append(i)
+                self._go()
+            await job.more()
+            if job.failed:
+                raise Failed
 
     async def _next(self, job: Making) -> None:
         """One more sentence; or all that an older sound of the same page has already."""
@@ -180,7 +230,7 @@ class Sounds:
             text, before = job.said[len(job.marks)]
             name = mark(text, job.voice)
             old = job.old.get(name)
-            data = old() if old else b""
+            data = job.ahead.get(name) or (old() if old else b"")
             fresh = not data
             if fresh:
                 data = await self._voice.say(text, job.voice.partition("#")[0])
@@ -190,7 +240,7 @@ class Sounds:
             at = job.size + len(quiet)
             job.marks.append([name, at, at + len(data)])
             job.add(quiet + data)
-            if fresh:
+            if fresh or job.asked:
                 break                              # somebody may want another page more
             await asyncio.sleep(0)
         if len(job.marks) == len(job.said):
@@ -277,6 +327,12 @@ class Sounds:
         if self._task:
             self._task.cancel()
         self._making.clear()
+
+
+def _cut(path: Path, a: int, b: int) -> bytes:
+    with open(path, "rb") as fh:
+        fh.seek(a)
+        return fh.read(b - a)
 
 
 def seconds(size: int) -> float:

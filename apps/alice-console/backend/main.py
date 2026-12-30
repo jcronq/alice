@@ -6827,7 +6827,8 @@ from .reading import pages as _read_pages, routes as _read_routes  # noqa: E402
 
 _READ_ROUTER = _read_routes.build_router(
     require_session,
-    _read_pages.Pages(_chat_client, _status_key, _NAV_ROUTER.page, _NAV_ROUTER.about_me, _NAV_ROUTER.model_notes, _REVIEW_ROUTER.item),
+    _read_pages.Pages(_chat_client, _status_key, _NAV_ROUTER.page, _NAV_ROUTER.about_me, _NAV_ROUTER.model_notes, _REVIEW_ROUTER.item,
+                      _NAV_ROUTER.pages),
     lambda s: _session_principal(s).id,
 )
 app.include_router(_READ_ROUTER)
@@ -7050,6 +7051,27 @@ async def _lately(who: Any, before: float) -> tuple[str, str]:
     return said, jobs
 
 
+def _signed_in(thread: str | None) -> dict[str, Any] | None:
+    """What a session of theirs would be, if they may open pages here; else ``None``. Looked up now: somebody
+    who has been removed or demoted since the call began gets nothing any more."""
+    ps = _principals_map()
+    p = _principals.primary(ps) if thread is None else ps.get(thread)
+    if p is None or thread is not None and p.primary:
+        return None
+    try:
+        s = {"p": p.id, "role": p.role, "u": _load_auth_for(p)["username"]}
+    except (OSError, ValueError, KeyError):
+        return None
+    return s if _principals.route_allowed(s, "GET", "/api/read") else None
+
+
+def _pages_of(who: Any) -> Any:
+    """The pages that can be read to somebody on a call or in a conversation (backend/playing/pages.py)."""
+    from .playing.pages import Shelf
+
+    return Shelf(_READ_ROUTER.reader, lambda: _signed_in(who.thread), _whose_words(who.thread))
+
+
 async def _post_call_message(text: str, thread: str | None, client_id: str, about: dict) -> None:
     who, about = about.get("who") or {}, {k: v for k, v in about.items() if k != "who"}
     if not await _calls_known():           # it can be restarted during a call, too
@@ -7079,7 +7101,7 @@ async def _start_calls() -> None:
     _CALLS = bridge = Bridge(CALLS_DIR, Deps(
         post=_post_call_message, chat_log=_chat_log_of, server_ready=_calls_known, live=_live_answer,
         quick_ready=_quick_known, about_her=_public_soul_page, about_us=_own_soul_page, lately=_lately,
-        kept=_KEPT, whose=_whose_words, changed=_chat_changed,
+        kept=_KEPT, whose=_whose_words, changed=_chat_changed, pages=_pages_of,
     ))
     _PUSH.heard = bridge.heard
     _CALLS_TASK = asyncio.create_task(bridge.run())

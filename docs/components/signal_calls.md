@@ -48,6 +48,8 @@ to the rest:
 
 - Only people on the list can ask for a call, and only for one to themselves. The
   owner can also have her call others on the list. Nobody can from a group chat.
+- To read somebody a page of the console she names it in `read_page`. It is made while their phone rings, and "go" starts it; for a page
+  that isn't there, or that they may not open, no phone rings. See [conversation_audio.md](conversation_audio.md#pages-of-the-console).
 - During quiet hours (23:00 to 08:00 Eastern unless `quiet_hours` says otherwise)
   she calls only for an emergency, or when the person talking to her asks to be
   called right now. In a turn nobody is talking in, such as a thought of her own

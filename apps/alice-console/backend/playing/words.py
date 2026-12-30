@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Callable
 
 _LEAD = (r"(?:(?:ok|okay|alright|all right|right|so|now|well|and|then|yes|yeah|yep|sure|please|thanks|thank you|hey|"
          r"alice|great|cool|good|fine|got it|you can|you may|can you|could you|would you|let s|just|uh|um|i m back|"
          r"no i said|i said|i mean|i meant) )*")
-_THING = r"(?:audio ?book|book|story|music|song|album|record(?:ing)?|playback|chapter)"
+_THING = r"(?:audio ?book|book|story|music|song|album|record(?:ing)?|playback|chapter|page|section|document)"
 _TAIL = (rf"(?: (?:it|on|with|to|of|the|my|our|that|this|{_THING}|reading|playing|listening|again|now|please|from there|then|"
          r"where (?:it|we|you|i) (?:stopped|left off|were|was)|from where (?:it|we|you|i) (?:stopped|left off|were|was)|alice|thanks|thank you|a bit))*")
 _GO = r"(?:go on|go ahead|carry on|continue|resume|unpause|keep going|keep (?:reading|playing)|read on|play on|play|(?:start|put) (?=.*\b(?:again|back on)\b))"
@@ -49,15 +50,26 @@ _BACK = r"(?:go back|skip back(?:wards?)?|jump back|back up|back|rewind(?: it)?|
 _ON = r"(?:skip(?: ahead| forwards?)?|jump (?:ahead|forwards?)|go forwards?|fast forward|forwards?|ahead)"
 _SEEK = re.compile(rf"{_LEAD}(?:(?P<back>{_BACK})|(?P<on>{_ON}))(?: by)?(?: (?P<far>{_FAR}))?(?: (?:in|of) the {_THING})?(?: (?:please|alice|thanks|thank you|again))*")
 _CHAPTER = re.compile(rf"{_LEAD}(?:(?:go|skip|jump|play|start|begin|read|back|ahead|forward|on) )*(?:to )?(?:the |this )?"
-                      r"(?P<which>next|previous|last|same)? ?(?:chapter|track|song)(?P<over> (?:over|again|from the (?:start|beginning)|over again))?"
+                      r"(?P<which>next|previous|last|same)? ?(?:chapter|track|song|section|heading)(?P<over> (?:over|again|from the (?:start|beginning)|over again))?"
                       r"(?: (?:please|alice|again|thanks|thank you))*")
+
+
+#: On a page with headings: "go to the decisions".
+_TO = re.compile(rf"{_LEAD}(?:(?:let s |i want to |i d like to )?(?:go|skip|jump|move|get|take me)(?: (?:back|ahead|forward|over|straight|right|on))?|back|read(?: me)?|continue|go on)"
+                 r" (?:to|with|at|from) (?:the )?(?:(?:section|part|heading|bit)(?: (?:about|on|with|called|named))? (?:the )?)?(?P<what>.+?)(?: (?:section|part|heading|bit))?"
+                 r"(?: (?:please|alice|now|thanks|thank you))*")
+_START_OVER = re.compile(rf"{_LEAD}(?:(?:go|jump|start|read|take me|back)(?: (?:back|it|again|over))*(?: (?:to|from|at))? (?:the )?(?:very )?(?:beginning|start|top)|start (?:it )?over)"
+                         r"(?: of (?:the |this )?(?:page|document|review))?(?: (?:please|alice|again|thanks))*")
+#: She has called to read something to them, and it stands ready.
+_READ_IT = re.compile(rf"{_LEAD}(?:(?:start|begin) reading(?: it)?|read(?: (?:it|that|away|the page))?(?: to me)?|(?:i m |i am |we re )?(?:all )?(?:ready|set)|shoot|fire away|let s (?:go|hear it|do it|start)|begin){_POLITE}")
 
 
 @dataclass(frozen=True)
 class Wish:
     do: str                                    # resume | pause | seek | again | next | sure (did they say go?)
     by_s: float = 0.0
-    chapter: int | None = None                 # +1, -1, 0: this one from its beginning
+    to_s: float | None = None                  # from the beginning
+    chapter: int | str | None = None           # +1, -1, 0: this one from its beginning; of a page also words of a heading
     more: bool = False                         # …and they have said something about the last one
 
 
@@ -96,6 +108,24 @@ def next_one(text: str, *, she_said: str, first: bool, asked: bool = False) -> W
     if sep and "?" not in text and re.search(r"\w", before) and len(t) < 90 and _THEN.fullmatch(_plain(last)):
         return Wish("next", more=True)
     return None
+
+
+def to_section(text: str, meant: Callable[[str], int | None]) -> Wish | None:
+    """"Go to the decisions", if there is such a heading (``meant``), and "back to the beginning"."""
+    t = _plain(text)
+    if "?" in text and not re.match(r"(?:alice )?(?:can|could|would|will) you ", t) or len(t) > 120:
+        return None
+    if _START_OVER.fullmatch(t):
+        return Wish("seek", to_s=0.0)
+    if (m := _TO.fullmatch(t)) and meant(m["what"]) is not None:
+        return Wish("seek", chapter=m["what"])
+    return None
+
+
+def go(text: str) -> bool:
+    """A page stands ready that she has called to read to them. Do they say that she may begin?"""
+    t = _plain(text)
+    return bool(_READY.fullmatch(t) or _YES.fullmatch(t) or _READ_IT.fullmatch(t) or _RESUME.fullmatch(t)) and "?" not in text
 
 
 def _plain(text: str) -> str:
