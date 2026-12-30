@@ -21,6 +21,8 @@ only knows after a vowel: "p{ˈʌ}f6" is the end of "puff".
 Why the brackets: Kokoro opens its mouth on every "m" that stands alone, and it sounds like "ma",
 "um" or "mama". Held by the model itself, an "m" keeps the melody of its sentence, and what is
 over 430 Hz, which a closed mouth doesn't let out, is taken away for just that word.
+
+A word that is said two ways, "I live here" and "it's live", is by_context.py's, unless it stands in a list.
 """
 from __future__ import annotations
 
@@ -29,6 +31,8 @@ import logging
 import re
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
+
+from . import by_context
 
 log = logging.getLogger("alice-console.say_as")
 
@@ -117,6 +121,7 @@ class Words:
     def phonemes(self, text: str, phonemize: Callable[[str], str]) -> tuple[str, list[Sound]]:
         """What Kokoro gets, and what is to be done to each word in it that has a MARK."""
         text, own = self.respelt(text)
+        espeak, phonemize = phonemize, lambda t: by_context.phonemes(t, espeak)      # "live", "read": as they're meant
         out = phonemize(text)
         if not own:
             return out, []

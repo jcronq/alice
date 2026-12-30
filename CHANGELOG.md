@@ -93,6 +93,8 @@ features, and the first one when an update needs real work from you.
 - **Alice's voice says "mm", "mm-hm", "hm", "shh" and "pff" as sounds.** It used to spell them ("em-em"). "5 mm" is
   now "five millimeters", and "hitchhiker" has its long i. If she says another word wrong, you can teach her without a
   restart: `apps/alice-console/scripts/say-as.sh aimax1 hitchhiker hitch-hiker`. See `docs/components/say_as.md`.
+- **Alice's voice says "live", "read", "close" and some 130 other such words the way they are meant**: "I live here"
+  and "it's live", "I read it" and "to read". It got about one in four of them wrong.
 
 ### What changes for you
 
