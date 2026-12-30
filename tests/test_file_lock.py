@@ -331,6 +331,9 @@ class Box:
         self.states[rid] = "used"
         return SimpleNamespace(payload=q["payload"], text=q["text"], files=q["files"], folder=self.folder / rid)
 
+    def open_ones(self) -> list[Any]:
+        return [SimpleNamespace(id=r, kind=q["kind"]) for r, q in self.asked.items() if self.states[r] == "open"]
+
     def withdraw(self, rid: str) -> None:
         if self.states[rid] == "open":
             self.states[rid] = "withdrawn"
@@ -365,7 +368,10 @@ def test_the_question_in_the_app(tmp_path, monkeypatch, which):
         box, say, tell = which(tmp_path, w)
         w.lock._box = box
         monkeypatch.setattr(file_lock.asyncio, "sleep", lambda s: sleep(min(s, 0.01)))
+        old, others = [box.ask(kind=k, title="May I?", does="It goes.", text="", files=[str(w.paper)], payload={}, minutes=60, look_first=True).id for k in ("file-lock", "mail")]
         watching = asyncio.create_task(w.lock.watch())
+        await sleep(0.1)
+        assert (box.state(old), box.state(others)) == ("withdrawn", "open")      # left over from before a restart
 
         async def ask() -> Any:
             assert "has been asked" in (await w.file(message="hi"))["error"]["message"]

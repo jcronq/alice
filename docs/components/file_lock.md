@@ -34,7 +34,7 @@ signal-cli isn't started, and with nobody named no file goes to anybody.
 - Approve in the app (`core.approvals`), if title, sentence, words, file and recipient shown there are the ones the lock wrote. If the question is in both places, the first
   answer counts. A yes that only the daemon has heard doesn't.
 - It is for those bytes and that recipient, once, for 24 hours. If somebody has joined the group since the question, it isn't sent.
-- After a restart no question is open any more, and a yes to an old one does nothing. The *Sent to …* is missing then.
+- After a restart no question is open any more. In the app they are gone; a yes to an old one on Signal does nothing, and the *Sent to …* is missing.
 
 ## What is refused altogether
 

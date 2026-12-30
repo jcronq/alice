@@ -323,6 +323,12 @@ class FileLock:
 
     async def watch(self) -> None:
         """His answers in the app, and who has to be asked on Signal after all."""
+        if self._box is not None:
+            # Questions from before a restart: their files are gone, so a yes would do nothing.
+            with contextlib.suppress(Exception):
+                for old in await asyncio.to_thread(self._box.open_ones):
+                    if old.kind == RPC_ID and not any(h.request == old.id for h in self._open.values()):
+                        await asyncio.to_thread(self._box.withdraw, old.id)
         while True:
             await asyncio.sleep(2)
             self._sweep()
