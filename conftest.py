@@ -34,7 +34,8 @@ if _MARK not in os.environ:                    # else one of pytest-xdist's proc
     # Her face, a little screen in the house, whose address is built in.
     os.environ["ALICE_FACE_URL"] = ""
 
-# What is hers can't be opened, called or connected to, from here or from a child process.
+# What is hers can't be opened, called or connected to, from here or from a child process,
+# and the paths of her state in our code point into the empty home.
 _GUARD = str(Path(__file__).resolve().parent / "tests" / "live_guard")
 if _GUARD not in os.environ.get("PYTHONPATH", "").split(os.pathsep):
     os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [_GUARD, os.environ.get("PYTHONPATH")]))
@@ -48,8 +49,10 @@ if getattr(sys.modules.get("sitecustomize"), "ROOT", None) is None:       # else
 def _no_live_state():
     """A test that tries to touch the running Alice fails, though the attempt was refused and
     the code took it calmly (``tests/live_guard/sitecustomize.py``)."""
-    tried = sys.modules["sitecustomize"].record()
-    tried.unlink(missing_ok=True)
+    guard = sys.modules["sitecustomize"]
+    # What the code takes for her state, and what was tried: empty for each test.
+    shutil.rmtree(guard.own(), ignore_errors=True)
+    tried = guard.record()
     yield
     if tried.exists():
         what = sorted(set(tried.read_text().splitlines()))
