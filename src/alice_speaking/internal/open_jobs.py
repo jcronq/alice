@@ -12,6 +12,7 @@ Of a job begun in a private conversation neither name nor brief is kept, only th
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import logging
@@ -159,6 +160,11 @@ def _write(path: pathlib.Path, text: str) -> None:
     with open(tmp, "w", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
         f.write(text)
     os.replace(tmp, path)
+
+
+def again(daemon: Any, event: Any) -> None:
+    """The turn with the news broke off. (If the daemon ends meanwhile, the next one finds the files.)"""
+    asyncio.get_running_loop().call_later(AGAIN_S, daemon._queue.put_nowait, event)
 
 
 def prompt(event: Any) -> str:

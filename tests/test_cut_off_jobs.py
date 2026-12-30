@@ -137,6 +137,22 @@ def test_a_turn_that_breaks_off_gets_it_again(home, monkeypatch, how) -> None:
     asyncio.run(go())
 
 
+def test_another_restart_during_that_turn_and_she_hears_of_it_after_it(home) -> None:
+    def dies(_d) -> None:
+        raise asyncio.CancelledError
+
+    async def go() -> None:
+        await begin(home.daemon, BRIEF)
+        await cut(home.daemon)
+        restarted(home)
+        with pytest.raises(asyncio.CancelledError):
+            await hears(home, dies)
+        restarted(home)
+        assert len(await hears(home)) == 1
+
+    asyncio.run(go())
+
+
 def test_jobs_of_different_people_are_told_apart(home) -> None:
     async def go() -> list[str]:
         await begin(home.daemon, "Count the boats.")

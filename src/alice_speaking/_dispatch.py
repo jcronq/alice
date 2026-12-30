@@ -14,7 +14,6 @@ class scope changed.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import datetime
 import logging
@@ -2442,17 +2441,19 @@ async def handle_background_task_complete(
                     )
                 ),
             )
+        if cut_off and getattr(ctx.turn_runner, "clean_end", True) is not False:
+            ctx._open_jobs.over(event.handle.split(", "))
+        elif cut_off:
+            open_jobs.again(ctx, event)
     except Exception as exc:  # noqa: BLE001
         log.exception(
             "background_task completion turn failed for handle %s",
             event.handle,
         )
         error = f"{type(exc).__name__}: {exc}"
+        if cut_off:
+            open_jobs.again(ctx, event)
     finally:
-        if cut_off and error is None and getattr(ctx.turn_runner, "clean_end", True) is not False:
-            ctx._open_jobs.over(event.handle.split(", "))
-        elif cut_off:
-            asyncio.get_running_loop().call_later(open_jobs.AGAIN_S, ctx._queue.put_nowait, event)
         ctx._activity_origin = prev_origin
         ctx.events.emit(
             "background_task_turn_end",
