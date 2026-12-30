@@ -294,7 +294,7 @@ KNOWN_CREDENTIALS = [
     "ALICE_BRAIN_API_KEY",
 ]
 
-SESSION_COOKIE = "alice_console_session"
+SESSION_COOKIE = _parts.cookie_name("alice_console_session", AUTH_FILE)
 SESSION_TTL_SECONDS = 30 * 24 * 3600  # 30 days
 
 # ─── inference monitor ───
@@ -2623,7 +2623,9 @@ SPENDLOG_REFRESH_S = 5.0
 # state — it reads no URL params besides ?page= — so there is no
 # per-request deep link. We open the Logs tab and the frontend copies the
 # request id to the clipboard for pasting into that filter.
-LITELLM_UI_LOGS_URL = "http://10.20.30.177:4000/ui/?page=logs"
+# The address a browser reaches it at; empty: no links.
+LITELLM_UI_URL = os.environ.get("ALICE_CONSOLE_LITELLM_UI_URL", "").strip().rstrip("/")
+LITELLM_UI_LOGS_URL = f"{LITELLM_UI_URL}/ui/?page=logs" if LITELLM_UI_URL else ""
 SPENDLOG_DISPLAY_ROWS = 20
 SPENDLOG_MATCH_WINDOW_S = 15.0
 SPENDLOG_GROUP_GAP_S = 8.0
@@ -2647,7 +2649,7 @@ LLM_PROXY_URL = os.environ.get(
     "ALICE_CONSOLE_LLM_PROXY_URL", f"http://{_SPENDLOG_DEFAULT_HOST}:4100"
 ).strip().rstrip("/")
 LLM_PROXY_PUBLIC_URL = os.environ.get(
-    "ALICE_CONSOLE_LLM_PROXY_PUBLIC_URL", "http://10.20.30.177:4100"
+    "ALICE_CONSOLE_LLM_PROXY_PUBLIC_URL", ""
 ).strip().rstrip("/")
 LLM_PROXY_REFRESH_S = 2.0
 # pi provider id for the proxy in pi-models.json (renamed from "litellm" at cutover, 2026-12-17).

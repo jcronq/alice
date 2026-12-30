@@ -55,7 +55,7 @@
     for (const id of ["tasksFoot", "usageRow"]) { const n = document.getElementById(id); if (n) new MutationObserver(quiet).observe(n, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] }); }
     if (app.sign_in_missing) {
       const how = el("p", "muted", "On the computer she runs on, type: ");
-      how.append(el("code", "", "~/alice/install.sh"), " It takes you to the sign-in and leaves the rest as it is. What you write to her meanwhile isn't lost.");
+      how.append(el("code", "", "~/alice/install.sh"), el("br"), "It takes you to the sign-in and leaves the rest as it is. What you write to her meanwhile isn't lost.");
       const close = note("Alice can't answer yet: she has no sign-in for the AI model.", how);
       const look = setInterval(async () => {
         try {

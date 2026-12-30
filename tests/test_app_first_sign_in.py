@@ -159,6 +159,21 @@ def test_pages_name_nobody(app) -> None:
         assert "/home.css" in html and 'voice-url="' not in html          # no buttons for what is off
 
 
+def test_two_apps_on_one_computer_keep_their_sign_ins_apart(tmp_path, monkeypatch) -> None:
+    one, two = tmp_path / "one/auth.json", tmp_path / "two/auth.json"
+    assert parts.cookie_name("c", one) == "c" and not one.parent.exists()          # the author's consoles
+    monkeypatch.setattr(parts, "PARTS", SHOWN)
+    a, b = parts.cookie_name("c", one), parts.cookie_name("c", two)
+    assert a != b and re.fullmatch(r"c_[0-9a-f]{8}", a)
+    one.write_text("{}")
+    assert parts.cookie_name("c", one) == a                                        # after a restart
+    had_an_owner = tmp_path / "auth.json"
+    had_an_owner.write_text("{}")
+    assert parts.cookie_name("c", had_an_owner) == "c"                             # an update signs nobody out
+    one.with_name("cookie-id").write_text("x; Path=/")
+    assert parts.cookie_name("c", one) == "c"
+
+
 def test_the_authors_consoles_are_as_before(app, monkeypatch) -> None:
     monkeypatch.setattr(parts, "PARTS", None)
     html = client().get("/login").text

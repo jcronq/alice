@@ -10,10 +10,13 @@ services:
   alice:
     environment:
       ALICE_APP_CONTROL: "1"
+      # The app has no Secrets page yet; src/core/secret_net.py doesn't send anybody there.
+      ALICE_SECRETS_PAGE: "off"
 
   status-site:
     environment:
       ALICE_OWNER_NAME: "${ALICE_OWNER_NAME:-}"
+      ALICE_SECRETS_PAGE: "off"
 
   app:
     image: ${ALICE_IMAGE:-alice:latest}

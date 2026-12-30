@@ -20,6 +20,7 @@ import ipaddress
 import logging
 import os
 import re
+import secrets
 import time
 from pathlib import Path
 from types import ModuleType
@@ -72,6 +73,24 @@ def home() -> bool:
 
 def has(part: str) -> bool:
     return PARTS is None or part in PARTS
+
+
+def cookie_name(name: str, auth_file: Path) -> str:
+    """The session cookie's name. Browsers keep cookies by host and not by port, so two owners' apps
+    on one computer would sign each other out: each has a name of its own, from a file beside
+    ``auth.json``. One that had an owner before there was such a file keeps the plain name, and so
+    everybody stays signed in."""
+    if PARTS is None:
+        return name
+    path = auth_file.with_name("cookie-id")
+    try:
+        if not path.exists() and not auth_file.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(secrets.token_hex(4) + "\n")
+        own = path.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return name
+    return f"{name}_{own}" if re.fullmatch(r"[0-9a-f]{8}", own) else name
 
 
 def address() -> str:

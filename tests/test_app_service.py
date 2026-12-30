@@ -67,6 +67,13 @@ def test_the_parts_it_shows_exist() -> None:
     assert not {"inference", "secrets", "model-notes", "swipe", "move", "calls"} & set(shown)
 
 
+def test_who_writes_to_her_knows_there_is_no_secrets_page() -> None:
+    """The two containers in which src/core/secret_net.py writes its note."""
+    services = yaml.safe_load((REPO / "sandbox/docker-compose.app.yml").read_text())["services"]
+    for name in ("alice", "status-site"):
+        assert services[name]["environment"]["ALICE_SECRETS_PAGE"] == "off", name
+
+
 @pytest.mark.parametrize("line, prefix", [("", ""), ("ALICE_PORTS=local\n", "127.0.0.1:")])
 def test_ports_without_a_sign_in(box, line, prefix) -> None:  # noqa: F811
     settings(box, line)

@@ -171,3 +171,22 @@ echo hello from alice
     done = subprocess.run(["bash", "-euo", "pipefail", "-c", f'{hello}\nhello; echo "$rc $reply"'], text=True, timeout=30,
                           capture_output=True, env={"PATH": os.environ["PATH"], "ALICE_ROOT": str(tmp_path), "ALICE_HELLO_PAUSE": "0"})
     assert done.stdout.strip() == ("0 hello from alice" if code == 0 else "3"), done.stderr
+
+
+def test_broken_off_at_the_sign_in_it_still_is_a_new_install(box) -> None:
+    """The second run found alice.env, took the install for an old one and left out the app."""
+    shutil.copytree(REPO / "templates", box.root / "templates")
+    shutil.copy(REPO / "install.sh", box.root)
+    text = (box.root / "install.sh").read_text()
+    begin, end = text.index('step "Setting up Alice\'s mind"'), text.index("# ---- 3. Claude authentication")
+    app, done = text.index('if [ "$NEW_INSTALL" = 1 ]; then'), text.index("# ---- 5. bring up the sandbox")
+    start = f"""set -euo pipefail; ALICE_ROOT=$PWD; ENV_FILE=$HOME/.config/alice/alice.env
+step() {{ :; }}; ok() {{ :; }}; info() {{ :; }}
+{text[begin:end]}
+echo "new: $NEW_INSTALL"
+"""
+    first = box(start)                                            # closed at the sign-in
+    assert "new: 1" in first.stdout, first.stderr
+    again = box(start + "ask() { echo Robin; }\nwrite_var_to_env() { echo \"$1=$2\"; }\n" + text[app:done])
+    assert "new: 1" in again.stdout and "ALICE_APP=on" in again.stdout, again.stderr
+    assert "new: 0" in box(start).stdout                          # all done: an update is no new install
