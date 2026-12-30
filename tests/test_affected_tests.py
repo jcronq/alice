@@ -217,7 +217,9 @@ def test_long_tests_begin_first(monkeypatch, tmp_path):
     monkeypatch.setenv("ALICE_TEST_TOOK", str(tmp_path / "took"))
     import long_tests_first
 
-    names = ["a", "b", "c", "d", "e"]
-    assert long_tests_first.order(names, {"d": 9.0, "b": 50.0, "gone": 99.0}) == [1, 0, 3, 2, 4]
-    assert long_tests_first.order(names, {}) == [0, 1, 2, 3, 4]
-    assert long_tests_first.order(["x", "y"], {"x": 1, "y": 2}) == [1, 0]
+    names = ["a", "b", "c", "d", "e"]                    # two processes: two tests, and three
+    assert long_tests_first.order(names, {"d": 60.0, "b": 90.0, "gone": 99.0}, 2) == [1, 0, 3, 2, 4]
+    assert long_tests_first.order(names, {}, 3) == [0, 1, 2, 3, 4]
+    everything_long = long_tests_first.order(names, dict.fromkeys(names, 60.0), 2)
+    assert sorted(everything_long) == [0, 1, 2, 3, 4]
+    assert long_tests_first.order(names, {"a": 60.0}, 8) and long_tests_first.order([], {}, 8) == []

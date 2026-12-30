@@ -152,10 +152,10 @@ def pytest(files: list[str], env: dict[str, str]) -> tuple[int, str]:
         before = json.loads(durations.read_text()) if durations.exists() else {}
         known.write_text(json.dumps(before))
         env = env | {"PYTHONPATH": str(ROOT / "scripts"), "ALICE_TEST_KNOWN": str(known), "ALICE_TEST_TOOK": str(took)}
-        # Shared out by test and one at a time, not by file: one file holds a fifth of all the work.
+        # Shared out by test, not by file: one file holds a fifth of all the work.
         p = subprocess.Popen(in_env("python", "-m", "pytest", "-q", "-rsfE", "-p", "no:cacheprovider", "-W", "ignore",
-                                    "-p", "long_tests_first", "-n", str(PROCESSES), "--dist", "load",
-                                    "--maxschedchunk", "1", "--durations=10", *files),
+                                    "-p", "long_tests_first", "-n", str(PROCESSES), "--dist", "worksteal",
+                                    "--durations=10", *files),
                              cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
         last = ""
         for line in p.stdout:

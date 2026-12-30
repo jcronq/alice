@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import pathlib
+import re
 import signal
 import socket
 import subprocess
@@ -42,10 +43,15 @@ def garden(tmp_path):
     return top
 
 
+def _mine(text: str) -> str:
+    """``sleep 71.3`` as only this run says it: others may test the same meanwhile."""
+    return re.sub(r"\b(7[1-6])\.(?=\d)", rf"\1.{os.getpid():07d}", text)
+
+
 def _run(garden: pathlib.Path, command: str, *, code: bool = False, seconds: float = 20, **more) -> Ran:
     programs = [*shell.PROGRAMS, sys.executable] if code else shell.PROGRAMS
     places = [str(garden), sys.base_prefix, sys.prefix] if code else [str(garden)]
-    ran = asyncio.run(Shell(places, programs=programs, **more).run(command, str(garden), seconds))
+    ran = asyncio.run(Shell(places, programs=programs, **more).run(_mine(command), str(garden), seconds))
     assert ran is not None
     return ran
 
@@ -59,7 +65,7 @@ def _python(garden: pathlib.Path, code: str, **more) -> Ran:
             except OSError as e: return errno.errorcode[e.errno]
             return "DONE"
     """
-    source = textwrap.dedent(head) + textwrap.dedent(code)
+    source = textwrap.dedent(head) + textwrap.dedent(_mine(code))
     return _run(garden, f"{sys.executable} -IBSc '{source}'", code=True, **more)
 
 
@@ -234,7 +240,7 @@ def test_other_processes_are_out_of_reach(garden, monkeypatch) -> None:
 
 
 def _alive(mark: str) -> list[int]:
-    out = []
+    mark, out = _mine(mark), []
     for p in pathlib.Path("/proc").iterdir():
         try:
             if p.name.isdigit() and (p / "cmdline").read_text().startswith(f"sleep\0{mark}") and "State:\tZ" not in (p / "status").read_text():
@@ -268,7 +274,7 @@ def test_nothing_outlives_the_turn(garden) -> None:
     code = f"""
 import asyncio
 from eval.pi_shadow.shell import Shell
-asyncio.run(Shell([{str(garden)!r}]).run("sleep 72.41", {str(garden)!r}))
+asyncio.run(Shell([{str(garden)!r}]).run({_mine("sleep 72.41")!r}, {str(garden)!r}))
 """
     asking = subprocess.Popen([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
     until = time.time() + 30
@@ -438,7 +444,7 @@ def test_command_lines_are_shown_without_secrets_or_talk() -> None:
 
 
 def _request(garden: pathlib.Path, command: str, **more) -> dict:
-    box = Shell([str(garden)])
+    box, command = Shell([str(garden)]), _mine(command)
     return {"places": [str(garden)], "programs": box._programs, "cwd": str(garden), "env": box._env,
             "command": command, "prelude": box._prelude(command), "seconds": 20, **more}
 

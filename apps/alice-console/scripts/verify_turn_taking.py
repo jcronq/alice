@@ -62,10 +62,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import math
 import os
-import random
-import struct
 import sys
 import tempfile
 import time
@@ -132,32 +129,29 @@ RUNS = [n + tail for n in CASES for tail in (("", "-iphone") if n in IPHONE_TOO 
 
 
 def make_wav(path: Path, bursts: list[tuple[float, float, float]], rate: int = 48000) -> None:
-    rnd = random.Random(7)
-    frames = bytearray()
-    ph = 0.0
-    for i in range(int(rate * PERIOD_S)):
-        t_abs = i / rate
-        s = rnd.uniform(-1, 1) * 0.002
-        for at, ln, gain, *kind in bursts:
-            if at <= t_abs < at + ln:
-                t = t_abs - at
-                edge = min(1.0, t / 0.03, (ln - t) / 0.03)
-                if kind and kind[0] == "clatter":  # broadband crash: loud, but not speech-shaped
-                    s += 0.35 * edge * math.exp(-3 * t) * rnd.uniform(-1, 1)
-                    continue
-                if kind and kind[0] == "squeal":   # a warbling ~3.4 kHz tone (fake VAD: not speech)
-                    ph += 2 * math.pi * (3400 * (1 + 0.05 * math.sin(2 * math.pi * 6 * t))) / rate
-                    s += 0.25 * edge * math.sin(ph)
-                    continue
-                ph += 2 * math.pi * (140 + 25 * math.sin(2 * math.pi * 0.7 * t)) / rate
-                env = 0.55 + 0.45 * math.sin(2 * math.pi * 4.0 * t) ** 2
-                s += 0.22 * gain * env * edge * sum(math.sin(k * ph) / k for k in range(1, 9))
-        frames += struct.pack("<h", int(max(-1, min(1, s)) * 32767))
+    import numpy as np  # noqa: PLC0415
+
+    rng = np.random.default_rng(7)
+    t_abs = np.arange(int(rate * PERIOD_S)) / rate
+    s = rng.uniform(-1, 1, len(t_abs)) * 0.002
+    for at, ln, gain, *kind in bursts:
+        now = (at <= t_abs) & (t_abs < at + ln)
+        t = t_abs[now] - at
+        edge = np.minimum(1.0, np.minimum(t, ln - t) / 0.03)
+        if kind and kind[0] == "clatter":    # broadband crash: loud, but not speech-shaped
+            s[now] += 0.35 * edge * np.exp(-3 * t) * rng.uniform(-1, 1, len(t))
+        elif kind and kind[0] == "squeal":   # a warbling ~3.4 kHz tone (fake VAD: not speech)
+            ph = np.cumsum(2 * np.pi * 3400 * (1 + 0.05 * np.sin(2 * np.pi * 6 * t)) / rate)
+            s[now] += 0.25 * edge * np.sin(ph)
+        else:
+            ph = np.cumsum(2 * np.pi * (140 + 25 * np.sin(2 * np.pi * 0.7 * t)) / rate)
+            env = 0.55 + 0.45 * np.sin(2 * np.pi * 4.0 * t) ** 2
+            s[now] += 0.22 * gain * env * edge * sum(np.sin(k * ph) / k for k in range(1, 9))
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(rate)
-        w.writeframes(bytes(frames))
+        w.writeframes((np.clip(s, -1, 1) * 32767).astype("<i2").tobytes())
 
 
 DRAFTS: list[dict] = []      # what the stream has to say, for whoever listens
