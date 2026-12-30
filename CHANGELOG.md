@@ -33,6 +33,9 @@ features, and the first one when an update needs real work from you.
 
 ### What's new
 
+- **In a conversation her words appear as she says them,** like a live transcript, not before. If you interrupt her, they stop where her voice stopped; when the
+  conversation is over, the chat has all of the answer, as always. If the sound fails, the text comes all the same. In the phone app too, with its next
+  install, and there the conversation screen is empty again afterwards. See `docs/components/words_as_spoken.md`.
 - **Meals, workouts, weights and reminders you tell Alice are kept with what you said.** In `memory/events.jsonl` they often had nothing but
   `note_type: fleeting`; the text stood only in the daily. Now an event has the text, the fields you gave (calories, minutes, pounds), whose it is, and the
   time it happened. Older events stay as they are: `scripts/count_empty_events.py` counts them and says how many the dailies could fill again.
