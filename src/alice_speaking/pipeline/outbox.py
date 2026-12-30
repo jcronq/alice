@@ -81,11 +81,18 @@ class OutboxRouter:
         self._quiet_queue = quiet_queue
         self._speaking_cfg = speaking_cfg
         self._check = check
+        self._closed: Optional[Callable[[], Exception]] = None
 
     def with_check(self, check: Check) -> "OutboxRouter":
         """The same way out, for another turn with a check of its own."""
         new = copy.copy(self)
         new._check = check
+        return new
+
+    def closed(self, why: Callable[[], Exception]) -> "OutboxRouter":
+        """A way out through which nothing goes, also nothing ``cleared``."""
+        new = copy.copy(self)
+        new._closed = why
         return new
 
     # ------------------------------------------------------------------
@@ -124,6 +131,8 @@ class OutboxRouter:
         ``<transport>_send`` event after delivery (or
         ``quiet_queue_enter`` when held).
         """
+        if self._closed is not None:
+            raise self._closed()
         transport = self.transport_for(channel.transport)
         if transport is None:
             raise RuntimeError(

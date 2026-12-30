@@ -68,6 +68,7 @@ from .call_answer import CallAnswer
 from . import cron_hook as cron_hook_module
 from . import factory as factory_module
 from . import one_at_a_time as one_at_a_time_module
+from . import only_informs as only_informs_module
 from . import said as said_module
 from . import session_fork as session_fork_module
 from . import talk_session as talk_session_module
@@ -258,11 +259,26 @@ def _as_one_of_two(daemon: Any, tool_name: str, tool_input: Any) -> str:
     if post is None:
         return ""
     thread, text = post
+    to = forks.in_console(thread)
     try:
-        _about_to_say(daemon, forks.in_console(thread), text)
+        _about_to_say(daemon, to, text)
     except OutboundRefused as exc:
         return exc.for_alice
+    if daemon._fork is None:
+        forks.main_told(to, "(something private)" if _knows_private(daemon) else text)
     return ""
+
+
+def _from_a_fork(daemon: Any, what: str, to: str = "", text: str = "") -> Optional[OutboundRefused]:
+    """Only the main session talks to people (:mod:`.only_informs`). In a fork: why ``what`` can't
+    go out. What it wanted to say is kept for its record. Else ``None``."""
+    fork = getattr(daemon, "_fork", None)
+    if fork is None or fork.talks:
+        return None
+    daemon.events.emit("session_fork_not_sent", handle=fork.handle, what=what)
+    if text.strip():
+        daemon.forks.wants_to_tell(fork, to, text)
+    return only_informs_module.OnlyInforms(what)
 
 
 def _about_to_say(daemon: Any, to: str, text: str) -> Optional[said_module.Line]:
@@ -1292,7 +1308,8 @@ class SpeakingDaemon:
                 **({"audience": audience} if audience else {}),
                 **({"on_call": on_call} if on_call else {}),
             )
-            went_through = True
+            # Broken off, or no answer from the model: nobody has dealt with what stood in it.
+            went_through = getattr(self.turn_runner, "clean_end", True) is not False
             return text
         finally:
             if forks is not None:
@@ -1372,6 +1389,8 @@ class SpeakingDaemon:
     def _answer_in_chat(self, text: str) -> str:
         """``answer_in_chat``: into the console thread this turn came from."""
         other = getattr(self, "_turn_other", None)
+        if refused := _from_a_fork(self, "a message in the chat", other.person if other is not None else "", text):
+            return refused.for_alice
         if other is None or not other.thread:
             return "this turn didn't come from somebody else's console thread. Answer as you usually do there"
         from status_site.cli import post_in_thread
@@ -1385,6 +1404,8 @@ class SpeakingDaemon:
 
     async def _place_call(self, person: str, opening: str, urgent: bool, read_page: str = "") -> tuple[bool, str]:
         """``call_person``: ring somebody, if this turn may."""
+        if refused := _from_a_fork(self, "a call", person, opening):
+            return False, refused.for_alice
         if self._current_group_acl is not None:
             ok, detail = False, calls_module.NOT_FROM_A_GROUP
         else:
@@ -1398,6 +1419,8 @@ class SpeakingDaemon:
         return ok, detail
 
     async def _conversation_audio(self, **req: Any) -> dict[str, Any]:
+        if refused := _from_a_fork(self, "something played to them"):
+            return {"ok": False, "error": refused.for_alice}
         if self._current_group_acl is not None:       # what they listen to is nobody else's business
             return {"ok": False, "error": "not_theirs"}
         return await self._calls.audio(**req)
@@ -2680,9 +2703,11 @@ class SpeakingDaemon:
                     "permissionDecisionReason": acl.deny_reason(tool_name),
                 }
             }
-        refusal = soul_module.refuse_edit(
-            self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
-        )
+        refusal = self._refuse_exit(tool_name, input_data.get("tool_input"))
+        if not refusal:
+            refusal = soul_module.refuse_edit(
+                self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
+            )
         if not refusal:
             refusal = note_owner_module.refuse_widening(
                 self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
@@ -2796,6 +2821,41 @@ class SpeakingDaemon:
             }
         }
 
+    def _refuse_exit(self, tool: str, given: Any) -> str:
+        """In a fork: why this tool call may not go ahead, because it ends at a person. Else ``""``."""
+        fork = getattr(self, "_fork", None)
+        if fork is None or fork.talks or not (what := only_informs_module.exit_of(tool, given)):
+            return ""
+        to = text = ""
+        if tool == "Bash" and isinstance(given, dict):
+            thread, text = said_module.in_command(str(given.get("command") or "")) or (None, "")
+            to = self.forks.in_console(thread) if text else ""
+            text = text if text != said_module.UNREADABLE else ""
+            text = text or f"({what}, by the command: {' '.join(str(given.get('command')).split())[:600]})"
+        elif isinstance(given, dict):
+            to, text = str(given.get("person") or ""), str(given.get("opening") or given.get("text") or "")
+        refused = _from_a_fork(self, what, to, text)
+        return refused.for_alice if refused is not None else ""
+
+    @property
+    def _marked(self) -> dict[str, str]:
+        """The environment of what this turn starts: a fork's says that it is one."""
+        fork = getattr(self, "_fork", None)
+        return {only_informs_module.FORK_ENV: fork.handle} if fork is not None and not fork.talks else {}
+
+    async def _job_of_a_fork_gate(
+        self, input_data: dict[str, Any], _tool_use_id: Optional[str], _context: Any
+    ) -> dict[str, Any]:
+        """PreToolUse hook of a job that a fork started: it reaches nobody either. Its result comes back to her."""
+        what = only_informs_module.exit_of(input_data.get("tool_name") or "", input_data.get("tool_input"))
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": f"Not sent: {what} would reach a person, and only the main session talks to "
+                "people. Put what they should hear into your report.",
+            }
+        } if what else {}
+
     async def _take_over_background_bash(
         self, tool_input: dict[str, Any], cwd: Optional[str]
     ) -> dict[str, Any]:
@@ -2827,6 +2887,7 @@ class SpeakingDaemon:
                 log_path=self.cfg.state_dir / "bg-commands" / f"{handle}.log",
                 cwd=cwd,
                 timeout=bg_command_module.timeout_seconds(tool_input.get("timeout")),
+                **({"env": self._marked} if self._marked else {}),
             )
         except Exception as exc:  # noqa: BLE001
             log.exception("background command failed to start")
@@ -3253,6 +3314,7 @@ class SpeakingDaemon:
         wrapped_instructions = worker_report_module.wrap_instructions(
             instructions
         )
+        marked = self._marked
 
         journal: list = []
         if worker_state is not None:
@@ -3315,6 +3377,12 @@ class SpeakingDaemon:
                         "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
                                        HookMatcher(matcher=None, hooks=[self._make_other_gate(other)])],
                     }
+                if marked:
+                    sub_hooks = {
+                        **(sub_hooks or {}),
+                        "PreToolUse": [*(sub_hooks or {}).get("PreToolUse", ()),
+                                       HookMatcher(matcher=None, hooks=[self._job_of_a_fork_gate])],
+                    }
                 if unnoted:
                     sub_hooks = {
                         **(sub_hooks or {}),
@@ -3335,6 +3403,7 @@ class SpeakingDaemon:
                     thinking="medium",
                     append_system_prompt=None,
                     hooks=sub_hooks,
+                    **({"env": marked} if marked else {}),
                 )
                 result = await sub_kernel.run(
                     wrapped_instructions, sub_spec, handlers=journal
@@ -3738,6 +3807,10 @@ class SpeakingDaemon:
         CLI sends never queue: the user is at a terminal waiting; quiet
         hours don't apply.
         """
+        to = self._current_reply_channel if recipient == SELF_RECIPIENT else recipient
+        if refused := _from_a_fork(self, "a message", self.forks.who(to) if isinstance(to, ChannelRef) else "",
+                                   text + "".join(f"\n(with the file {a})" for a in attachments or [])):
+            raise refused
         calls = getattr(self, "_calls", None)
         if calls is not None and calls.minutes.writing is not None:
             await calls.minutes.send(self, recipient, text, attachments)
@@ -3778,11 +3851,14 @@ class SpeakingDaemon:
         forks = getattr(self, "forks", None)
         line = _about_to_say(self, forks.who(channel), text) if forks is not None else None
         try:
-            return await SpeakingDaemon._deliver(self, recipient, channel, text, attachments)
+            remark = await SpeakingDaemon._deliver(self, recipient, channel, text, attachments)
         except BaseException:
             if line is not None:
                 forks.said.drop(line)
             raise
+        if line is not None and getattr(self, "_fork", None) is None:
+            forks.main_told(line.to, line.text)
+        return remark
 
     async def _deliver(
         self,
@@ -3912,6 +3988,8 @@ class SpeakingDaemon:
         """The ``react`` tool: react to the Signal message this turn is
         answering. There is no recipient to choose, so a group member's
         turn can't reach outside its group."""
+        if refused := _from_a_fork(self, "a reaction"):
+            raise refused
         target = self._react_target
         if target is None or self.signal_transport is None:
             raise RuntimeError("react only works while answering a Signal message")

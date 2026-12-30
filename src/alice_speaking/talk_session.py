@@ -67,6 +67,9 @@ FAILURES = 2
 class Talk(Fork):
     """One conversation."""
 
+    #: Whoever is on the line is talking with this one.
+    talks = True
+
     #: Principal id, and what they are called.
     person: str = ""
     name: str = ""

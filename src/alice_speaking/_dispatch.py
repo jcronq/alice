@@ -21,7 +21,7 @@ import pathlib
 import re
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Iterator, Optional
 
 from core.mentions import own_mentions
 from core.note_fields import NoteFields
@@ -2169,6 +2169,44 @@ async def handle_emergency(ctx: DaemonContext, event: "EmergencyEvent") -> None:
 # dispatch_background_task tool's per-subagent waiter.
 
 
+@contextlib.contextmanager
+def where_it_came_from(ctx: DaemonContext, event: Any, *, otherwise: Optional[str] = None) -> Iterator[None]:
+    """A turn about a finished job answers where the job was asked for: its channel, its group's
+    bounds, and quiet hours as for the request itself. Without a channel (a job begun in a
+    thought) the kind of turn is ``otherwise``, or stays, so that quiet hours count."""
+    channel = getattr(event, "channel", None)
+    group_id = (
+        signal_group.parse_group_address(channel.address)
+        if channel is not None and channel.transport == "signal"
+        else None
+    )
+    kind, acl = ctx._current_turn_kind, getattr(ctx, "_current_group_acl", None)
+    reply_channel, name = ctx._current_reply_channel, ctx._current_principal_display_name
+    if channel is not None:
+        ctx._current_reply_channel = channel
+        ctx._current_turn_kind = channel.transport
+    elif otherwise is not None:
+        ctx._current_turn_kind = otherwise
+    ctx._current_principal_display_name = getattr(event, "principal_name", None)
+    if group_id is not None:
+        # Only the owner can start a job from a group.
+        ctx._current_group_acl = signal_group.GroupTurnACL(
+            group_id=group_id, actionable=True, sender_name=event.principal_name, job_report=True
+        )
+    try:
+        yield
+    finally:
+        ctx._current_turn_kind = kind
+        if group_id is not None:
+            ctx._current_group_acl = acl
+        # Only when this turn took over a channel; otherwise the current
+        # channel (if any) belongs to someone else.
+        if channel is not None:
+            _retire_mid_turn(ctx)
+        ctx._current_reply_channel = reply_channel
+        ctx._current_principal_display_name = name
+
+
 async def handle_background_task_complete(
     ctx: DaemonContext, event: "BackgroundTaskCompleteEvent"
 ) -> None:
@@ -2371,26 +2409,9 @@ async def handle_background_task_complete(
         )
 
     error: Optional[str] = None
-    prev_kind = ctx._current_turn_kind
-    prev_group_acl = getattr(ctx, "_current_group_acl", None)
-    prev_channel = ctx._current_reply_channel
-    prev_display_name = ctx._current_principal_display_name
-    # Treat the completion turn like its originating channel so the
-    # quiet-hours bypass + outbound routing match what the original
-    # request would have used. If channel is None (originating turn
-    # had no channel — e.g. a surface), fall through with no kind so
-    # quiet hours still apply to outbound.
-    if event.channel is not None:
-        ctx._current_reply_channel = event.channel
-        ctx._current_turn_kind = event.channel.transport
-    ctx._current_principal_display_name = event.principal_name
     _about(ctx, turn_id, f"job:{event.handle}", started_by=getattr(event, "asked_by", None))
     note_owner.expect(ctx, turn_id, noted, unnoted=getattr(event, "unnoted", False) is True,
                        readers=getattr(event, "readers", None))
-    if group_id is not None:
-        ctx._current_group_acl = signal_group.GroupTurnACL(
-            group_id=group_id, actionable=True, sender_name=event.principal_name, job_report=True
-        )
     prev_origin = getattr(ctx, "_activity_origin", None)
     activity = getattr(ctx, "_activity", None)
     if activity is not None:
@@ -2398,21 +2419,22 @@ async def handle_background_task_complete(
             activity.origin_of_finished_job(event.handle) or activity_module.OTHER
         )
     try:
-        await ctx._run_turn(
-            prompt,
-            turn_id=turn_id,
-            outbound_recipient=(event.channel.address if event.channel else None),
-            **soul.kwargs(ctx, soul.for_job, event),
-            **other_people.kwargs(getattr(event, "other", None)),
-            # Look up the job's short subject, not its report.
-            **_cue_kw(
-                cue_query.for_job(
-                    event.description,
-                    may_look_up=getattr(event, "may_look_up", False),
-                    may_search=getattr(event, "may_search", False),
-                )
-            ),
-        )
+        with where_it_came_from(ctx, event):
+            await ctx._run_turn(
+                prompt,
+                turn_id=turn_id,
+                outbound_recipient=(event.channel.address if event.channel else None),
+                **soul.kwargs(ctx, soul.for_job, event),
+                **other_people.kwargs(getattr(event, "other", None)),
+                # Look up the job's short subject, not its report.
+                **_cue_kw(
+                    cue_query.for_job(
+                        event.description,
+                        may_look_up=getattr(event, "may_look_up", False),
+                        may_search=getattr(event, "may_search", False),
+                    )
+                ),
+            )
     except Exception as exc:  # noqa: BLE001
         log.exception(
             "background_task completion turn failed for handle %s",
@@ -2421,15 +2443,6 @@ async def handle_background_task_complete(
         error = f"{type(exc).__name__}: {exc}"
     finally:
         ctx._activity_origin = prev_origin
-        ctx._current_turn_kind = prev_kind
-        if group_id is not None:
-            ctx._current_group_acl = prev_group_acl
-        # Only when this turn took over a channel; otherwise the current
-        # channel (if any) belongs to someone else.
-        if event.channel is not None:
-            _retire_mid_turn(ctx)
-        ctx._current_reply_channel = prev_channel
-        ctx._current_principal_display_name = prev_display_name
         ctx.events.emit(
             "background_task_turn_end",
             turn_id=turn_id,
