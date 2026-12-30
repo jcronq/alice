@@ -38,6 +38,13 @@ ALWAYS = {
     "tests/test_no_real_phone_numbers.py",
     "tests/test_daemon.py",
 }
+# These copy or read the whole tree. They run when something changes that isn't
+# plain source of the parts named in OWN_PARTS, which have tests of their own.
+WHOLE_TREE = {
+    "tests/test_alice_release.py", "tests/test_alice_update.py", "tests/test_autopush_created_date.py",
+    "tests/test_install_scripts.py", "tests/test_replace_hooks.py",
+}
+OWN_PARTS = ("src/", "apps/", "web_components/", "tests/", "docs/")
 # Where a top-level module name may live.
 IMPORT_ROOTS = ("src", "apps/alice-console", "apps/alice-console/scripts", "apps/alice-hostinfo",
                 "apps/alice-llm-proxy", "", "tests", "scripts", "bin")
@@ -79,6 +86,8 @@ class Graph:
         for f in self.files:
             self.edges[f], self.passed[f] = set(), set()
             self._read(f)
+        self._data_beside_modules()
+        for f in self.files:
             self.edges[f].discard(f)
 
     # ─── one file ────────────────────────────────────────────────────────
@@ -163,6 +172,21 @@ class Graph:
             if "/" in tok or "." in tok:
                 self._name(f, tok)
 
+    def _data_beside_modules(self) -> None:
+        """A template or prompt is often opened by a name put together while running: it
+        belongs to the modules in its folder, or in the nearest one above that has any."""
+        modules = defaultdict(set)
+        for f in self.files:
+            if f.endswith(".py") and not is_test(f):
+                modules[f.rpartition("/")[0]].add(f)
+        for f in self.files:
+            if f.startswith("src/") and not f.endswith(".py"):
+                folder = f.rpartition("/")[0]
+                while folder and folder not in modules:
+                    folder = folder.rpartition("/")[0]
+                for m in modules.get(folder, ()):
+                    self.edges[m].add(f)
+
     # ─── names to files ──────────────────────────────────────────────────
 
     def _name(self, f: str, tok: str) -> None:
@@ -180,8 +204,8 @@ class Graph:
     @staticmethod
     def _nearest(f: str, hits: set[str]) -> set[str]:
         """A bare "main.py" that several folders have: from a test, all of them; from
-        elsewhere, the closest ones in the same part of the tree."""
-        if is_test(f):
+        elsewhere, the closest ones in the same part of the tree, or one at the top."""
+        if is_test(f) or len(hits) == 1:
             return hits
         here = f.split("/")[:-1]
 
@@ -194,7 +218,7 @@ class Graph:
             return n
         best = max(map(shared, hits))
         if best < min(2, len(here)):
-            return set()
+            return {g for g in hits if "/" not in g}
         return {g for g in hits if shared(g) == best}
 
     def _module_file(self, path: str) -> str | None:
@@ -222,6 +246,8 @@ class Graph:
                 hit = self._module_file("/".join(parts[:i]))
                 if hit:
                     self.edges[f].add(hit)
+                    if whole and (main := hit.replace("__init__", "__main__")) in self.known:
+                        self.edges[f].add(main)            # python -m package
                     self._pass(f, parts[: i - 1])
                     break
                 if whole:
@@ -268,9 +294,11 @@ class Graph:
         reach = {t: self.reached_from(t) for t in tests}
         want = set(changed)
         for f in changed:
-            if Path(f).suffix not in PROSE | BINARY and not any(f in r for r in reach.values()):
+            told = f.startswith("docs/") or "/" not in f and Path(f).suffix in PROSE
+            if not told and not any(f in r for r in reach.values()):
                 return tests, f"no test is known to use {f}"
-        return [t for t in tests if t in ALWAYS or reach[t] & want], ""
+        always = ALWAYS if all(f.startswith(OWN_PARTS) for f in changed) else ALWAYS | WHOLE_TREE
+        return [t for t in tests if t in always or reach[t] & want], ""
 
 
 def git(root: Path, *args: str) -> str:

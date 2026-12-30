@@ -68,10 +68,20 @@ def test_when_it_cannot_tell_everything_runs(tmp_path):
     assert g.affected(["src/lost.py", "src/a.py"])[0] == everything
     assert g.affected(["uv.lock"])[0] == g.affected(["tests/conftest.py"])[0] == everything
     assert g.affected(["docs/x.md"]) == ([], "")
+    (tmp_path / "src/prompt.md").write_text("")
+    g = at.Graph(tmp_path, [*files, "src/prompt.md"])
+    assert g.affected(["src/prompt.md"])[0] == ["tests/test_a.py"]       # beside a.py: a.py may open it
     # Deleted: whoever still names it.
     gone = at.Graph(tmp_path, [f for f in files if f != "src/a.py"], gone=["src/a.py"])
     (tmp_path / "src/a.py").unlink()
     assert gone.affected(["src/a.py"])[0] == ["tests/test_a.py"]
+
+
+def test_tests_of_the_whole_tree_run_unless_only_its_own_parts_changed(tmp_path):
+    g = write(tmp_path, {"src/a.py": "", "sandbox/run": "", "tests/test_a.py": "import a; b = 'sandbox/run'",
+                         "tests/test_alice_update.py": ""})
+    assert g.affected(["src/a.py"])[0] == ["tests/test_a.py"]
+    assert g.affected(["sandbox/run"])[0] == ["tests/test_a.py", "tests/test_alice_update.py"]
 
 
 @pytest.fixture(scope="module")
@@ -81,7 +91,7 @@ def repo() -> at.Graph:
 
 def test_the_fixed_lists_name_files_that_exist():
     files = set(at.files_in(ROOT))
-    assert at.ALWAYS <= files
+    assert at.ALWAYS | at.WHOLE_TREE <= files
     assert at.EVERYTHING - files <= {".python-version"}
 
 
