@@ -141,9 +141,10 @@
     const mine = answered && (!doc || answered.rev === doc.rev) ? answered : null;
     const status = doc ? doc.status : "";
     const a = mine || (doc && doc.answer);
-    if (mine || status === "approved" || status === "changes") {
+    // An answered item can be closed later: it still says what he answered.
+    if (a || status === "approved" || status === "changes") {
       const yes = a ? a.action === "approve" : status === "approved";
-      return (yes ? (doc && eachFile() ? "You sent your verdicts." : doc && talksFile() ? "You sent your picks." : "You approved this.") : "You asked for changes. It comes back to your list when there is something new to look at.")
+      return (yes ? (doc && eachFile() ? "You sent your verdicts." : doc && talksFile() ? "You sent your picks." : "You approved this.") : status === "closed" ? "You asked for changes. This one is closed now." : "You asked for changes. It comes back to your list when there is something new to look at.")
         + (a && a.notes ? `\nYou wrote: ${a.notes}` : "");
     }
     return status === "closed" ? "This was taken off your list. Nothing to do here." : "";

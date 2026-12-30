@@ -1616,6 +1616,12 @@ table.channels-table select {
 .menu-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-dim); padding: 0.6rem 0.65rem 0.25rem; }
 .menu-sep { height: 1px; background: var(--border-soft); margin: 0.3rem 0; }
 .menu-signout { color: var(--text-muted); }
+/* Pages menu + phone sheet: review pages above and below the pages */
+#pagesMoreMenu { width: 360px; max-height: calc(100vh - 90px); max-height: calc(100dvh - 90px); overflow-y: auto; overscroll-behavior: contain; }
+a.menu-item { text-decoration: none; }
+.review-entry-title { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.review-entry .dim, .review-entry .status { flex: none; }
+.menu-more { display: block; padding: 0.5rem 0.65rem; }
 
 .usage { padding: 0.55rem 0.65rem 0.65rem; border-bottom: 1px solid var(--border-soft); margin-bottom: 0.3rem; }
 .usage-line { display: flex; justify-content: space-between; font-size: 0.85rem; }
@@ -1861,10 +1867,12 @@ table.channels-table select {
   html:not(.ac-fit-viewport) .bottom-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 900; }
   html:not(.ac-fit-viewport) .app-main { padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
   html:not(.ac-fit-viewport) { scroll-padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
-  .sheet-scrim:not([hidden]) { display: flex; position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,0.5); align-items: flex-end; }
-  .sheet { width: 100%; background: var(--bg-elev); border-radius: 14px 14px 0 0; padding: 0.4rem 0.6rem max(1rem, env(safe-area-inset-bottom, 0px)); }
+  .sheet-scrim:not([hidden]) { display: flex; position: fixed; inset: 0; z-index: 950 /* over the bottom bar */; background: rgba(0,0,0,0.5); align-items: flex-end; }
+  .sheet { max-height: 85vh; max-height: 85dvh; overflow-y: auto; overscroll-behavior: contain; width: 100%; background: var(--bg-elev); border-radius: 14px 14px 0 0; padding: 0.4rem 0.6rem max(1rem, env(safe-area-inset-bottom, 0px)); }
   .sheet-grip { width: 38px; height: 4px; border-radius: 2px; background: var(--border); margin: 0.3rem auto 0.4rem; }
   .sheet-item { min-height: 48px; font-size: 1rem; }
+  .menu-more { min-height: 44px; }
+  .sheet > .menu-label:has(+ #pagesSheetList > .menu-label) { display: none; }   /* the groups have their own */
   .task-card { flex-direction: column; align-items: stretch; }
   /* Belt and braces: no single element may make a phone page scroll
      sideways (that shrinks and smears the whole layout incl. the header). */

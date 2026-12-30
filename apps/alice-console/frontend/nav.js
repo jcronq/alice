@@ -16,7 +16,13 @@
   const TITLES = { chat: "Chat", tasks: "Tasks", activity: "Activity", about: "About you",
                    review: "Review", config: "Config", services: "Services", inference: "Inference",
                    models: "Models", "model-notes": "Model notes", credentials: "Credentials", account: "Profile" };
+  // Review pages in the menu: so many of each kind at first, then more on request.
+  const REVIEWS_SHOWN = 5, REVIEWS_STEP = 20;
+  const NO_REVIEWS = { waiting: [], done: [], done_total: 0 };
   let pages = [];
+  let reviews = NO_REVIEWS;
+  let allWaiting = false, doneShown = REVIEWS_SHOWN;
+  let currentReview = null;
   let currentPage = null;
   let owner = true;   // set from /api/me; Activity polling is owner-only
 
@@ -75,6 +81,7 @@
       e.stopPropagation();
       const open = menu.hidden;
       closeMenus();
+      if (open) foldReviews();
       menu.hidden = !open;
       btn.setAttribute("aria-expanded", String(open));
     });
@@ -99,18 +106,71 @@
     b.addEventListener("click", () => openPage(p.slug));
     return b;
   }
+  // A review page in the menu; a real link, opened by review.js.
+  const REVIEW_STATE = { waiting: "Waiting", approved: "Answered", changes: "Changes asked" };
+  const day = (at) => {
+    const d = new Date(at * 1000);
+    return d.toLocaleDateString([], { month: "short", day: "numeric", ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
+  };
+  function reviewEntry(r, cls) {
+    const a = document.createElement("a");
+    a.className = `${cls} review-entry`;
+    a.href = `/review/${encodeURIComponent(r.slug)}`;
+    a.dataset.review = r.slug;
+    const state = REVIEW_STATE[r.state] || "Closed";
+    a.innerHTML = `<span class="review-entry-title">${esc(r.title)}</span>` + (r.state === "waiting"
+      ? `<span class="status st-review">${state}</span>`
+      : `<span class="dim">${esc([state, r.at ? day(r.at) : ""].filter(Boolean).join(" · "))}</span>`);
+    return a;
+  }
+  // What a menu holds: waiting reviews, the pages, settled reviews.
+  function menuEntries(list, cls) {
+    const label = (text) => Object.assign(document.createElement("div"), { className: "menu-label", textContent: text });
+    const more = (key, text, act) => {
+      const b = Object.assign(document.createElement("button"), { type: "button", className: "btn-link menu-more", textContent: text });
+      b.dataset.more = key;
+      b.addEventListener("click", (e) => { e.stopPropagation(); act(); });   // the menu stays open
+      return b;
+    };
+    const { waiting, done, done_total: total } = reviews;
+    const plain = list.map(p => pageButton(p, `${cls} page-tab`));
+    if (!waiting.length && !total) return plain;
+    const out = [], first = allWaiting ? waiting : waiting.slice(0, REVIEWS_SHOWN);
+    if (first.length) out.push(label("Waiting for your answer"), ...first.map(r => reviewEntry(r, cls)));
+    if (first.length < waiting.length) out.push(more("waiting", `Show all ${waiting.length}`, () => { allWaiting = true; renderPageNav(); }));
+    if (plain.length) out.push(label("Pages"), ...plain);
+    const old = done.slice(0, doneShown);
+    if (old.length) out.push(label("Answered or closed"), ...old.map(r => reviewEntry(r, cls)));
+    if (old.length < total) out.push(more("done", `Show older (${total - old.length})`, () => { doneShown += REVIEWS_STEP; loadPages(); }));
+    return out;
+  }
+  // Swap a menu's entries under whoever is using it: the focus stays on the
+  // same entry, or goes to the first new one when its button is gone.
+  function fillMenu(box, entries) {
+    const key = (n) => n?.dataset.review ? `r:${n.dataset.review}` : n?.dataset.more ? `m:${n.dataset.more}` : n?.dataset.slug ? `p:${n.dataset.slug}` : "";
+    const had = box.contains(document.activeElement) ? key(document.activeElement) : "";
+    const before = new Set([...box.children].map(key));
+    box.replaceChildren(...entries);
+    if (had) (entries.find(n => key(n) === had) || entries.find(n => key(n) && !before.has(key(n))) || entries.find(key))?.focus({ preventScroll: true });
+  }
+  function foldReviews() {
+    if (!allWaiting && doneShown === REVIEWS_SHOWN) return;
+    allWaiting = false; doneShown = REVIEWS_SHOWN;
+    renderPageNav();
+  }
   function renderPageNav() {
     const top = $("#pageTabs"), more = $("#pagesMore"), moreMenu = $("#pagesMoreMenu"), sheet = $("#pagesSheetList");
     top.replaceChildren(...pages.slice(0, MAX_TOP_PAGES).map(p => pageButton(p, "tab page-tab")));
     const rest = pages.slice(MAX_TOP_PAGES);
-    more.hidden = rest.length === 0;
-    moreMenu.replaceChildren(...rest.map(p => pageButton(p, "menu-item page-tab")));
-    sheet.replaceChildren(...(pages.length ? pages.map(p => pageButton(p, "menu-item sheet-item page-tab"))
-      : [Object.assign(document.createElement("p"), { className: "dim", textContent: "No pages published." })]));
+    const inMenu = menuEntries(rest, "menu-item"), inSheet = menuEntries(pages, "menu-item sheet-item");
+    more.hidden = inMenu.length === 0;
+    fillMenu(moreMenu, inMenu);
+    fillMenu(sheet, inSheet.length ? inSheet : [Object.assign(document.createElement("p"), { className: "dim", textContent: "No pages published." })]);
     markActivePage();
   }
   function markActivePage() {
     document.querySelectorAll(".page-tab").forEach(b => b.classList.toggle("active", b.dataset.slug === currentPage));
+    document.querySelectorAll(".review-entry").forEach(a => a.classList.toggle("active", a.dataset.review === currentReview));
     const anyMore = [...document.querySelectorAll("#pagesMoreMenu .page-tab")].some(b => b.dataset.slug === currentPage);
     $("#pagesMoreBtn")?.classList.toggle("active", anyMore);
     $("#pagesSheetBtn")?.classList.toggle("active", !!currentPage);
@@ -200,13 +260,18 @@
   // Re-render only when the list really changed, so an open More menu /
   // phone sheet isn't replaced (and closed) every poll.
   async function loadPages() {
-    let next;
-    try { next = (await getJSON("/api/nav/pages")).pages; }
+    let next, asked = doneShown, nextReviews;
+    try { ({ pages: next, reviews: nextReviews } = await getJSON(`/api/nav/pages?done=${asked}`)); }
     catch { if (!renderedPages) renderPageNav(); return; }  // keep the last list on a blip
+    if (asked < doneShown) return;   // he wanted more meanwhile: that answer is on its way
     next = Array.isArray(next) ? next : [];
-    const sig = (l) => JSON.stringify(l.map(p => [p.slug, p.title]));
-    if (renderedPages && sig(next) === sig(pages)) return;
+    // null: the reviews couldn't be read just now; missing: an older console.
+    if (nextReviews === null) nextReviews = reviews;
+    else if (!nextReviews) nextReviews = NO_REVIEWS;
+    const sig = (l, r) => JSON.stringify([l.map(p => [p.slug, p.title]), r]);
+    if (renderedPages && sig(next, nextReviews) === sig(pages, reviews)) return;
     pages = next;
+    reviews = nextReviews;
     renderedPages = true;
     renderPageNav();
     if (currentPage) {
@@ -617,7 +682,9 @@
   // ─── tab change hook (fired by app.js activateTab) ───
   document.addEventListener("console-tab", (e) => {
     const name = e.detail.name;
-    if (name !== "page") { currentPage = null; markActivePage(); }
+    currentReview = name === "review" ? window.consoleReviewPath() : null;
+    if (name !== "page") currentPage = null;
+    markActivePage();
     if (TITLES[name]) $("#mobileTitle").textContent = TITLES[name];
     document.body.dataset.tab = name;
     const sys = ["config", "services", "inference", "models", "credentials", "account", "about", "model-notes"].includes(name);
@@ -655,7 +722,7 @@
     $("#profileBtn").addEventListener("click", () => { if (!document.body.classList.contains("role-limited")) loadUsage(); });
     wireMenu($("#pagesMoreBtn"), $("#pagesMoreMenu"));
     $("#pagesSheetBtn").addEventListener("click", (e) => {
-      e.stopPropagation(); const s = $("#pagesSheet"); const open = s.hidden; closeMenus(); s.hidden = !open;
+      e.stopPropagation(); const s = $("#pagesSheet"); const open = s.hidden; closeMenus(); if (open) foldReviews(); s.hidden = !open;
     });
     $("#pagesSheet").addEventListener("click", (e) => { if (e.target.id === "pagesSheet" || e.target.closest(".menu-item")) closeMenus(); });
     $("#pageBody").addEventListener("click", (e) => { const i = e.target.closest("img.md-thumb"); if (i) openLightbox(i); });

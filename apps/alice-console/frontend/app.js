@@ -44,7 +44,7 @@
   };
 
   // ─── tabs ───
-  const tabs = $$(".tab");
+  const tabs = $$(".tab[data-tab]");   // not the "More" button, which only opens a menu
   const panels = $$(".tab-panel");
   // ``url``: the view's own address (a review page); default ``/#<name>``.
   function activateTab(name, url) {
