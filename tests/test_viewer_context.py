@@ -52,6 +52,16 @@ def _example_snapshot() -> dict:
     }
 
 
+@pytest.fixture(autouse=True)
+def _no_download(monkeypatch):
+    """tiktoken fetches its table from the internet when it isn't there yet. Then four
+    characters count as one token (_tokens), and so they do here."""
+    def absent():
+        raise OSError("not from a test")
+
+    monkeypatch.setattr(context_probe_client, "_encoder", absent)
+
+
 def test_decompose_emits_one_component_per_category():
     out = context_probe_client.decompose(_example_snapshot())
     names = [c["name"] for c in out["components"]]

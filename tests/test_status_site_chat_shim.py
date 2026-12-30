@@ -305,6 +305,8 @@ def test_chat_stream_sse_opens_and_pushes_row(live_status_site):
 
         # Opener comment should arrive promptly.
         assert read_until(b": alice-chat-stream", budget=3.0), received
+        # It follows the log from where that ends once it has begun: the first event says so.
+        assert read_until(b"alice.activity", budget=8.0), received
         # Now append a chat row through the normal POST path.
         from status_site.server import handle_chat
 

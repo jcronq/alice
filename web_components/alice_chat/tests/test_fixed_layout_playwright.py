@@ -300,8 +300,11 @@ def test_keyboard_resize_keeps_composer_above_keys(request, pw, host, profile):
         before = _m(pg, hsel)
         vp = pg.viewport_size
         pg.set_viewport_size({"width": vp["width"], "height": vp["height"] - KEYBOARD_PX})
-        pg.wait_for_timeout(500)
-        m = _m(pg, hsel)
+        for _ in range(10):                            # half a second; a busy machine takes longer
+            pg.wait_for_timeout(500)
+            m = _m(pg, hsel)
+            if m["kb"] and m["logDist"] <= 4:
+                break
         _assert_layout(m, "keyboard open")
         assert abs(m["header"]["top"] - before["header"]["top"]) <= 1
         assert m["kb"], f"keyboard state not detected: {m}"
