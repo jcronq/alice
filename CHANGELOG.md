@@ -92,6 +92,10 @@ features, and the first one when an update needs real work from you.
   restart: `apps/alice-console/scripts/say-as.sh aimax1 hitchhiker hitch-hiker`. See `docs/components/say_as.md`.
 - **Alice's voice says "live", "read", "close" and some 130 other such words the way they are meant**: "I live here"
   and "it's live", "I read it" and "to read". It got about one in four of them wrong.
+- **She stops again when you talk over her.** In conversation mode she often didn't notice an ordinary voice, because of the short
+  gaps between syllables, and never did if a sound was already there when she began. A quiet echo of her own still doesn't stop her.
+- **One answer to what you say, not two.** In conversation mode a message could be answered a second time after a cough or an "okay",
+  or when you went on talking for more than 15 seconds.
 
 ### What changes for you
 

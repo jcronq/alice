@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -1433,6 +1434,13 @@ def test_the_same_words_sent_again_are_answered_once(phone, alice, folder, tmp_p
         alice._calls.close()
 
     asyncio.run(go())
+
+
+def test_who_talks_for_long_is_not_answered_halfway():
+    """Live 2026-12-30: he went on for 18 s after he was heard again, and she answered the first half meanwhile."""
+    js = (pathlib.Path(__file__).parents[1] / "web_components/alice_chat/src/chat-helpers.js").read_text()
+    longest = int(re.search(r"CONV_MAX_UTTER_MS = (\d+)", js)[1]) / 1000
+    assert calls_module.STILL_TALKING_S >= longest + 10           # …and the words have to be written down and sent
 
 
 def test_what_joins_from_the_keyboard_is_answered_in_writing(phone, alice, folder):

@@ -18,8 +18,10 @@ from typing import Optional
 
 log = logging.getLogger(__name__)
 
-#: So long after he was heard again the next message may still be on its way.
-STILL_TALKING_S = 15.0
+#: So long after he was heard again the next message may still be on its way: it comes when he has finished,
+#: and the browser lets one sentence run for 30 s (``CONV_MAX_UTTER_MS``). With 15 s, whoever talked longer
+#: got an answer to the first half while still talking, and a second one after that (2026-12-30, three times).
+STILL_TALKING_S = 45.0
 #: How ``status_site.server.spoken_over_note`` begins what was said before.
 _BEFORE = "you haven't answered it yet"
 _AFTER = "\n\nAttachments"
