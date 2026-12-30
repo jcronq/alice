@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Alice · welcome</title>
+<meta name="theme-color" content="#161a22">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="login-page welcome-page">
+<main class="login-shell">
+  <header class="login-header">
+    <div class="brand">
+      <svg class="alice-mark" viewBox="0 0 110 80" aria-hidden="true" focusable="false"><path d="M10.6 20.6h8.8v8.8h-8.8zM20.6 20.6h8.8v8.8h-8.8zM30.6 20.6h8.8v8.8h-8.8zM40.6 30.6h8.8v8.8h-8.8zM10.6 40.6h8.8v8.8h-8.8zM20.6 40.6h8.8v8.8h-8.8zM30.6 40.6h8.8v8.8h-8.8zM40.6 40.6h8.8v8.8h-8.8zM0.6 50.6h8.8v8.8h-8.8zM40.6 50.6h8.8v8.8h-8.8zM10.6 60.6h8.8v8.8h-8.8zM20.6 60.6h8.8v8.8h-8.8zM30.6 60.6h8.8v8.8h-8.8zM40.6 60.6h8.8v8.8h-8.8z"/><path class="mark-cursor" d="M60.6 0.6h8.8v8.8h-8.8zM70.6 0.6h8.8v8.8h-8.8zM80.6 0.6h8.8v8.8h-8.8zM90.6 0.6h8.8v8.8h-8.8zM100.6 0.6h8.8v8.8h-8.8zM60.6 10.6h8.8v8.8h-8.8zM70.6 10.6h8.8v8.8h-8.8zM80.6 10.6h8.8v8.8h-8.8zM90.6 10.6h8.8v8.8h-8.8zM100.6 10.6h8.8v8.8h-8.8zM60.6 20.6h8.8v8.8h-8.8zM70.6 20.6h8.8v8.8h-8.8zM80.6 20.6h8.8v8.8h-8.8zM90.6 20.6h8.8v8.8h-8.8zM100.6 20.6h8.8v8.8h-8.8zM60.6 30.6h8.8v8.8h-8.8zM70.6 30.6h8.8v8.8h-8.8zM80.6 30.6h8.8v8.8h-8.8zM90.6 30.6h8.8v8.8h-8.8zM100.6 30.6h8.8v8.8h-8.8zM60.6 40.6h8.8v8.8h-8.8zM70.6 40.6h8.8v8.8h-8.8zM80.6 40.6h8.8v8.8h-8.8zM90.6 40.6h8.8v8.8h-8.8zM100.6 40.6h8.8v8.8h-8.8zM60.6 50.6h8.8v8.8h-8.8zM70.6 50.6h8.8v8.8h-8.8zM80.6 50.6h8.8v8.8h-8.8zM90.6 50.6h8.8v8.8h-8.8zM100.6 50.6h8.8v8.8h-8.8zM60.6 60.6h8.8v8.8h-8.8zM70.6 60.6h8.8v8.8h-8.8zM80.6 60.6h8.8v8.8h-8.8zM90.6 60.6h8.8v8.8h-8.8zM100.6 60.6h8.8v8.8h-8.8zM60.6 70.6h8.8v8.8h-8.8zM70.6 70.6h8.8v8.8h-8.8zM80.6 70.6h8.8v8.8h-8.8zM90.6 70.6h8.8v8.8h-8.8zM100.6 70.6h8.8v8.8h-8.8z"/></svg>
+      <span class="brand-name">Alice</span>
+    </div>
+    <p class="brand-sub" id="welcomeSub">Welcome. Let's make your sign-in.</p>
+  </header>
+  <form id="welcomeForm" class="login-form" method="post" action="/api/first-run" hidden>
+    <label for="code">The code from the installer</label>
+    <input id="code" name="code" type="text" inputmode="text" placeholder="ABCD-2345" autocomplete="one-time-code"
+           autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12" required>
+    <label for="username">Your first name</label>
+    <input id="username" name="username" type="text" autocomplete="username" autocapitalize="words" autocorrect="off" spellcheck="false" maxlength="40" required>
+    <label for="password">Choose a password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="pwHint">
+    <p class="muted welcome-hint" id="pwHint">12 characters or more. Three or four words are easy to remember.</p>
+    <label class="welcome-show"><input type="checkbox" id="showPw"> Show the password</label>
+    <button type="submit" class="btn-primary">Start</button>
+    <p id="welcomeError" class="form-error" role="alert" hidden></p>
+  </form>
+  <div id="welcomeNoCode" class="login-form" hidden>
+    <p>Nobody has signed in to this Alice yet, and there is no code waiting.</p>
+    <p>On the computer she runs on, type:</p>
+    <pre class="welcome-cmd">alice-app code</pre>
+    <p class="muted">Then load this page again.</p>
+    <button type="button" class="btn-primary" id="welcomeReload">I have a code</button>
+  </div>
+</main>
+<script src="/welcome.js"></script>
+</body>
+</html>

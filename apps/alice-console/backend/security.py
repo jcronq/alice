@@ -40,6 +40,7 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from . import parts
 from .push import endpoint_in
 from .still_here import StillHere, socket_while_here
 
@@ -252,6 +253,12 @@ PUBLIC_PATHS = frozenset(
         "/setup.js",
         "/setup/passkey/options",
         "/setup/passkey/verify",
+        # The first sign-in (backend/first_run.py): the one-time code is the credential.
+        "/welcome",
+        "/welcome.js",
+        "/api/first-run",
+        "/home.js",
+        "/home.css",
         "/favicon.ico",
         "/style.css",
         "/app.js",
@@ -356,7 +363,9 @@ def host_allowed(host_hdr: str) -> bool:
         pass
     if hostname == "localhost" or "." not in hostname:
         return True
-    if hostname == OUR_DOMAIN or hostname.endswith("." + OUR_DOMAIN):
+    if parts.address_host() and hostname == parts.address_host():
+        return True
+    if not parts.home() and (hostname == OUR_DOMAIN or hostname.endswith("." + OUR_DOMAIN)):
         return True
     return hostname.endswith(_LAN_SUFFIXES)
 
@@ -624,9 +633,13 @@ def passkey_rp(request: Request) -> tuple[str, str]:
     ``localhost`` from a loopback peer. Plain http never."""
     host_hdr = (request.headers.get("host") or "").lower()
     hostname = (urlsplit(f"//{host_hdr}").hostname or "").lower()
-    if hostname in PASSKEY_RP_IDS and is_https(request):
+    if not parts.home() and hostname in PASSKEY_RP_IDS and is_https(request):
         return hostname, f"https://{hostname}"
-    if hostname == "localhost" and _peer_is_loopback(request):
+    if hostname and hostname == parts.address_host() and is_https(request):
+        return hostname, parts.address()
+    # In a container the computer's own browser comes from Docker's gateway. A passkey for
+    # "localhost" only exists in, and is only offered by, a browser on that very computer.
+    if hostname == "localhost" and (parts.home() or _peer_is_loopback(request)):
         scheme = "https" if is_https(request) else "http"
         return "localhost", f"{scheme}://{host_hdr}"
     raise HTTPException(status_code=400, detail="passkeys are not available on this address")
