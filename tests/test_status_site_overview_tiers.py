@@ -27,6 +27,7 @@ from status_site.server import (
 )
 from status_site.sources import pipeline as P
 from status_site.sources import pipeline_liveness as P_live
+from tests import esm_sh
 
 STATIC = Path(__file__).resolve().parent.parent / "src" / "status_site" / "static"
 NOW = 1_800_000_000.0
@@ -321,13 +322,10 @@ def test_overview_tiers_render_in_browser(served, scheme, width):
         except Exception as e:  # noqa: BLE001 - no browser installed
             pytest.skip(f"chromium unavailable: {e}")
         ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=scheme)
+        esm_sh.serve(ctx)
         pg = ctx.new_page()
-        try:
-            pg.goto(f"{served}/?k={KEY}&theme={scheme}", wait_until="domcontentloaded")
-            pg.wait_for_selector('[data-tier="top"] [data-board="your-todo"]', timeout=15000)
-        except Exception as e:  # noqa: BLE001 - esm.sh unreachable
-            browser.close()
-            pytest.skip(f"shell did not load (offline?): {e}")
+        pg.goto(f"{served}/?k={KEY}&theme={scheme}", wait_until="domcontentloaded")
+        pg.wait_for_selector('[data-tier="top"] [data-board="your-todo"]', timeout=15000)
         pg.wait_for_selector('[data-tier="middle"] [data-board="in-flight"]')
         pg.wait_for_selector('[data-tier="bottom"] [data-section="done_today"]')
 

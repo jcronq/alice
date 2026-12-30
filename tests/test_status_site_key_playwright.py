@@ -10,6 +10,7 @@ import pytest
 sync_api = pytest.importorskip("playwright.sync_api")
 
 from status_site import server  # noqa: E402
+from tests import esm_sh  # noqa: E402
 
 KEY = "made-up-key+/&="
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
@@ -46,7 +47,9 @@ def base(tmp_path, monkeypatch):
 def page():
     with sync_api.sync_playwright() as p:
         b = p.chromium.launch()
-        yield b.new_page(viewport={"width": 390, "height": 844})
+        pg = b.new_page(viewport={"width": 390, "height": 844})
+        esm_sh.serve(pg)
+        yield pg
         b.close()
 
 

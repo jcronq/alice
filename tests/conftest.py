@@ -7,6 +7,7 @@ import os
 import pathlib
 import socket
 import socketserver
+import traceback
 
 import pytest
 
@@ -47,6 +48,10 @@ def _isolate_status_dir(tmp_path_factory, monkeypatch):
     yield
 
 
+ROOT = str(pathlib.Path(__file__).resolve().parents[1])
+NO_PROXY_THERE = 4                              # the port, see conftest.py at the top
+
+
 def _on_this_machine(host: object) -> bool:
     host = host.decode() if isinstance(host, bytes) else host
     if not host or host == "localhost":
@@ -62,20 +67,27 @@ def _on_this_machine(host: object) -> bool:
 def _nobody_outside_is_asked(monkeypatch):
     """No test reaches the internet or the house. Most code takes a failed connection calmly
     and nobody would notice, so the test itself fails, at its end. (Its child processes
-    aren't watched.)"""
-    asked = []
+    only get the proxy that isn't there, from the conftest.py at the top.)"""
+    asked = set()
+
+    def outside(who: str) -> None:
+        ours = [f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno}" for f in traceback.extract_stack()
+                if "/site-packages/" not in f.filename and f.filename.startswith(ROOT)]
+        asked.add(f"{who} (from {ours[-3] if len(ours) > 2 else 'a library'})")
+
     lookup = socket.getaddrinfo
 
     def getaddrinfo(host, *a, **kw):
         if not _on_this_machine(host):
-            asked.append(str(host))
+            outside(str(host))
             raise socket.gaierror(socket.EAI_NONAME, "not from a test")
         return lookup(host, *a, **kw)
 
     def checked(connect):
         def f(self, address):
-            if self.family in (socket.AF_INET, socket.AF_INET6) and not _on_this_machine(address[0]):
-                asked.append(f"{address[0]}:{address[1]}")
+            if self.family in (socket.AF_INET, socket.AF_INET6) and (
+                    not _on_this_machine(address[0]) or address[1] == NO_PROXY_THERE):
+                outside("somebody through the proxy" if address[1] == NO_PROXY_THERE else f"{address[0]}:{address[1]}")
                 raise ConnectionRefusedError("not from a test")
             return connect(self, address)
         return f
@@ -84,7 +96,7 @@ def _nobody_outside_is_asked(monkeypatch):
     for name in ("connect", "connect_ex"):
         monkeypatch.setattr(socket.socket, name, checked(getattr(socket.socket, name)))
     yield
-    assert not asked, f"the test asked somebody outside this machine: {sorted(set(asked))}"
+    assert not asked, f"the test asked somebody outside this machine: {sorted(asked)}"
 
 
 @pytest.fixture(autouse=True)
