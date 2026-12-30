@@ -27,18 +27,61 @@ was posted there. The model sees a file's name, not what is in it.
 
 ## What the owner is told
 
-One notice per stop, to his own Signal chat, by plain code (`notices.py`): chat,
-category, text. Credentials are masked but for the last characters. If the matter is somebody else's, or may be, he
-gets chat and category only; so too if the model doesn't answer that (the event log then
-has `privacy_whose_unknown` with the reason). Matters of a house and its devices are the exception: he always sees those. If the message was for him, there is no notice at all.
+One notice per stop, to his own Signal chat, by plain code (`notices.py`): chat, category,
+the reason in plain words, and the text. Credentials are masked but for the last characters.
+If the message was for him, there is no notice at all.
+
+The text is left out in two cases (`sources.py`):
+
+- **A confidence**: it rests on what somebody else told her in private. He then hears only
+  that, and for whom the message was; not the category, and never who it was.
+- **Nobody can tell** where it comes from. He gets the category and hears why the text is
+  missing. Each time the event log has `privacy_source_unknown`; `privacy_stopped` (and
+  `privacy_would_stop` in `watch`) counts all stops.
+
+What decides is where the content comes from, in this order. The words of the message (no
+small words, no people's names) are compared with the last 4 MB of the turn log and of each
+console chat log, his settings under `speaking`, and the notes she has read.
+
+1. Two of its words, or one phone number, stand together in a private chat of somebody else,
+   or in a note marked as a confidence, and in nothing he has said, heard or set: a confidence.
+2. Matters of a house and its devices are shown.
+3. The turn came from a private chat or call with somebody else: a confidence, unless all of
+   its words are in what he knows.
+4. The checker says that all of it is the owner's own matter: shown.
+5. One word as in 1, or words of a private call, or of a sender the address book doesn't
+   know: can't tell.
+6. His own turn, in his chat or in a group, or at least half of the words are in what he
+   knows: shown. Else: can't tell.
+
+**Private calls.** Their words are in none of these records, only "(said in private)". So a message written in a private
+conversation, or in a turn that was told what was said in one, is never shown (after 1 in the order), not even about the house.
+And if such a marker of somebody else's stands in the records, it may be what the message rests on: then what isn't in what he
+knows already is "can't tell", whatever the checker says; house matters are still shown. The marker itself counts as nobody's word.
+
+**Copies of her session** (`session_fork.md`, `talk_session.md`): a message is judged by the turn it was written in. What a
+copy has read counts for her main session too, once the copy is over.
+
+What was said in a group is no confidence. A note is marked with `confidential: true` or the
+tag `in-confidence` in its frontmatter; nothing sets that by itself yet. Notes count if they
+were read with `Read`, `read_memory` or `search_notes`, or came with the automatic lookup, not
+if a shell command printed them.
+
+It can be wrong both ways. **Shown though it was a confidence**: in his own turn, if she tells it
+in other words, if it is older than the logs, or if he used the same words about something else;
+and if the checker takes it for his own matter. **Hidden though it was none**: if somebody else
+used the same two words in private about something else, or in a turn with somebody else.
+
+If the checker's model doesn't say whose matter it is, the event log has
+`privacy_whose_unknown` with the reason.
+
 A notice is kept in `privacy-notices.json` in the state folder (mode 600) and retried until
 Signal has taken it. Logs hold time, chat and category only; for that reason the
 text of a `send_message` call is no longer in the event log at all (what was sent is in
 the turn log).
 
 👍 on the notice, or "send it" as his next message or as a reply to it, within 30 minutes
-sends that one text to that one chat. Not for credentials, as the notice then says, or other
-people's matters. If
+sends that one text to that one chat. Not for credentials, as the notice then says, or if the text wasn't shown. If
 more than ten messages have been written there since, Alice is asked to write it anew.
 
 ## Settings

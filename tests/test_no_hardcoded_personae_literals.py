@@ -89,6 +89,7 @@ ALLOWLIST_FILES: frozenset[str] = frozenset(
         # people and that same vocabulary.
         "alice_speaking/outbound_privacy/guard.py",
         "alice_speaking/outbound_privacy/judge.py",
+        "alice_speaking/outbound_privacy/sources.py",
         "eval/outbound_privacy.py",
     }
 )
