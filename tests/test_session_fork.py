@@ -417,12 +417,13 @@ def test_a_fork_that_fails_is_taken_over_by_the_session(told) -> None:
 
 
 def locked(t, *others: str) -> None:
-    """The lock for other people's turns is on, and these live here, too."""
+    """The lock for other people's turns is on, and these live here, too. They may have notes left."""
     d = t.d
     d.address_book = AddressBook([
         PrincipalRecord(id=p, display_name=p.title(), channels=[PrincipalChannel("signal", n, preferred=True)])
         for p, n in (("robin", OWNER), *zip(others, (GUEST,)))])
     d._others_locked = True
+    d.cfg.speaking["other_people"] = {"lock": True, "allow": {p: ["notes.add"] for p in others}}
     know(t.home)
 
 

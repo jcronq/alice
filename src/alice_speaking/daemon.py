@@ -1264,8 +1264,9 @@ class SpeakingDaemon:
         self._turn_began_with = self._turn_audience = audience
         self._turn_voice = voice_mode
         self._turn_other = other
-        if other is not None and self._others_locked:
-            prompt = other_people_module.NOTICE + prompt
+        if other is not None and other.held and self._others_locked:
+            name = getattr(getattr(getattr(self, "_personae", None), "user", None), "name", "")
+            prompt = other_people_module.notice(other, self.cfg.speaking, name) + prompt
         # A fork deals with one thing; what is new goes to the live session.
         forks = getattr(self, "forks", None) if getattr(self, "_fork", None) is None else None
         if forks is not None:
@@ -1386,13 +1387,13 @@ class SpeakingDaemon:
         else (:mod:`.other_people`), or "". While that is switched off it is
         always "", and only the log says what it would have been."""
         other = other or getattr(self, "_turn_other", None)
-        if other is None:
+        if other is None or not other.held:
             return ""
         try:
             activity = other_people_module.needed(
-                tool, given, cwd=cwd, mind=self.cfg.mind_dir, files=other.files
+                tool, given, cwd=cwd, files=other.files, whom=other_people_module.recipient(self, other.person)
             )
-            if not activity or other_people_module.may(other.person, activity):
+            if not activity or other_people_module.may(other.person, activity, self.cfg.speaking):
                 return ""
         except Exception:  # noqa: BLE001 — a broken rule is a closed one
             log.exception("the check for other people's turns failed")
@@ -2437,7 +2438,7 @@ class SpeakingDaemon:
             # Someone else's group turn: what the owner typed in private
             # must not land in it.
             reason = "group-turn"
-        elif getattr(self, "_others_locked", False) and getattr(self, "_turn_other", None) is not None:
+        elif getattr(self, "_others_locked", False) and getattr(getattr(self, "_turn_other", None), "held", False):
             # In somebody else's turn what the owner asks for would be refused.
             reason = "other-person"
         elif self._current_turn_replied:
@@ -3660,7 +3661,7 @@ class SpeakingDaemon:
         """May this turn know of that job? In a turn for somebody else only
         the ones they started, once that is switched on."""
         other = getattr(self, "_turn_other", None)
-        if other is None or not getattr(self, "_others_locked", False):
+        if other is None or not other.held or not getattr(self, "_others_locked", False):
             return True
         return (self._subagent_meta.get(handle) or {}).get("other") == other.person
 
