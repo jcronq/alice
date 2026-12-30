@@ -58,7 +58,7 @@ Each fork has a file in `session-forks/` in the state folder (mode 600) until it
 
 ## Its transcript
 
-A fork's transcript is a full copy of the session, tens of MB for a long one. It is deleted as soon as
+A fork's transcript is a copy of the session, tens of MB at worst. It is deleted as soon as
 the fork's record is in the session, together with its folder of long tool results. Until then it is needed: to go on after a restart.
 The ids are in the fork's own file, which goes last. So a copy from before a restart, or one that couldn't be deleted, goes
 after the next start.
@@ -83,11 +83,28 @@ script of 25 seconds. A message comes 5 seconds into it. Two runs each.
 | the fork's first request, from the cache / new | | 63,090 / 819 and 63,697 / 429 tokens |
 | end of the fork until its record was in the idle session | | 2.3 s, 2.2 s |
 
+The same with a made-up session whose file has 53.5 MB: old logs, a compaction, and 143,000 tokens still in context
+(Claude Code 2.1.331; two runs with, one without).
+
+| | without | with |
+|---|---|---|
+| until the message was answered | 31.8 s | 4.5 s, 5.9 s |
+| job comes in until the fork's first step | (2.0 s) | 3.1 s, 4.5 s; of that 1.0 s and 1.3 s loading |
+| the fork's first request, from the cache / new | | 143,282 / 459 and 143,096 / 427 tokens |
+| the job's turn, at the small model's prices | $0.061 | $0.047, $0.064, and about $0.016 for the record |
+| its file | | 0.6 MB, deleted when the record was in, 3 s after the fork's end |
+
+So this version of Claude Code copies only what is left after the last compaction. A session that was never condensed
+is copied as a whole.
+
 The cache of the shared beginning is used, because tools, system prompt and history are the same to
 the letter; a test holds that. A fork costs a few hundred tokens for its frame and its record, and one more
 request in the session. What the job's tools said doesn't stay in the session.
 
 ## Limits
+
+- A small model sometimes drops a message that was held back, although it was news. The record then says what
+  it was, and the session is asked whether to send it.
 
 - If a long turn for somebody else is running, a record waits for its end, longer than a minute.
 - What a fork did in detail is gone with its transcript. The record, the turn log and the event log stay.
