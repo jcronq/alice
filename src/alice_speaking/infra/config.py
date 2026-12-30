@@ -197,8 +197,12 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
     # one of them she only talks: reply, react, look something up on the web, look at files
     # they sent. Off: nothing is refused, and the event log gets who and which tool. Read
     # when the daemon starts. ``allow``: person id -> what else, of ``send.request`` (pass a
-    # request on to the owner) and ``notes.add``. See alice_speaking.other_people.
+    # request on to the owner), ``notes.add``, ``library.look``, ``library.add`` (films and
+    # series) and ``books.ask``. See alice_speaking.other_people.
     "other_people": {"lock": False, "allow": {}},
+    # Where films, series and books for them come from. Empty: she has no tools for it. Only
+    # with the lock above. Read when the daemon starts. See docs/components/media_wishes.md.
+    "media": {},
     # A small model reads what others will read before it goes out, and stops
     # it if it gives something private away. Each ``on``, ``watch`` (send it,
     # but tell the owner what would have been stopped) or ``off``: ``groups``;

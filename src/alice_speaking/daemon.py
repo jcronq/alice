@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import datetime
 import functools
 import logging
 import os
@@ -162,6 +163,7 @@ from .transports.viewer_chat import ViewerChatEvent
 from . import context_rewind
 from . import note_owner as note_owner_module
 from . import private_notes as private_notes_module
+from . import media as media_module
 from . import other_people as other_people_module
 from . import soul as soul_module
 from .transports.ws import resolve_token as resolve_ws_token
@@ -496,6 +498,10 @@ class SpeakingDaemon:
         #: Whose turn it is, when they may not see the owner's things.
         self._turn_other: Optional[other_people_module.OtherPerson] = None
         self._others_locked = other_people_module.locked(cfg.speaking)
+        #: Films and books for them (:mod:`.media`). Everybody else asks the usual way.
+        media = media_module.read(cfg.speaking) if self._others_locked else None
+        self.media: Optional[media_module.Desk] = (
+            media_module.Desk(media, cfg.state_dir / "media", _MediaPort(self)) if media is not None else None)
         #: Whose the running turn's notes are.
         self.noted = note_owner_module.NoteOwners()
         self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = self._build_tools()
@@ -1092,6 +1098,7 @@ class SpeakingDaemon:
             learn_voice=self._calls.learn_voice if self._calls_on else None,
             conversation_audio=self._conversation_audio if self._audio_on else None,
             answer_in_chat=self._answer_in_chat if self._others_locked else None,
+            media=(self.media, self._asks_for_media) if self.media is not None else None,
             refuses=self._refuse_for_other if self._others_locked else None,
         )
 
@@ -1406,6 +1413,10 @@ class SpeakingDaemon:
             )
         return other_people_module.refusal(activity) if locked else ""
 
+    def _asks_for_media(self) -> str:
+        """In whose name this turn may ask for films and books (:func:`.other_people.asks`). Never in a group."""
+        return "" if self._current_group_acl is not None else other_people_module.asks(getattr(self, "_turn_other", None))
+
     def _answer_in_chat(self, text: str) -> str:
         """``answer_in_chat``: into the console thread this turn came from."""
         other = getattr(self, "_turn_other", None)
@@ -1635,6 +1646,8 @@ class SpeakingDaemon:
                     self.quiet_queue_runner.watch(), name="quiet-watch"
                 ),
             ]
+            if self.media is not None:
+                producers.append(asyncio.create_task(self.media.watch(), name="media-watch"))
             for source in self._registry.all_event_sources():
                 # Transports that need a network-level handshake
                 # (Discord, A2A) expose ``start()`` on the channel-
@@ -4157,6 +4170,50 @@ class SpeakingDaemon:
     #     (the daemon facade above delegates).
     #   - Compaction execution → :class:`CompactionTrigger.run`
     #     (see ``self.compaction``).
+
+
+class _MediaPort:
+    """What the desk for films and books needs of the daemon (:class:`.media.Port`). Its texts are plain code's."""
+
+    def __init__(self, daemon: "SpeakingDaemon") -> None:
+        self._d = daemon
+
+    def may(self, person: str, permission: str) -> bool:
+        record = self._d.address_book.lookup_by_id(person)
+        return record is not None and record.allowed and other_people_module.may(record.id, permission, self._d.cfg.speaking)
+
+    def name(self, person: str) -> str:
+        if not person:
+            return self._d._personae.user.name
+        record = self._d.address_book.lookup_by_id(person)
+        return record.display_name if record is not None else "Somebody"
+
+    def now(self) -> datetime.datetime:
+        return datetime.datetime.now()
+
+    async def say(self, person: str, text: str, file: Optional[str]) -> bool:
+        d = self._d
+        who = person or signal_group_module.owner_principal_id(d.address_book, d._personae.user.name)
+        record = d.address_book.lookup_by_id(who) if who else None
+        if record is None or not record.allowed:
+            log.warning("a message about a wish has nobody to go to")
+            return bool(person)                       # they are gone, and so is their message
+        # Text waits in the quiet queue by itself, a file can't.
+        if file and is_quiet_hours(d.cfg.speaking):
+            return False
+        channel = record.channel_for("signal")
+        if channel is None or not channel.durable:
+            if not person or file:
+                return False
+            from status_site.cli import post_in_thread
+
+            post_in_thread(d.turn_runner.chat_status_dir, record.id, text, reply=False)
+        else:
+            await d._dispatch_outbound(ChannelRef("signal", channel.address, durable=True), text, [file] if file else None,
+                                       cleared="fixed text")
+        # So that she knows what "thanks!" is about.
+        d.forks.said.add("media", record.id, text)
+        return True
 
 
 async def _finalize_draft(

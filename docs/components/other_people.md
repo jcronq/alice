@@ -53,14 +53,15 @@ Who it is comes from the way in: the number, the sign-in, the token. Nothing in 
 | `send.others` | `send_message` to anybody else, a number or a group; `call_person` |
 | `send.request` | `send_message` to the owner |
 | `network.home` | `WebFetch` of anything that isn't plainly public |
+| `library.look`, `library.add`, `books.ask` | `find_film_or_series`, `add_film_or_series`, `find_book`, `send_book` |
 | `tool.unknown` | everything else: a new tool, a skill, a connector |
 
 A correction the owner sends with "Send now" waits for a turn of his own.
 
 ## Exceptions
 
-`allow` gives a person (by address book id) `send.request`, so that Alice can pass a request on, or `notes.add`. Nothing else
-can be given, whatever stands there. `may(person, activity)` decides, and permissions per person go there and nowhere else.
+`allow` gives a person (by address book id) `send.request`, so that Alice can pass a request on, `notes.add`, or films, series and
+books with `library.look`, `library.add` and `books.ask` ([`media_wishes.md`](media_wishes.md)). Nothing else can be given, whatever stands there. `may(person, activity)` decides, and permissions per person go there and nowhere else.
 
 ## What it doesn't cover
 

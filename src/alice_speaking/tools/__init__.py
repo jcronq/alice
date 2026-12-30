@@ -23,6 +23,7 @@ from core.note_fields import NOBODY_KNOWS, NoteFields
 
 from ..domain.principals import AddressBook
 from ..infra.config import Config
+from ..media import Desk
 from ..retrieval.readers import Sight, closed
 from ..infra.signal_rpc import SignalRPC as SignalClient
 from . import (
@@ -35,6 +36,7 @@ from . import (
     fs,
     host_claude,
     inner,
+    media as media_tools,
     memory,
     messaging,
     search_notes,
@@ -137,6 +139,7 @@ def build(
     learn_voice: Optional[calls.LearnVoice] = None,
     conversation_audio: Optional[conversation_audio_tool.Ask] = None,
     answer_in_chat: Optional[answer_in_chat_tool.Post] = None,
+    media: Optional[tuple[Desk, Callable[[], str]]] = None,
     refuses: Optional[Callable[[str, dict], str]] = None,
 ) -> tuple[
     dict[str, McpSdkServerConfig],
@@ -164,6 +167,7 @@ def build(
 
     ``refuses`` says why a call may not go ahead in the running turn, or ""
     (:mod:`..other_people`); ``answer_in_chat`` is there only with it.
+    ``media``: the desk for films and books, and in whose name the running turn asks (:mod:`.media`).
     """
     if personae is None:
         personae = placeholder_personae()
@@ -208,6 +212,8 @@ def build(
         tool_list.extend(conversation_audio_tool.build(conversation_audio))
     if answer_in_chat is not None:
         tool_list.extend(answer_in_chat_tool.build(answer_in_chat))
+    if media is not None:
+        tool_list.extend(media_tools.build(*media))
     if refuses is not None:
         # The daemon's gate has asked already. Not every harness has one.
         tool_list = [_asks_first(t, refuses) for t in tool_list]
