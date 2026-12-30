@@ -25,13 +25,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO / "src"), str(REPO / "apps/alice-console")]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO / "src"), str(REPO / "apps/alice-console"), str(REPO)]
 import verify_local_backends as vlb  # noqa: E402
 
 from backend.calls.kept import Kept  # noqa: E402
 from backend.calls.private import SAID  # noqa: E402
 from status_site._sse import SectionBroadcaster  # noqa: E402
 from status_site.server import Config, make_server, section_renderers  # noqa: E402
+from tests import esm_sh  # noqa: E402
 
 KEY = "fake-key"  # what verify_local_backends gives the console
 CALL, OLD, NOW = ("talk-" + c * 32 for c in "abc")
@@ -112,6 +113,7 @@ async def run(base: str, site: str, cfg: Config, words: Kept, out: Path) -> list
         errors: list[str] = []
         phone = await browser.new_context(viewport=vlb.PHONE, has_touch=True, is_mobile=True, device_scale_factor=2)
         desk = await browser.new_context(viewport={"width": 1440, "height": 900})
+        await esm_sh.serve(desk)
         pages = {"phone": await phone.new_page(), "computer": await desk.new_page()}
         read_out: list[str] = []
         for name, page in pages.items():
@@ -199,6 +201,7 @@ async def run(base: str, site: str, cfg: Config, words: Kept, out: Path) -> list
         seen = await other.locator("alice-chat .chat-log").inner_text()
         check(SAID in seen and not any(w in seen for w in WORDS), "status site: the marker")
         nobody = await (await browser.new_context(viewport=vlb.PHONE)).new_page()
+        await esm_sh.serve(nobody)
         await nobody.goto(f"{site}/#chat")
         await nobody.wait_for_timeout(2500)
         text = await nobody.evaluate("() => document.body.innerText + (document.querySelector('alice-chat')?.shadowRoot?.textContent || '')")

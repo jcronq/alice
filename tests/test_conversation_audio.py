@@ -714,6 +714,7 @@ def test_a_no_that_may_have_been_go(house, hears, no_fillers, media, monkeypatch
         async with Desk(house) as d:
             c = await desk_with(d, media)
             await ask(d.h, do="prepare", next_up=ROWS)
+            await asyncio.sleep(0.5)                       # a word in the very first moment isn't heard
             d.talk()._saying = "Say go when you're ready."
             await say(d, c, hears, "no")
             await until(lambda: "Go, or no?" in heard)

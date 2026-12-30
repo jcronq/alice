@@ -29,12 +29,13 @@ import wave
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO / "src")]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO / "src"), str(REPO)]
 import verify_local_backends as vlb  # noqa: E402
 
 from status_site import server  # noqa: E402
 from status_site._sse import SectionBroadcaster  # noqa: E402
 from status_site.server import Config, make_server, section_renderers  # noqa: E402
+from tests import esm_sh  # noqa: E402
 
 KEY = "fake-key"  # what verify_local_backends gives the console
 DAY = "2026-12-19"
@@ -117,6 +118,7 @@ async def run(base: str, site: str, cfg: Config, out: Path) -> list[str]:
         page.on("pageerror", lambda e: errors.append(str(e)))
         await login(page, base)
         desk = await browser.new_context(viewport={"width": 1440, "height": 900})
+        await esm_sh.serve(desk)
         other = await desk.new_page()
         other.on("pageerror", lambda e: errors.append(str(e)))
         await other.add_init_script(f"localStorage.setItem('alice-key', '{KEY}')")

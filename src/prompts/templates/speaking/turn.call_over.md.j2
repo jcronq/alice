@@ -5,7 +5,7 @@
 {% if said_in_private|default(false) %}
 Where "(said in private)" stands, the call was private. {% if real|default("") %}This is what was really said:
 {{ real }}
-{% else %}You know from this conversation what it was. {% endif %}It may go to {{ name }}'s own Signal chat, as below, and nowhere else: not into notes, the vault or the console's chat. Only what they ask you to remember you note, in their words.
+{% else %}You know from this conversation what it was. {% endif %}It may go to {{ name }}'s own Signal chat, as below, and nowhere else: not into notes, the vault or the console's chat. Only what they asked you to note you note, with `asked_to_note`: true and, as `reason`, the sentence they asked with.
 {% if lost|default(false) %}What they said last can't be read any more, not even by you. Tell them so in one short sentence with `send_message`, and ask what it was.
 {% endif %}
 {% endif %}

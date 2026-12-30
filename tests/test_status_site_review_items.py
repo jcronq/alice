@@ -22,6 +22,7 @@ from status_site.server import (
     read_review,
     section_renderers,
 )
+from tests import esm_sh
 
 KEY = "review-item-key"
 PR = "https://github.com/acme/widgets/pull/12"
@@ -385,12 +386,9 @@ def test_review_in_a_browser(site, item, size):
         except Exception as e:  # noqa: BLE001 - no browser installed
             pytest.skip(f"chromium unavailable: {e}")
         pg = browser.new_context(viewport={"width": size[0], "height": size[1]}).new_page()
-        try:
-            pg.goto(f"http://127.0.0.1:{port}/?k={KEY}", wait_until="domcontentloaded")
-            pg.wait_for_selector('[data-testid="review-row-voice"]', timeout=15000)
-        except Exception as e:  # noqa: BLE001 - esm.sh unreachable
-            browser.close()
-            pytest.skip(f"shell did not load (offline?): {e}")
+        esm_sh.serve(pg)
+        pg.goto(f"http://127.0.0.1:{port}/?k={KEY}", wait_until="domcontentloaded")
+        pg.wait_for_selector('[data-testid="review-row-voice"]', timeout=15000)
         assert "Waiting on you (1)" in pg.inner_text('[data-tier="top"] h2')
         assert pg.locator('[data-tier="top"] a[href*="github.com"]').count() == 0
         pg.click('[data-testid="review-row-voice"]')

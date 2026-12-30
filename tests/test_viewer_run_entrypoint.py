@@ -13,7 +13,16 @@ from __future__ import annotations
 
 from unittest import mock
 
+import pytest
+
 from viewer import main as viewer_main
+
+
+@pytest.fixture(autouse=True)
+def _own_mind(tmp_path, monkeypatch):
+    """``run()`` does nothing while model.yml has the viewer switched off, and the
+    live mind's may."""
+    monkeypatch.setenv("ALICE_MIND", str(tmp_path))
 
 
 def test_run_no_reload_when_env_unset(monkeypatch):

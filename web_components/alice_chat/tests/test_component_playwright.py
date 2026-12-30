@@ -18,6 +18,7 @@ Skips cleanly when Playwright or Chromium is unavailable.
 
 from __future__ import annotations
 
+import os
 import socket
 import threading
 import time
@@ -261,7 +262,7 @@ def test_component_boots_sends_and_renders_reply(test_host, tmp_path):
     except ImportError:  # pragma: no cover
         pytest.skip("playwright not installed")
 
-    out = Path(__file__).resolve().parent.parent / "screenshots"
+    out = Path(os.environ.get("ALICE_CHAT_SHOTS") or tmp_path)      # not into the repo
     out.mkdir(parents=True, exist_ok=True)
 
     # Pre-flight: a missing libatomic or absent chromium binary should

@@ -7,8 +7,7 @@ message list scrolls. Covers both hosts that mount the component:
 * alice-console Chat tab — the REAL ``apps/alice-console/frontend`` files
   served next to ``fake_backend`` chat routes (no console backend, no
   live Alice).
-* status-site ``#chat`` — the REAL status-site server on a temp status dir
-  (needs esm.sh for React; skips when offline).
+* status-site ``#chat`` — the REAL status-site server on a temp status dir.
 
 Every check runs on Chromium (desktop) and WebKit with iPhone 15 / iPad
 Pro 11 / desktop profiles. WebKit needs the Playwright container — see
@@ -32,6 +31,7 @@ pytest.importorskip("uvicorn")
 
 from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 
+from tests import esm_sh  # noqa: E402
 from web_components.alice_chat.tests import fake_backend  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[3]
@@ -140,6 +140,7 @@ def _context(pw, browser_name, device, scheme):
     else:
         opts = {"viewport": {"width": 1280, "height": 800}}
     ctx = browser.new_context(color_scheme=scheme, **opts)
+    esm_sh.serve(ctx)
     return browser, ctx
 
 
@@ -155,11 +156,9 @@ def _open(request, pw, host, profile, theme="dark"):
             "() => { const r = document.querySelector('alice-chat')?.shadowRoot;"
             " return r && r.querySelectorAll('.chat-bubble').length >= 20 }",
             timeout=20000)
-    except Exception as e:  # noqa: BLE001
+    except Exception:
         ctx.close()
         browser.close()
-        if host == "status":
-            pytest.skip(f"status-site shell did not load (esm.sh offline?): {e}")
         raise
     pg.wait_for_timeout(400)
     return browser, ctx, pg, header_sel
@@ -301,8 +300,11 @@ def test_keyboard_resize_keeps_composer_above_keys(request, pw, host, profile):
         before = _m(pg, hsel)
         vp = pg.viewport_size
         pg.set_viewport_size({"width": vp["width"], "height": vp["height"] - KEYBOARD_PX})
-        pg.wait_for_timeout(500)
-        m = _m(pg, hsel)
+        for _ in range(10):                            # half a second; a busy machine takes longer
+            pg.wait_for_timeout(500)
+            m = _m(pg, hsel)
+            if m["kb"] and m["logDist"] <= 4:
+                break
         _assert_layout(m, "keyboard open")
         assert abs(m["header"]["top"] - before["header"]["top"]) <= 1
         assert m["kb"], f"keyboard state not detected: {m}"

@@ -29,6 +29,34 @@ music, a recording, or short sounds one after the other. Why it is built this wa
   "play it" and the like start the next one by rules, for ten minutes after the last one. "Keep. Next." does that too, and what they said about the last one goes
   to the slower part. Nothing of it plays before they say so. If she has just told them to say "go" and "no" was understood, she asks: "Go, or no?"
 
+## Pages of the console
+
+"Call me and read it to me", or in the middle of a conversation "read me the page about the rings". Every text page with a
+[Read aloud](read_aloud.md) button can be played like a book, in the same voice and from the same sounds: published pages, review pages, their PDF and text files,
+"What Alice knows about you" and Model notes. `kind` is `pages`.
+
+- **Found by title.** `find` lists them, `play` takes words of the title or an id (`pages/review/new-map`). Books and the like come first if no `kind` is given. The documents
+  of review pages are looked through too, if no page fits (at most 24 review pages, the ones that wait for an answer first).
+- **Only what they may open.** Each page is fetched for a session of whoever is on the line, at that moment, by the console's own rule for `/api/read`. A household account gets none.
+  "What Alice knows about you" is read only on a [private call](signal_calls.md#private-calls).
+- **It stops when somebody speaks.** "Go on", "pause" and "go back a minute" are as with a book; back and ahead land at the beginning of a sentence.
+- **By heading:** "go to the decisions", "next section", "previous section", "start this section over", "back to the beginning". By rules, at once, if
+  exactly one heading fits; otherwise it goes to Alice, who has `seek` with `chapter`.
+- **What did they mean by that?** `text` gives the sentences they heard last, in the order in which they heard them, each under its heading, the last one where it stopped (two minutes of them,
+  or `minutes`; `what` looks for words among them). So "make that one shorter" finds its sentence. She is told so with every message during a page.
+- **One place, shared with the page's button,** in both directions. It is kept as the sentence and its heading. If the page has changed since, the changed page is read: from the same
+  sentence, or if that is gone from the beginning of its section, else from the beginning. A page that changes while it is being read is read to its end as it was; `play` takes the new one.
+- **She calls to read it:** `call_person` with `read_page`. The page is looked for and its beginning made before the phone rings, and nobody is rung for a page that isn't there. When they have picked up and
+  she has said why she calls, it stands ready, and "go", "yes", "go ahead" or "read it to me" starts it by rule. It doesn't start by itself: it may be a mailbox, or somebody else.
+- **When it starts.** A place that isn't made yet, such as a heading far down, is made before everything else, so nobody waits for what comes before it.
+  Measured on 2026-12-30 with the real voice on 4 threads, from the wish to the first sound: 0.0 s for a page made while the phone rang, 0.9 to 1.0 s for one nobody has
+  heard yet, 1.5 s if the voice's process has to start first, 1.3 to 1.8 s to a heading that isn't made yet.
+- A page made by hand (`read-aloud.mp3`) is played as that. It has a place in seconds, no headings, and `text` has nothing.
+- A client that plays files itself gets a page mixed into Alice's sound all the same: there is no file yet while it is being made.
+
+This replaces the makeshift way, sound files of pages in `~/alice-audio/readings` on the console's host, which had to be made by hand and knew neither changes nor headings. Once this is live, the
+folder can be deleted, and taken out of `calls.audio` if it is named there.
+
 ## One order
 
 Everything they hear stands in one queue, speech and sounds, in the order in which it was asked for (`Call.in_turn`, and before that the big one's own queue in
@@ -47,7 +75,7 @@ announcement begins).
 
 ## Switching it on
 
-Conversations or calls have to be on for that person. Then, in `alice.config.json`, with folders as the *console's* machine sees them:
+Conversations or calls have to be on for that person. Then (at least one folder has to be named, also if it is only for pages), in `alice.config.json`, with folders as the *console's* machine sees them:
 
 ```json
 "calls": {"audio": {"for": ["<principal id>"], "books": ["/media/audiobooks"], "music": ["/media/music"], "sounds": ["/media/sounds"]}}
@@ -63,11 +91,13 @@ that calls itself an MP3 is refused. A folder of files is one item (a book in ch
 
 | | |
 |---|---|
-| `backend/playing/` | library, decoder, places, words, player |
+| `backend/playing/` | library, decoder, places, words, player; `pages.py`: pages of the console |
+| `backend/reading/reader.py` | a page's sentences, headings and place, for the button and for a conversation |
 | `calls/audio.py` | mixes it into her sound: on calls, and for a client that says nothing of files |
 | `conversation/sound.py` | for a client with `"player": true` in its hello: it gets [an address](conversation.md#files-books-music) and plays the file itself |
 | `alice_speaking/tools/conversation_audio.py` | her tool |
 
 Mixed in, it is mono at 24 kHz (a call: what Signal leaves of it). Fine for a book; for music a client should play the file itself. A device that can't cancel its echo gets no books or music, because nobody could be heard over them.
 
-Tests: `tests/test_conversation_audio.py`, `tests/test_conversation_audio_tool.py`.
+Tests: `tests/test_conversation_audio.py`, `tests/test_conversation_audio_tool.py`; pages: `tests/test_read_page_on_call.py`, and with the
+real voice, for the times: `apps/alice-console/scripts/time_page_on_call.py`.

@@ -298,7 +298,8 @@ def test_listening_sounds(house, enrolled, hears, monkeypatch, where, on, voice_
                 await d.h.speaks("It is locked, and it was locked all night long, as far as I can tell. " * 4)
                 await until(lambda: talk._speaking)              # the echo canceller has to hear her
                 await until(lambda: not talk._busy)
-                if are and played or any(v.get("speaker", "").endswith(("robin", "kate")) for v in d.h.voices[:-1]):
+                known = any(v.get("speaker", "").endswith(("robin", "kate")) for v in d.h.voices[:-1])
+                if played if are else known:
                     break
                 hears("and")                                      # something long, and they pause on the "and"
                 await they_speak(11.0)

@@ -175,12 +175,18 @@ def _table(lines: list[str]) -> list[str]:
 
 def pieces(md: str) -> "list[Piece]":
     """Everything that is said, in order."""
+    return with_headings(md)[0]
+
+
+def with_headings(md: str) -> "tuple[list[Piece], list[tuple[int, str]]]":
+    """…and which of it is a heading: (number of the piece, how it reads on the page)."""
     md = (md or "").replace("\r\n", "\n")
     md = re.sub(r"\A---\n.*?\n---\s*?\n", "", md, flags=re.S)
     md = re.sub(r"<!--.*?-->|<(script|style)\b.*?</\1\s*>", "", md, flags=re.S | re.I)
     cut = len(md) > MOST
     lines = (md[:MOST].rpartition("\n")[0] or md[:MOST] if cut else md).split("\n")
     out: "list[Piece]" = []
+    heads: list[tuple[int, str]] = []
     para: list[str] = []
     pause, codes = ITEM, 0
 
@@ -189,6 +195,12 @@ def pieces(md: str) -> "list[Piece]":
         for n, s in enumerate(_sentences(_sp._end(t), not out)):
             out.append((s, 0.0 if not out else SENTENCE if n else max(pause, before)))
             pause = after
+
+    def heading(raw: str) -> None:
+        at, title = len(out), inline(raw)
+        say(re.sub(r"^(\d{1,2})[.)]?\s+(?=\S)", r"Part \1: ", title), HEADING, HEADING)
+        if len(out) > at:
+            heads.append((at, title))
 
     def flush() -> None:
         if para:
@@ -213,8 +225,7 @@ def pieces(md: str) -> "list[Piece]":
             flush()
         elif m := _HEAD.match(ln):
             flush()
-            t = re.sub(r"^(\d{1,2})[.)]?\s+(?=\S)", r"Part \1: ", inline(m[2]))
-            say(t, HEADING, HEADING)
+            heading(m[2])
         elif para and re.match(r"^\s{0,3}(=+|-{2,})\s*$", ln):        # underlined: a heading, too
             t = inline(" ".join(para))
             para.clear()
@@ -246,7 +257,7 @@ def pieces(md: str) -> "list[Piece]":
     flush()
     if cut:
         out.append(("The page goes on, but this is as far as I read it out.", HEADING))
-    return out
+    return out, heads
 
 
 def length_s(said: "list[Piece]") -> float:

@@ -36,9 +36,11 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(REPO / "src"))
+sys.path[:0] = [str(REPO / "src"), str(REPO)]
 from verify_local_backends import fake_llama, fake_status_site, free_port, serve, start_console  # noqa: E402
 from verify_nav_redesign import login  # noqa: E402
+
+from tests import esm_sh  # noqa: E402
 
 KEY = "fake-key"
 POLL_WAIT_MS = 12000  # pages poll every 5 s; allow two periods + render
@@ -310,6 +312,7 @@ async def check_status_site(browser, base: str, sd: Path, out: Path) -> list[str
         write_pages(sd, [{"slug": "index", "title": "Overview"}, {"slug": "engine", "title": "Engine"}])
         ctx = await browser.new_context(viewport={"width": w, "height": h}, is_mobile=mobile,
                                         has_touch=mobile, device_scale_factor=2 if mobile else 1)
+        await esm_sh.serve(ctx)
         page = await ctx.new_page()
         await page.goto(f"{base}/?k={KEY}", wait_until="domcontentloaded")
         try:
@@ -356,23 +359,35 @@ def check_status_assets(base: str, sd: Path) -> list[str]:
     return fails
 
 
-async def run(console_base: str, status_base: str, sd: Path, out: Path) -> list[str]:
+PARTS = ("console", "render", "status")
+
+
+async def run(part: str, console_base: str, status_base: str, sd: Path, out: Path) -> list[str]:
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True, args=["--no-sandbox"])
         try:
-            return (await check_console(browser, console_base, sd, out)
-                    + await check_render(browser, console_base, sd, out)
-                    + await check_status_site(browser, status_base, sd, out)
-                    + check_status_assets(status_base, sd))
+            fails: list[str] = []
+            if part in ("", "console"):
+                fails += await check_console(browser, console_base, sd, out)
+            if part in ("", "render"):
+                fails += await check_render(browser, console_base, sd, out)
+                fails += check_status_assets(status_base, sd)     # the images it has made
+            if part in ("", "status"):
+                fails += await check_status_site(browser, status_base, sd, out)
+            return fails
         finally:
             await browser.close()
 
 
 def main() -> int:
+    global VIEWPORTS
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="/tmp/live-pages")
+    ap.add_argument("--part", default="", choices=("", *PARTS), help="only this one, on --viewport")
+    ap.add_argument("--viewport", default="", choices=("", *(v[0] for v in VIEWPORTS)))
     args = ap.parse_args()
+    VIEWPORTS = tuple(v for v in VIEWPORTS if args.viewport in ("", v[0]))
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -386,7 +401,7 @@ def main() -> int:
         srv, status_base = start_real_status_site(sd, root)
         proc, console_base = start_console(root, "statussite", ports, bindir)
         try:
-            fails = asyncio.run(run(console_base, status_base, sd, out))
+            fails = asyncio.run(run(args.part, console_base, status_base, sd, out))
         finally:
             proc.terminate(); srv.shutdown()
             log = (root / "console.log").read_text()

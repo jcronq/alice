@@ -7,14 +7,30 @@ it's a human + worker contract. Keep it terse.
 ## How to run tests
 
 ```
-pytest -q src/
+bin/test          # what your change can affect, and a small fixed core
+bin/test --all    # everything
 ```
 
-The suite lives under `tests/` and imports from `src/`; `pyproject.toml`
-wires the import path. One-off subset:
+Run this and nothing by hand beside it: it brings the console's dependencies
+and the right browser (without which some 50 browser tests skip in silence), shares
+the work out by test over 8 processes, says what it left out, and doesn't test
+the same committed tree twice on one machine. Which test uses which file comes
+from `scripts/affected_tests.py`; when that can't tell, everything runs.
+
+A browser script that takes long belongs in parts, a test each (see
+`TURN_RUNS` in `tests/test_alice_console_voice_playwright.py`). No fixed ports,
+nothing outside the test's own folder: others run the same test meanwhile.
+
+Tests have an empty home folder, can't open the live mind, and reach nobody
+outside this machine (`conftest.py` at the top; a test that tries fails at its
+end). A browser test that opens the status page calls `esm_sh.serve(...)` first
+(`tests/esm_sh.py`): React comes from there.
+
+The suite lives under `tests/` and `web_components/*/tests/` and imports from
+`src/`; `pyproject.toml` wires the import path. A single file, while working:
 
 ```
-pytest -q tests/test_background_task_completion.py
+uv run pytest -q tests/test_background_task_completion.py
 ```
 
 Lint / typecheck pre-commit hooks are configured in

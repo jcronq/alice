@@ -94,7 +94,7 @@ FEED = """(n) => {
 }"""
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def page():
     try:
         with sync_api.sync_playwright() as _p:
@@ -139,11 +139,15 @@ def _state(pg):
               active: window.__ms.active.slice(), hasHandler: typeof window.__ms.handler === 'function'}; }""")
 
 
-def test_mute_gates_capture_and_keeps_conversation(page):
-    pg = page
+def _converse(pg):
     pg.evaluate("() => document.querySelector('#ac')._convStart()")
     pg.wait_for_function("() => { const ac = document.querySelector('#ac'); return ac._mic && ac._mic.stream; }")
     pg.evaluate("() => { const m = document.querySelector('#ac')._mic; m.live = true; document.querySelector('#ac')._convPaint(); }")
+
+
+def test_mute_gates_capture_and_keeps_conversation(page):
+    pg = page
+    _converse(pg)
     s = _state(pg)
     assert s["conv"] and s["visible"] and s["pressed"] == "false" and s["btn"] == "Mute"
     assert s["hasHandler"], "togglemicrophone handler registered (Chromium has the API)"
@@ -181,7 +185,9 @@ def test_mute_gates_capture_and_keeps_conversation(page):
 
 def test_mute_mid_utterance_sends_what_was_heard_then_stops(page):
     pg = page
-    # Continues from the previous test: an utterance is open (vad_start fired).
+    _converse(pg)
+    pg.evaluate(FEED, 30)
+    assert _state(pg)["vad"] == ["vad_start"]                                # an utterance is open
     pg.evaluate("() => window.__ms.handler({action: 'togglemicrophone'})")   # crown press → mute
     pg.wait_for_function("() => window.__stt >= 1")
     s = _state(pg)
@@ -193,6 +199,7 @@ def test_mute_mid_utterance_sends_what_was_heard_then_stops(page):
 
 def test_ending_conversation_unbinds_headset_action(page):
     pg = page
+    _converse(pg)
     pg.evaluate("() => document.querySelector('#ac')._convStop('off')")
     s = _state(pg)
     assert not s["conv"] and not s["hasHandler"] and s["active"][-1] is False

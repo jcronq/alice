@@ -36,6 +36,7 @@ log = logging.getLogger("alice-console.calls")
 
 POLICY_EVERY_S = 5.0
 MAX_OPENING = 600
+PAGE_S = 8.0                 # a page she is to read to them has to be found by then
 RING_BACK_S = 45.0           # how long she tries to reach somebody whose call didn't connect
 RING_BACK_AGAIN_S = 180.0    # …and not again this soon after
 LINE_CHECK_S = (0.0, 0.5, 2.0)   # before she dials: is signal-cli's own connection alive? waits between tries
@@ -508,7 +509,8 @@ class Bridge:
                 else:
                     await say(ok=False)
             elif req.get("op") == "call":
-                await self._call_out(str(req.get("to") or ""), str(req.get("opening") or ""), say)
+                await self._call_out(str(req.get("to") or ""), str(req.get("opening") or ""), say,
+                                     str(req.get("read_page") or ""))
             else:
                 await say(ok=False, error="unknown request")
         except (ValueError, AttributeError, asyncio.TimeoutError, ConnectionError):
@@ -643,7 +645,9 @@ class Bridge:
             with contextlib.suppress(asyncio.CancelledError, ValueError, AttributeError, ConnectionError):
                 await reading
 
-    async def _call_out(self, to: str, opening: str, say: Any) -> None:
+    async def _call_out(self, to: str, opening: str, say: Any, page: str = "") -> None:
+        """``page``: she calls to read this to them. It is looked for, and its sound begun, before their phone
+        rings; if there is none, it doesn't ring."""
         who = self._policy.people.get(to) if self._policy else None
         if who is None or not who.signal:
             await say(ok=False, error="not_allowed")
@@ -657,6 +661,15 @@ class Bridge:
             return
         call = self._new_call(who, opening=opening.strip()[:MAX_OPENING])
         self._start(call)                      # taken from here on: nobody else gets in between
+        if page:
+            try:
+                why = await asyncio.wait_for(call.player.ready(page), PAGE_S)
+            except asyncio.TimeoutError:
+                why = {"error": "unreadable"}
+            if why:
+                call.over("no_page")
+                await say(ok=False, error="no_page", why=why["error"], items=why.get("items") or [])
+                return
         log.info("calls: calling %s", who.id)
         error = await self._dial(call)
         if error is not None:

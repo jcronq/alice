@@ -5,7 +5,7 @@ Spins up, all on loopback and all fake (no live Alice, no live LLM):
   * a fake status-site (chat store + SSE)          — for the aimax1 config
   * a fake ``podman`` on PATH that answers like ``alice-client -p``
                                                    — for the Bazzite config
-  * a fake llama-server (/slots, /props) + fake alice-hostinfo (:9621)
+  * a fake llama-server (/slots, /props) + fake alice-hostinfo
 then runs this tree's console twice — ``CHAT_MODE=statussite`` and
 ``CHAT_MODE=podman-exec`` — and for each:
   * full-page screenshot of every tab
@@ -238,6 +238,8 @@ def start_console(root: Path, mode: str, ports: dict, bindir: Path,
         "ALICE_CONSOLE_PORT": str(port),
         "ALICE_CONSOLE_HOME_PROXY_PORT": "0",
     }
+    if "hostinfo" in ports:
+        env["ALICE_CONSOLE_HOSTINFO_PORT"] = str(ports["hostinfo"])
     env |= extra_env or {}
     if mode == "podman-exec":
         env |= {"ALICE_CONSOLE_INSTANCE": "experimental", "ALICE_CONSOLE_CONTAINER": "experimental-alice",
@@ -370,14 +372,13 @@ def main() -> int:
 
     rows: list[dict] = []
     sends: list[dict] = []
-    ports = {"status": free_port(), "llama": free_port()}
+    ports = {"status": free_port(), "llama": free_port(), "hostinfo": free_port()}
     assert serve(fake_status_site(rows, sends), ports["status"])
     assert serve(fake_llama(), ports["llama"])
     for host in set(LLAMA_HOST.values()):
         if host != "127.0.0.1":
             assert serve(fake_llama(), ports["llama"], host)
-        if not serve(fake_hostinfo(), 9621, host):
-            print(f"! {host}:9621 busy — GPU pills will show the real hostinfo or 'unreachable'")
+        assert serve(fake_hostinfo(), ports["hostinfo"], host)
 
     fails: list[str] = []
     with tempfile.TemporaryDirectory() as td:

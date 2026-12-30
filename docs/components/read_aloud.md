@@ -8,7 +8,10 @@ Every page of the console that holds text has a **Read aloud** button: published
 - **It starts at the tap.** When a page is opened, its first two sentences are made. The rest is made at the tap, sentence by sentence, about four times
   as fast as it is heard. The next time it is there at once.
 - **Pause, Go on reading, back 15 s, speed 1 / 1.25 / 1.5, a line to go anywhere.** One can't go further than it is made yet.
-- **The place** is kept per person and page, on the server. If the page has changed meanwhile, it goes on at the same sentence; if that sentence is gone, at the beginning.
+- **The place** is kept per person and page, on the server. If the page has changed meanwhile, it goes on at the same sentence; if that sentence is gone, at the beginning of its section; if
+  that is gone too, at the beginning.
+- **On a call and in a conversation** Alice can play the same pages: "read it to me", "go to the decisions". The place is the same one. See
+  [conversation_audio.md](conversation_audio.md#pages-of-the-console).
 - **One sound at a time** in the whole console: a clip on the page or Alice's voice in the chat stops it, and the other way round. Leaving the page stops it.
 - **In conversation mode** it stops when somebody speaks and goes on only at a tap. When it is Alice who speaks, it goes on half a second after her.
 - **A sound made by hand** wins: if a review item has a file `read-aloud.mp3`, the button plays that.
@@ -32,6 +35,7 @@ Review pages of versions or many files (`talks.txt`, `each.txt`) are read only a
 | `backend/reading/pages.py` | which pages there are; their text comes from the page's own route, for the same session |
 | `backend/reading/voice.py` | the voice, in a process of its own: priority 19, 4 threads, ends after 10 minutes of rest |
 | `backend/reading/sounds.py` | makes, keeps, clears away and sends the sounds |
+| `backend/reading/reader.py` | text, voice, sound and place of one page together; also for `backend/playing/pages.py` |
 | `backend/reading/routes.py` | `/api/read` |
 | `frontend/read_aloud.js` | the button |
 

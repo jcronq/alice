@@ -90,13 +90,13 @@ def _open_sse(port: int, key: str) -> tuple[http.client.HTTPConnection, http.cli
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     conn.request("GET", f"/api/events?k={key}")
     resp = conn.getresponse()
-    # Short per-read timeout so the test times out in seconds, not
-    # minutes, if the server stops writing.
-    resp.fp.raw._sock.settimeout(3.0)
+    # So that the test ends if the server stops writing; on a busy machine
+    # three seconds were too few.
+    resp.fp.raw._sock.settimeout(20.0)
     return conn, resp
 
 
-def _read_frame(resp: http.client.HTTPResponse, *, timeout: float = 3.0) -> dict | str | None:
+def _read_frame(resp: http.client.HTTPResponse, *, timeout: float = 20.0) -> dict | str | None:
     """Read one SSE frame (ends on blank line). Returns:
 
     * ``dict``   — parsed ``data:`` JSON event
@@ -137,7 +137,7 @@ def _read_frames_until(
     resp: http.client.HTTPResponse,
     predicate,
     *,
-    timeout: float = 3.0,
+    timeout: float = 20.0,
 ) -> dict:
     """Drain frames until ``predicate(frame)`` is True; return it."""
     deadline = time.monotonic() + timeout
@@ -249,7 +249,7 @@ def test_section_update_fires_on_asks_write(site):
             and e.get("type") == "section.update"
             and e.get("name") == "waiting_on_you"
             and "ping me loudly" in e.get("data", {}).get("markdown", ""),
-            timeout=4.0,
+            timeout=20.0,
         )
         assert "ping me loudly" in ev["data"]["markdown"]
     finally:
@@ -423,7 +423,7 @@ def test_waiting_on_you_rows_carry_urgency(site):
                     and "ship the thing" in (e["data"].get("markdown", ""))
                 )
             ),
-            timeout=4.0,
+            timeout=20.0,
         )
         if ev["type"] == "snapshot":
             payload = ev["sections"]["waiting_on_you"]

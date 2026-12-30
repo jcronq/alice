@@ -3,7 +3,7 @@
 console, fakes only: a fake microphone, STT, TTS and status site, over the streaming socket.
 
 He says something short, she answers; then he tells a story with a pause in it, and she answers
-again. The same conversation four times:
+again. The same conversation four times, side by side, each with a console of its own:
 
   off    the setting isn't there → nothing is loaded, no sound is made
   on     one hum in the pause and none before an answer, through the page's AudioContext;
@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -129,11 +130,11 @@ def judge(r: dict[str, dict]) -> list[str]:
     return fails
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default="/tmp/listening-shots")
-    out = Path(ap.parse_args().out)
-    out.mkdir(parents=True, exist_ok=True)
+NAMES = ("off", "on", "other", "short")
+
+
+def one(name: str, out: Path) -> dict:
+    """One of the conversations."""
     os.environ |= {"ALICE_CONSOLE_VOICE": "fake", "ALICE_CONSOLE_VOICE_FAKE_TEXT": STORY}
     rows: list[dict] = []
     sends: list[dict] = []
@@ -146,24 +147,44 @@ def main() -> int:
         vtt.PERIOD_S = WAV_S
         vtt.make_wav(wav, BURSTS)
         proc, base = vlb.start_console(root, "statussite", ports, bindir)
-        settings = root / "home/.config/alice-console/voice.json"
+        if name != "off":
+            (root / "home/.config/alice-console/voice.json").write_text(
+                json.dumps({"tts_voice": MADE["voice"], "listening_sounds": {"for": ["jason"]}}))
 
-        async def run() -> dict[str, dict]:
+        async def run() -> dict:
             from playwright.async_api import async_playwright
 
-            r = {}
             async with async_playwright() as p:
-                for name in ("off", "on", "other", "short"):
-                    if name != "off":
-                        settings.write_text(json.dumps({"tts_voice": MADE["voice"], "listening_sounds": {"for": ["jason"]}}))
-                    r[name] = await talk(p, base, out, name, wav, rows, sends)
-                    print(name, json.dumps({k: r[name][k] for k in ("sent", "made", "off", "why")}, default=str))
-            return r
+                return await talk(p, base, out, name, wav, rows, sends)
         try:
-            fails = judge(asyncio.run(run()))
+            return asyncio.run(run())
         finally:
             proc.terminate()
             proc.wait(10)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="/tmp/listening-shots")
+    ap.add_argument("--one", choices=NAMES, help="only this conversation; prints what happened, judges nothing")
+    args = ap.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    if args.one:
+        print("RESULT " + json.dumps(one(args.one, out)))
+        return 0
+    jobs = {n: subprocess.Popen([sys.executable, __file__, "--out", str(out), "--one", n], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True) for n in NAMES}
+    said = {n: job.communicate()[0] for n, job in jobs.items()}
+    r = {}
+    for n, text in said.items():
+        got = [line for line in text.splitlines() if line.startswith("RESULT ")]
+        if not got:
+            print(f"FAIL {n} ended with {jobs[n].returncode}: {text[-3000:]}")
+            return 1
+        r[n] = json.loads(got[0].removeprefix("RESULT "))
+        print(n, json.dumps({k: r[n][k] for k in ("sent", "made", "off", "why")}))
+    fails = judge(r)
     for f in fails:
         print("FAIL", f)
     print("OK" if not fails else f"{len(fails)} failure(s)")

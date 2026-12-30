@@ -214,7 +214,7 @@ def test_no_words_of_it_in_logs_or_status(phone, owner, folder, monkeypatch):  #
     assert [r["kind"] for r in chat_status.read_status_rows(status) if r["kind"].startswith("tool")] == []
 
 
-def test_a_note_or_console_message_that_copies_it_is_refused(phone, owner, folder):  # noqa: F811
+def test_a_note_or_a_console_message_that_copies_it_is_refused(phone, owner, folder):  # noqa: F811
     said = {}
 
     async def hook(name, **given):
@@ -234,7 +234,7 @@ def test_a_note_or_console_message_that_copies_it_is_refused(phone, owner, folde
     async def go():
         async with Alone(folder, {"private": True, "real": {"text": THEIRS}}):
             await phone(act, more=CALL)
-        assert said == {"note": True, "console": True, "vault": True, "page": True, "theirs": False, "other": False, "direct": False}
+        assert said == {"note": True, "console": True, "vault": True, "page": True, "theirs": True, "other": False, "direct": False}
         assert not await hook("mcp__alice__append_note", content=SECRET)      # any other turn is as it was
 
     asyncio.run(go())

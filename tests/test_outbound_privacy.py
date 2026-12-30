@@ -256,7 +256,8 @@ def test_a_rule_stop_that_isnt_only_his_shows_no_text(tmp_path, monkeypatch, tex
         await w.stop(text)
         assert "couldn't tell where it comes from" in w.told[0] and "stays unsent" in w.told[0]
         for part in ("Imke", "Tobias", "Rowan", "9999", "8888", "1111", "0142"):
-            assert part not in w.told[0] + w.path.read_text()
+            # Without the times: at some of them, "0142" is one of their digits.
+            assert part not in w.told[0] + re.sub(r"\b\d{10}\.\d+", "", w.path.read_text())
         assert await w.react() and w.sent == []
     run(go())
 

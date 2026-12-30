@@ -68,6 +68,7 @@ class ClientAudio(CallAudio):
         self._file_at, self._file_since = 0, None      # where it was, and when it said that it plays from there
         self._file_over: asyncio.Event | None = None
         self._file_ended = False
+        self._mixed = False                    # what played last went through here all the same
         self._fed_at = time.monotonic()        # when the client was last heard of
 
     # ── the connection ──
@@ -186,7 +187,9 @@ class ClientAudio(CallAudio):
     # address: then it has the file's own quality, and nothing of it goes through here.
 
     async def file_play(self, tape: Any, at: int) -> bool:
-        if not self.plays_files or tape.short:      # that is there sooner than any address
+        # A short sound is there sooner than any address, and a page has none: it is made while they listen.
+        self._mixed = tape.short or getattr(tape, "mixed", False)
+        if not self.plays_files or self._mixed:
             return await super().file_play(tape, at)
         self._file, self._file_at, self._file_since = tape, at, None
         self._file_over, self._file_ended = asyncio.Event(), False
@@ -223,7 +226,7 @@ class ClientAudio(CallAudio):
 
     @property
     def file_at(self) -> int:
-        if not self.plays_files or self._tape is not None:
+        if not self.plays_files or self._tape is not None or self._mixed:
             return super().file_at
         since = self._file_since if self._file is not None else None
         return self._file_at + (int((time.monotonic() - since) * RATE) if since is not None else 0)

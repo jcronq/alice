@@ -23,8 +23,10 @@ pytest.importorskip("PIL")
 SCRIPT = Path(__file__).resolve().parents[1] / "apps/alice-console/scripts/verify_live_pages.py"
 
 
-def test_pages_are_live_and_render(tmp_path):
-    r = subprocess.run([sys.executable, str(SCRIPT), "--out", str(tmp_path)],
+@pytest.mark.parametrize("viewport", ["desktop", "iphone"])
+@pytest.mark.parametrize("part", ["console", "render", "status"])        # side by side: they wait for polls
+def test_pages_are_live_and_render(tmp_path, part, viewport):
+    r = subprocess.run([sys.executable, str(SCRIPT), "--out", str(tmp_path), "--part", part, "--viewport", viewport],
                        capture_output=True, text=True, timeout=600)
     out = r.stdout + r.stderr
     if "Executable doesn't exist" in out or "playwright install" in out:
