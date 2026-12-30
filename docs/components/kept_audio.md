@@ -15,6 +15,7 @@ In the console's `voice.json`, next to `auth.json`; it counts at once, for a cal
 "keep_audio": {"for": ["<console person>"], "folder": "/mnt/kept-audio", "buffer_gb": 2}
 ```
 
+`for` has the names people sign in to the console with. The owner's covers their own calls, also if they have another id there.
 `folder` is a private folder on the NAS, with an empty file `.alice-kept-audio` in it. Without that file nothing is
 written there, so a NAS that isn't mounted doesn't fill this machine's own disk. Off again: an empty `for`. Leave `folder`,
 or "Delete all clips" can't reach what is there.

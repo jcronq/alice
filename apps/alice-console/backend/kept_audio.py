@@ -105,6 +105,15 @@ def on_for(person: str) -> bool:
     return bool(person) and s is not None and person in s.people
 
 
+def owner(called: str) -> str:
+    """Under which name the owner's own calls are kept: as they sign in to the console, if it is on for
+    that. On calls they may go by another one (``called``)."""
+    from . import principals, voice
+
+    me = principals.primary(principals.REGISTRY.load(voice.SETTINGS_FILE.with_name("auth.json"))).id
+    return me if on_for(me) else called
+
+
 def on_with_notice(person: str) -> bool:
     s = settings()
     return bool(person) and s is not None and person in s.with_notice

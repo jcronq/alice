@@ -18,7 +18,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 import numpy as np
 
-from .. import listening, stream_stt, vad, voice
+from .. import kept_audio, listening, stream_stt, vad, voice
 from ..playing.library import Library
 from ..playing.player import Player
 from .answer import Answer, Speech, heard, sentences
@@ -189,7 +189,8 @@ class Call:
         self._early: tuple[list[Any], asyncio.Task] | None = None      # the words then, and their final transcript
         self._heard_text = ("", "")    # stream, what was heard in it so far
         self._voices = Voices(who.id, who.name)
-        self._keep = Keep(who.id, own=who.thread is None)      # their sound, for good: off by default
+        mine = who.thread is None              # the owner's own
+        self._keep = Keep(kept_audio.owner(who.id) if mine else who.id, own=mine)      # their sound, for good: off by default
         self._ear: Ear | None = None
         self._likely: dict[str, str] = {}      # whose voice it probably is
         self._echoed = False           # what was heard last was her own voice

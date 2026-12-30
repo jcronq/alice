@@ -12,7 +12,7 @@ np = pytest.importorskip("numpy")
 pytest.importorskip("av")
 
 from tests.test_alice_console_calls import (  # noqa: E402,F401
-    KATES, ROBIN, ROBINS, enrolled, hears, house, no_fillers, run, tone, until)
+    ROBIN, ROBINS, SAM, enrolled, hears, house, no_fillers, run, tone, until, voice)
 from tests.test_console_conversation import Desk  # noqa: E402
 from tests.test_console_kept_audio import (  # noqa: E402,F401
     LATER, console, here, nas, on_the_phone, pcm, records, switch)
@@ -223,8 +223,8 @@ def test_a_stretch_with_only_the_book_isnt_kept(house, hears, no_fillers, media,
 
 
 def test_which_stretch_is_only_the_file(house):  # noqa: F811
-    quiet, voice = np.zeros(16000, "float32"), SOUND[:16000]
-    x = np.concatenate([voice, quiet, voice])
+    quiet, loud = np.zeros(16000, "float32"), SOUND[:16000]
+    x = np.concatenate([loud, quiet, loud])
     assert not keep._only_the_file(x, 0)                              # nothing was playing
     assert not keep._only_the_file(x, 16000)
     assert keep._only_the_file(x[:32000], 16000) and keep._only_the_file(x, 10 ** 7)
@@ -232,6 +232,24 @@ def test_which_stretch_is_only_the_file(house):  # noqa: F811
 
 
 # ── what of a call lies beside its sound ──
+
+@pytest.mark.parametrize("number,whose", [(ROBIN, ["rob"]), (SAM, [])])
+def test_the_owner_has_another_name_on_calls(nas, house, enrolled, monkeypatch, number, whose):  # noqa: F811
+    """He signs in as "rob", and the settings name that. On calls he is "robin"; Sam's calls stay out of it."""
+    voice.SETTINGS_FILE.with_name("auth.json").write_text('{"username": "rob"}')
+    monkeypatch.delenv("ALICE_CONSOLE_PRINCIPALS", raising=False)
+    switch(nas, people=("rob",))
+
+    async def go():
+        async with house as h:
+            await on_the_phone(h, number, tone(1.8, ROBINS))
+
+    run(go())
+    assert [r["person"] for r in records()] == whose
+    assert kept.owner("robin") == "rob"
+    switch(nas, people=("kate",))
+    assert kept.owner("robin") == "robin" and not kept.on_for("robin")
+
 
 def test_no_address_leads_to_the_words_of_a_call(nas, house, console, enrolled, hears):  # noqa: F811
     """A call may be private. Its words and its sound are for whoever can read the folder, and for no page."""
