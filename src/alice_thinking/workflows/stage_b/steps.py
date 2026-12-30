@@ -212,7 +212,7 @@ def apply_action(
         if target.exists():
             existing = target.read_text(encoding="utf-8")
             page = note_fields.read(_parse_frontmatter(existing))
-            if not whose.may_go_on(page):
+            if not filing.may_go_on(mind_dir, whose, page):
                 # Not for everybody who may see the page: a note beside it.
                 n = 2
                 while (beside := target.with_stem(f"{target.stem}-v{n}")).exists():

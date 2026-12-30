@@ -304,15 +304,22 @@ def moved_in(text: str, ring: str = "", *, between_us: bool = False) -> str:
     return stamped(text, new)
 
 
-def moved_out(text: str, ring: str, asked_by: Iterable[str]) -> str:
-    """The note in a ring further out, no longer between us, because the person who told it asks. If
-    several did, all of them. ``asked_by``: principal ids, from a sign-in or a turn, never from a model.
+def who_decides(fields: NoteFields, owner: str = "") -> frozenset[str]:
+    """Everybody who has to ask before it goes further out: whoever told it, and ``owner`` for what nobody in
+    particular did. Empty: it can't be told who that is, so nobody can."""
+    if not fields.of or UNKNOWN in fields.of or SYSTEM in fields.of and not owner:
+        return frozenset()
+    return frozenset((*fields.people, *((owner,) if SYSTEM in fields.of else ())))
 
-    Nothing calls this yet: there is no page for it."""
+
+def moved_out(text: str, ring: str, asked_by: Iterable[str], owner: str = "") -> str:
+    """The note in a ring further out, no longer between us, because the person who told it asks. If
+    several did, all of them (:func:`who_decides`). ``asked_by``: principal ids, from a sign-in or a turn, never from a model.
+    Called by :mod:`alice_speaking.moving_out`."""
     old = _head(text)
     if not checked_ring(ring):
         raise ValueError(f"no such ring: {ring}")
-    if not old.people or set(old.of) != set(old.people) or not set(old.of) <= set(asked_by):
+    if not (needed := who_decides(old, owner)) or not needed <= set(asked_by):
         raise PermissionError("only those who told it can move it out")
     return stamped(text, replace(old, ring=checked_ring(ring), between_us=False))
 

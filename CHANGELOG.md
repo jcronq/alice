@@ -38,7 +38,8 @@ features, and the first one when an update needs real work from you.
 - **Prepared, and off:** Public Alice. Guests and groups get sessions of their own that know nothing of your home, and the one you talk with can write to nobody but
   home admins. What you ask for in a group is still done, and answered there. See `docs/components/public_alice.md`.
   With `speaking.public_knows` they still know what your friends may know: what's new, your projects, what was said in that chat. See `docs/components/public_knows.md`.
-- **Prepared, and off:** each passage of a page in the notes keeps how far out it may go (`memory_worker.mark_passages`). See `docs/components/passages.md`.
+- **Prepared, and off:** each passage of a page in the notes keeps how far out it may go (`memory_worker.mark_passages`). Whoever told her something can then let it go
+  further out by saying so: she shows the exact words, and they say yes. See `docs/components/passages.md`.
 
 ### What's new
 

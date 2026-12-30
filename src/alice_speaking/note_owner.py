@@ -36,7 +36,9 @@ _EDITS = {"Edit": "file_path", "mcp__alice__edit_file": "path"}
 
 class NoteOwners:
     def __init__(self) -> None:
-        self._expected: Optional[tuple[str, NoteFields, Optional[Channel], bool, Readers]] = None
+        self._expected: Optional[tuple[str, NoteFields, Optional[Channel], bool, Readers, bool]] = None
+        #: The turn has begun with a message that somebody wrote to her, and not with something else of theirs (a job, a timer).
+        self._written = False
         self._now: Optional[NoteFields] = None
         self._channel: Optional[Channel] = None
         #: Nothing of the turn is noted (:mod:`.private_notes`).
@@ -53,24 +55,32 @@ class NoteOwners:
         return other
 
     def expect(self, turn_id: str, fields: NoteFields, channel: Optional[Channel] = None, unnoted: bool = False,
-               readers: Optional[Readers] = None) -> None:
-        self._expected = (turn_id, fields, channel, unnoted, _read_by(fields) if readers is None else readers)
+               readers: Optional[Readers] = None, written: bool = False) -> None:
+        self._expected = (turn_id, fields, channel, unnoted, _read_by(fields) if readers is None else readers, written)
 
     def begin(self, turn_id: str) -> None:
         expected, self._expected = self._expected, None
+        self._written = False
         if expected is None or expected[0] != turn_id:
             self._now, self._channel, self.unnoted, self.readers = NOBODY_KNOWS, None, False, (ANYBODY,)
             return
-        _, self._now, self._channel, self.unnoted, self.readers = expected
+        _, self._now, self._channel, self.unnoted, self.readers, self._written = expected
         self._remember(self._now)
 
     def end(self) -> None:
         self._now = self._channel = None
-        self.unnoted = False
+        self.unnoted = self._written = False
         self.readers = (ANYBODY,)
 
     def now(self) -> NoteFields:
         return self._now or NOBODY_KNOWS
+
+    def asks(self) -> str:
+        """Id of the one person who typed the message of this turn, alone with her, and all that has joined it since. "" in
+        every other turn: only they can decide about what they told her (:mod:`.moving_out`)."""
+        now = self.now()
+        alone = self._written and now.heard == ("alone",) and not now.group and len(now.of) == 1
+        return now.people[0] if alone and now.people else ""
 
     def joins(self, fields: NoteFields, readers: Optional[Readers] = None) -> None:
         """Somebody's message has come into the running turn."""
@@ -242,7 +252,7 @@ def expect(ctx: Any, turn_id: str, who: Any, *args: Any, channel: Optional[Chann
         fields = who if isinstance(who, NoteFields) else _safely(who, ctx, *args, **kw)
         if readers is None and who is of_message and args[0] in OWNER_ONLY_TRANSPORTS and fields.of == (UNKNOWN,):
             readers = (OWNER_WITHOUT_ID,)
-        owners.expect(turn_id, fields, channel, unnoted, readers)
+        owners.expect(turn_id, fields, channel, unnoted, readers, written=who in (of_message, of_chat))
 
 
 def now(ctx: Any) -> NoteFields:
@@ -283,7 +293,7 @@ def refuse_widening(ctx: Any, tool: str, given: Any, cwd: Optional[str] = None) 
         why = refuses(before, after, daily="dailies" in path.parts)
     except (OSError, ValueError):
         return ""
-    return f"Blocked: {why}. Only whoever told it may do that. Keep the lines `of`, `ring` and `between_us`, and each `[!told]` with its `>`, as they are." if why else ""
+    return f"Blocked: {why}. Only whoever told it may do that. Keep the lines `of`, `ring` and `between_us`, and each `[!told]` with its `>`, as they are. If they say so themselves, use let_out where you have it." if why else ""
 
 
 def stamp_written(ctx: Any, hook_input: dict[str, Any], fields: Optional[NoteFields] = None) -> None:

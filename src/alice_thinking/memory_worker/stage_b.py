@@ -918,7 +918,7 @@ def _write_concept(
     if kind == "same_folder_collision":
         assert existing_path is not None  # mypy / readability
         rename_slug = _pick_collision_rename_slug(target_dir, slug)
-        if rename_slug is None and not _may_go_on(existing_path, fm):
+        if rename_slug is None and not _may_go_on(vault, existing_path, fm):
             rename_slug = _free_slug(target_dir, slug)
         if rename_slug is None:
             # v2..v9 all taken — implausible. Fall back to the legacy
@@ -1010,11 +1010,11 @@ def _new_note(fm: dict[str, Any], slug: str, folder: str, body: str) -> str:
     )
 
 
-def _may_go_on(page: pathlib.Path, fm: dict[str, Any]) -> bool:
+def _may_go_on(vault: pathlib.Path, page: pathlib.Path, fm: dict[str, Any]) -> bool:
     """Whether the note may become part of ``page``: nothing personal with somebody else's, and nothing
-    meant for fewer people than the page is."""
+    meant for fewer people than the page is, unless its passage says so (:func:`filing.may_go_on`)."""
     there = note_fields.read(split_frontmatter(page.read_text(encoding="utf-8"))[0])
-    return note_fields.read(fm).may_go_on(there)
+    return filing.may_go_on(vault, note_fields.read(fm), there)
 
 
 def _free_slug(folder: pathlib.Path, slug: str) -> str:
@@ -1115,7 +1115,7 @@ def _write_target(
     The append is intentional — the memory worker is mechanical, not
     semantic. Consolidation is thinking's job downstream. What is
     personal doesn't go on a page that isn't of the same people, nor
-    anything on a page that more people may see: it becomes a note
+    anything on a page that more people may see (unless passages are marked): it becomes a note
     beside it (:func:`_write_beside`). Returns the
     target slug, or that note's, so the caller can write a ``became:`` trailer on the
     consumed inbox note.
@@ -1129,7 +1129,7 @@ def _write_target(
             raise RuntimeError(
                 f"stage_b _write_target: failed to read target {target_path}: {exc}"
             ) from exc
-        if not _may_go_on(target_path, fm):
+        if not _may_go_on(vault, target_path, fm):
             return _write_beside(vault, fm, body, filename, target_path)
         if filing.on(vault):
             # The passage keeps its own ring, and the page the one it has.

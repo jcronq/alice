@@ -322,14 +322,10 @@ def _recently_touched_research(
 # ---------- selection: graph distance ----------
 
 
-def _read_note(md: pathlib.Path) -> tuple[dict[str, Any], str]:
-    try:
-        text = md.read_text(encoding="utf-8")
-    except OSError:
-        return {}, ""
-    # What is made from two pages goes as far out as the pages do: a passage meant for fewer stays out of it.
-    fm, body = split_frontmatter(passages.for_the_page(text))
-    return fm, body
+def _what_goes_in(*notes: pathlib.Path) -> tuple[note_fields.NoteFields, list[tuple[dict[str, Any], str]]]:
+    """For a synthesis of these: what it carries, and frontmatter and body of each (:func:`passages.combined`)."""
+    fields, texts = passages.combined(*(note.read_text(encoding="utf-8") if note.is_file() else "" for note in notes))
+    return fields, [split_frontmatter(t) for t in texts]
 
 
 def _tags_of(fm: dict[str, Any]) -> set[str]:
@@ -674,6 +670,7 @@ def _build_synthesis_note(
     note_a_fm: dict[str, Any],
     note_b_fm: dict[str, Any],
     today: datetime.date,
+    fields: Optional[note_fields.NoteFields] = None,
 ) -> str:
     """Render the full markdown file (frontmatter + body).
 
@@ -699,9 +696,10 @@ def _build_synthesis_note(
         "updated": today.isoformat(),
         "last_accessed": today.isoformat(),
         "access_count": 0,
-        **note_fields.made_from(map(note_fields.read, (note_a_fm, note_b_fm))).as_dict(),
+        **(fields if fields is not None else note_fields.made_from(map(note_fields.read, (note_a_fm, note_b_fm)))).as_dict(),
     }
-    return _render_frontmatter(fm) + "\n" + body.strip() + "\n"
+    # The words come from a model that has read the notes: nothing in them is a mark.
+    return _render_frontmatter(fm) + "\n" + passages.defused(body).strip() + "\n"
 
 
 def _synthesis_filename(
@@ -1508,8 +1506,7 @@ def run(
     report.ran = True
     report.pairs_considered = max(1, len(candidates) * (len(candidates) - 1) // 2)
 
-    a_fm, a_body = _read_note(note_a)
-    b_fm, b_body = _read_note(note_b)
+    fields, ((a_fm, a_body), (b_fm, b_body)) = _what_goes_in(note_a, note_b)
 
     # Synthesizer call — propagate exceptions so the worker logs and
     # the cycle ends cleanly. The default :func:`_default_synthesizer`
@@ -1554,6 +1551,7 @@ def run(
         note_a_fm=a_fm,
         note_b_fm=b_fm,
         today=today,
+        fields=fields,
     )
 
     audit = commit_stage_d_synthesis(

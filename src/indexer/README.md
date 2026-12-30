@@ -55,7 +55,7 @@ links(source_slug, target_slug, target_raw, is_structural, resolved)
 note_metrics(slug, access_count, last_queried, speaking_accessed_at)
   -- Class B: operational telemetry. Resets on rebuild — not durable.
 
-notes_fts (FTS5 external-content over notes.title + notes.body)
+notes_fts (FTS5 external-content over notes_searched: title + body, without the marks of its passages)
   -- Full-text search; populated via AFTER INSERT/UPDATE/DELETE triggers.
   -- Contentless table: join via rowid back to notes for slug retrieval.
 ```

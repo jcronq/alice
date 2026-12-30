@@ -1462,9 +1462,19 @@ class SignalTransport:
     ) -> bool:
         """The owner's 👍 or "send it" to a notice about a stopped message, in
         his own chat: plain code deals with it, there is no turn."""
-        wall = getattr(ctx, "wall", None)
-        if wall is not None and await wall.answers(env, lambda: self._last_message_to(ctx, env.source)):
+        wall, moving = getattr(ctx, "wall", None), getattr(ctx, "moving_out", None)
+
+        def last_sent() -> int:
+            """A bare "yes" means the last thing they got, whichever of these it was."""
+            return max(self._last_message_to(ctx, env.source), moving.newest_for(env.source) if moving is not None else 0)
+
+        if wall is not None and await wall.answers(env, last_sent):
             return True
+        if await self._answers_the_privacy_check(ctx, env, last_sent):
+            return True
+        return moving is not None and await moving.answers(env, lambda: self._last_message_to(ctx, env.source))
+
+    async def _answers_the_privacy_check(self, ctx: DaemonContext, env: SignalEnvelope, last_sent: Callable[[], int]) -> bool:
         privacy = getattr(ctx, "privacy", None)
         personae = getattr(ctx, "_personae", None)
         if (
@@ -1485,7 +1495,7 @@ class SignalTransport:
             return not env.attachments and await privacy.answered(
                 env.body,
                 env.quote_timestamp,
-                self._last_message_to(ctx, env.source),
+                last_sent(),
             )
         except Exception as exc:  # noqa: BLE001 — never stop listening over it
             log.error("answer to a privacy notice failed: %s", type(exc).__name__)
