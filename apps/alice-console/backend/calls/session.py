@@ -430,6 +430,7 @@ class Call:
             log.warning("calls: their last words are lost: %s", type(e).__name__)
         for a in self._answers.values():
             a.settle("over")                   # what they didn't hear they can read
+        self._keep.close()
         if self.duo is not None:
             self._spawn(self.duo.finish(), self._out)
         if self._stopped and self._words:      # they began to say more, and then the call was over
@@ -755,6 +756,9 @@ class Call:
     def _keep_sound(self, _sentence: str, sound: np.ndarray, res: dict[str, Any], file_until: int,
                     private: bool) -> None:
         self._keep.sentence(sound, res, self._voices.enrolled(), file_until, private)
+
+    def _keep_hers(self, sp: Speech, sound: np.ndarray) -> None:
+        self._keep.hers(sp, sound, private=self._said_in_private, skip=self._voices.learning)
 
     async def _through(self, s: stream_stt.StreamSession) -> "dict[str, Any] | None":
         """The final transcript, made in a pause. The quick one has begun on what the
@@ -1383,11 +1387,14 @@ class Call:
                     played = await self._audio.play(pcm, lambda sp=sp: self._first_sound(sp))
                 except asyncio.CancelledError:         # the call is over
                     sp.part = self._audio.sent
+                    self._keep_hers(sp, pcm[:sp.part])
                     raise
                 if played:
                     sp.done, sp.part = sp.done + len(pcm), 0
+                    self._keep_hers(sp, pcm)
                 else:
                     sp.part = self._audio.sent
+                    self._keep_hers(sp, pcm[:sp.part])
                     if self._audio.stopped:        # if she may go on after all, from the beginning of the sentence
                         sp.sound.appendleft(pcm)
                     while gen == self._gen and self._held:
@@ -1463,7 +1470,7 @@ class Call:
             await asyncio.sleep(0.1)
             now = time.monotonic()
             self._voices.mind(self._say_and_know)
-            self._keep.mind()
+            self._keep.mind(self._now)
             self.player.mind()
             for a in self._answers.values():
                 if not a.settled and a.said:

@@ -5583,11 +5583,12 @@ export class AliceChatElement extends HTMLElement {
       item.res = fetch(this._voiceUrl + "/speak", {
         method: "POST", credentials: "same-origin",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({text: item.text}),
+        // Where it is said decides whether it may be kept (kept_audio.py). Never while people talk among themselves.
+        body: JSON.stringify({text: item.text, mode: this._listen ? this._listen.kind : this._conv ? "conv" : "ptt"}),
       }).then(async (r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const blob = await r.blob();
-        return {blob, t0, t1: performance.now(), ms: Number(r.headers.get("X-Voice-Ms")) || null};
+        return {blob, clip: r.headers.get("X-Voice-Clip"), t0, t1: performance.now(), ms: Number(r.headers.get("X-Voice-Ms")) || null};
       });
       item.res.catch(() => {});
     }
@@ -5628,6 +5629,7 @@ export class AliceChatElement extends HTMLElement {
         const a = this._audio;
         await new Promise((resolve) => {
           const done = () => {
+            if (res.clip) this._clipOutcome({clipId: res.clip}, a.ended ? "played" : "cut", "", Math.round((a.currentTime || 0) * 1000));
             a.removeEventListener("ended", done);
             a.removeEventListener("error", done);
             a.removeEventListener("ac-stop", done);
@@ -6538,14 +6540,15 @@ export class AliceChatElement extends HTMLElement {
 
   // Tell the server's clip log what became of a clip (sent / dropped /
   // …). Best-effort; never blocks the UI.
-  _clipOutcome(res, outcome, reason) {
+  // ``heardMs``: how much of something she said was played.
+  _clipOutcome(res, outcome, reason, heardMs) {
     const id = res && res.clipId;
     if (!id || !this._voiceUrl) return;
     try {
       fetch(`${this._voiceUrl}/clips/${encodeURIComponent(id)}/outcome`, {
         method: "POST", credentials: "same-origin", keepalive: true,
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({outcome, reason: String(reason || "").slice(0, 80)}),
+        body: JSON.stringify({outcome, reason: String(reason || "").slice(0, 80), heard_ms: heardMs}),
       }).catch(() => {});
     } catch {}
   }
