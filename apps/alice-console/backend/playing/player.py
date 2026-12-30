@@ -164,6 +164,7 @@ class Player:
         self._ready_heard = False              # one of them was played
         self._asked_go = False                 # she wants to know whether they said "go"
         self._cue: Speech | None = None        # a book's place in the queue
+        self._now_please = False               # it begins before anything that can wait
         self._rolls = asyncio.Event()          # it is heard, or won't be
         self._held: asyncio.Task | None = None      # she speaks, and it waits for her
         self._acked_at = float("-inf")
@@ -212,7 +213,7 @@ class Player:
     @property
     def heard(self) -> bool:
         """A book or music, right now, or as soon as she has finished speaking."""
-        return self._held is not None or self._rolling
+        return self._held is not None or self._rolling or self.playing and self._now_please
 
     @property
     def busy(self) -> bool:
@@ -236,7 +237,7 @@ class Player:
             if time.monotonic() - quiet >= BACK_S:
                 self._held = None
                 if self.turn == turn:
-                    self._start(self.voices)
+                    self._start(self.voices, now=True)
                 return
 
     def _release(self) -> None:
@@ -392,7 +393,7 @@ class Player:
             async with self._busy:
                 if wish.do == "seek":
                     await self._seek(by_s=wish.by_s, chapter=wish.chapter)
-                why = self._start(voices)
+                why = self._start(voices, now=True)
             if why == "echo":
                 self._call.say("I can't play that here. This device doesn't cancel its echo, so I wouldn't hear you over it.")
         except Exception as e:  # noqa: BLE001
@@ -681,8 +682,9 @@ class Player:
             self._tape.close()
             self._tape = None
 
-    def _start(self, voices: int, *, announce: str = "") -> str:
-        """Unless a voice has begun since that was wished for. Returns why not."""
+    def _start(self, voices: int, *, announce: str = "", now: bool = False) -> str:
+        """Unless a voice has begun since that was wished for. Returns why not. ``now``: they have just said so,
+        or she had only interrupted it. What she still wants to say and can wait doesn't come before it."""
         if voices != self.voices:
             return "speaking"
         if getattr(self._audio, "echoes", False):
@@ -692,6 +694,7 @@ class Player:
         if self._ended:
             self.n, self._at, self._ended = 0, 0, False
         self._release()
+        self._now_please = now
         self.playing, self._here, self._row, self._acked_at = True, True, None, float("-inf")
         self.next_up.clear()                   # "next" and "go on" mean this now
         self._from = self._noted_to = self._at
@@ -709,7 +712,7 @@ class Player:
         first = self._announcement(announce) if announce else None
         self._cue = Speech("", "sound", run=its_turn)
         self._task = self._call._spawn(self._run(go, rolls, asked))
-        self._call.in_turn([*([first] if first else []), self._cue])
+        self._call.in_turn([*([first] if first else []), self._cue], first=now)
         return ""
 
     async def _run(self, go: asyncio.Event, rolls: asyncio.Event, asked: float) -> None:

@@ -1139,11 +1139,12 @@ class Call:
     def _busy(self) -> bool:
         return self._speaking or any(not sp.over for sp in self._speech)
 
-    def in_turn(self, items: list[Speech], *, at_once: bool = False) -> None:
+    def in_turn(self, items: list[Speech], *, at_once: bool = False, first: bool = False) -> None:
         """A sound or a book, and what is said before it, takes its place in the one queue for all
         they hear: after what was asked for before it, and before what is asked for later. ``at_once``:
-        they have just said so, and nothing that she is only writing comes before it."""
-        if self.duo is None or not self.duo.holds(items, at_once=at_once):
+        they have just said so, and nothing that she is only writing comes before it.
+        ``first``: nor anything that the big one still wants to say."""
+        if first or self.duo is None or not self.duo.holds(items, at_once=at_once):
             self._speech.extend(items)
         self._wake.set()
 
