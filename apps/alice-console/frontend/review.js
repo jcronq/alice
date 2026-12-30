@@ -11,6 +11,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const POLL_MS = 5000;
   const SLUG = /^[a-z0-9][a-z0-9-]*$/i;
+  const NOTES_MAX = 8000;   // the servers cut off what is longer
 
   // ─── addresses ───
   // Private and link-local addresses, and names only a home network knows.
@@ -142,7 +143,7 @@
     const a = mine || (doc && doc.answer);
     if (mine || status === "approved" || status === "changes") {
       const yes = a ? a.action === "approve" : status === "approved";
-      return (yes ? (doc && talksFile() ? "You sent your picks." : "You approved this.") : "You asked for changes. It comes back to your list when there is something new to look at.")
+      return (yes ? (doc && eachFile() ? "You sent your verdicts." : doc && talksFile() ? "You sent your picks." : "You approved this.") : "You asked for changes. It comes back to your list when there is something new to look at.")
         + (a && a.notes ? `\nYou wrote: ${a.notes}` : "");
     }
     return status === "closed" ? "This was taken off your list. Nothing to do here." : "";
@@ -264,21 +265,24 @@
     try { talkPicks = JSON.parse(localStorage.getItem(picksKey()) || "{}"); } catch { talkPicks = {}; }
     fetch(fileUrl(file), { credentials: "same-origin" }).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(talks => {
       if (slug !== forSlug) return;
-      const send = $("#talksSend");
+      const send = $("#picksSend");
       const count = () => talks.scenes.filter(s => (talkPicks[s.id] || {}).pick).length;
-      const paint = () => { if (send) { send.disabled = !count(); $("#talksCount").textContent = `${count()} of ${talks.scenes.length} picked`; } };
+      const paint = () => { if (send) { send.disabled = !count(); $("#picksCount").textContent = `${count()} of ${talks.scenes.length} picked`; } };
       box.replaceChildren(...talks.scenes.map(s => talkScene(s, talks.question, paint)));
-      if (send) send.talkNotes = () => talkNotes(talks);
+      if (send) send.notes = () => talkNotes(talks);
       paint();
     }).catch(() => { box.replaceChildren(el("p", { class: "err", role: "alert" }, "The talks didn't load. Reload the page to try again.")); });
     return box;
   }
-  function talksAnswer() {
+  // Sends what was picked on the page as the notes of one answer. The page puts
+  // notes() on the button and says in #picksCount how far he is.
+  function notesAnswer(label) {
     const err = el("p", { class: "err", role: "alert", hidden: true });
     const fail = (text) => { err.textContent = text; err.hidden = false; };
     const rev = doc.rev, forSlug = slug;
-    const btn = el("button", { type: "button", id: "talksSend", class: "review-btn", disabled: true, onclick: async () => {
-      const notes = btn.talkNotes();
+    const btn = el("button", { type: "button", id: "picksSend", class: "review-btn", disabled: true, onclick: async () => {
+      const notes = btn.notes();
+      if (notes.length > NOTES_MAX) { fail(`Your remarks are ${notes.length - NOTES_MAX} characters too long together. Shorten some, then send again.`); return; }
       err.hidden = true; btn.disabled = true; btn.textContent = "Sending…";
       try {
         const r = await fetch(`/api/review/${encodeURIComponent(forSlug)}/answer`, { method: "POST", credentials: "same-origin",
@@ -292,9 +296,196 @@
         $("#review-ask").scrollIntoView({ block: "center" });
       } catch {
         fail("The connection dropped. Reload the page to see whether your answer went through.");
-      } finally { btn.disabled = false; btn.textContent = "Send my picks"; }
-    } }, "Send my picks");
-    return [el("h3", {}, "Done?"), el("p", { class: "dim", id: "talksCount" }), el("div", { class: "review-answer-row" }, btn), err];
+      } finally { btn.disabled = false; btn.textContent = label; }
+    } }, label);
+    return [el("h3", {}, "Done?"), el("p", { class: "muted", id: "picksCount" }), el("div", { class: "review-answer-row" }, btn), err];
+  }
+  // Many files, each with a verdict of its own, one at a time: play it, tap a
+  // verdict, and the next one plays. The data is a text file of the item called
+  // each.txt:
+  //   {question?, verdicts: ["Keep", …], together?: "Keep",
+  //    items: [{id, name, group?, file: file name}]}
+  // ``together`` names the verdict whose files he can play one after another.
+  // Kept on this device until he sends them, like the picks above.
+  const eachFile = () => (doc.files || []).find(f => f.name === "each.txt");
+  const REMARK_MAX = 300;
+  function eachView(file, sent) {
+    const box = el("div", {}, el("p", { class: "dim" }, "Loading…"));
+    const forSlug = slug, key = `review-each:${doc.slug}:${doc.rev}`;
+    let kept = {};
+    try { kept = JSON.parse(localStorage.getItem(key) || "{}"); } catch { /* private mode */ }
+    fetch(fileUrl(file), { credentials: "same-origin" }).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(data => {
+      if (slug !== forSlug) return;
+      box.replaceChildren(...eachPage(data, { at: "", given: {}, chosen: [], ...kept },
+        (s) => { try { localStorage.setItem(key, JSON.stringify(s)); } catch { /* private mode */ } }, sent));
+    }).catch(() => { box.replaceChildren(el("p", { class: "err", role: "alert" }, "The list didn't load. Reload the page to try again.")); });
+    return box;
+  }
+  function eachPage(data, state, save, sent) {
+    const items = data.items.map(i => ({ ...i, f: (doc.files || []).find(f => f.name === i.file) }));
+    const urls = new Map(items.filter(i => i.f).map(i => [i.id, fileUrl(i.f)]));
+    const given = (i) => (state.given[i.id] || {}).verdict || "";
+    const remarkOf = (i) => (state.given[i.id] || {}).remark || "";
+    const mine = (i) => state.given[i.id] || (state.given[i.id] = {});
+    const isSound = (i) => !!i.f && i.f.kind === "audio";
+    const left = () => items.filter(i => !given(i)).length;
+    const groups = (list) => { const m = new Map(); list.forEach(i => m.set(i.group || "", [...(m.get(i.group || "") || []), i])); return [...m]; };
+    let cur = items.find(i => i.id === state.at) || items.find(i => !given(i)) || items[0];
+
+    // One player for all of them: a phone lets it start again by itself once he
+    // has tapped it. The next few are fetched ahead, so a tap plays at once.
+    let playing = null, queue = [], pause = null;
+    const player = el("audio", { preload: "auto",
+      onplay: () => document.querySelectorAll("#reviewPage audio, #reviewPage video").forEach(m => { if (m !== player) m.pause(); }),
+      onloadedmetadata: () => { player.controls = player.duration > 5; },
+      onended: () => { if (queue.length) pause = setTimeout(() => { if (player.isConnected && $("#reviewPage").offsetParent) play(queue.shift()); }, 350); else quiet(); },
+      onpause: () => { if (player.paused && !player.ended) quiet(); },
+      onerror: () => { if (playing) { bad.hidden = false; quiet(); } } });
+    const bad = el("p", { class: "err", role: "alert", hidden: true }, "This one didn't load. Tap play to try again, or reload the page.");
+    const fetched = new Set();
+    function ahead(list) {
+      for (const i of list) {
+        if (!isSound(i) || fetched.has(i.id)) continue;
+        fetched.add(i.id);
+        fetch(urls.get(i.id), { credentials: "same-origin" }).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); })
+          .then(b => { urls.set(i.id, URL.createObjectURL(b)); }).catch(() => { fetched.delete(i.id); });
+      }
+    }
+    function play(i) {
+      clearTimeout(pause);
+      bad.hidden = true;
+      playing = i;
+      player.src = urls.get(i.id);
+      player.play().catch(e => { if (e.name === "NotAllowedError") quiet(); });
+      paintPlaying();
+    }
+    function quiet() { clearTimeout(pause); queue = []; playing = null; paintPlaying(); }
+    const stop = () => { queue = []; player.pause(); quiet(); };
+
+    // ── one at a time
+    const name = el("h3", { class: "each-name" }), count = el("span", { class: "each-left", "aria-live": "polite" });
+    const bar = el("progress", { max: items.length, "aria-label": "How many are judged" });
+    const stage = el("div", { class: "each-stage" });
+    const playBtn = el("button", { type: "button", class: "review-btn each-play", onclick: () => { const on = playing === cur; stop(); if (!on) play(cur); } });
+    let shownAt = 0;
+    const verdicts = data.verdicts.map(v => el("button", { type: "button", class: "review-btn second", "data-verdict": v, disabled: sent, onclick: () => judge(v) }, v));
+    const remark = el("input", { id: "each-remark", type: "text", maxlength: REMARK_MAX, autocomplete: "off", disabled: sent,
+      oninput: () => { mine(cur).remark = remark.value; save(state); } });
+    const back = el("button", { type: "button", class: "btn-link", onclick: () => show(items[items.indexOf(cur) - 1], true) }, "← Back");
+    const skip = el("button", { type: "button", class: "btn-link", onclick: () => show(items[items.indexOf(cur) + 1], true) }, "Next →");
+    const last = el("p", { class: "muted each-last", "aria-live": "polite" });
+    const card = el("section", { class: "each-card" }, el("div", { class: "each-head" }, name, count), bar, stage, bad, player,
+      data.question && el("p", { class: "each-question" }, data.question), el("div", { class: "each-verdicts" }, verdicts),
+      el("label", { for: "each-remark" }, "A remark, if you like (write it before you tap):"), remark,
+      el("div", { class: "each-steps" }, back, skip), last);
+    function judge(v) {
+      if (Date.now() - shownAt < 350) return;   // the second tap of a double one: not for the next file
+      const was = cur;
+      mine(was).verdict = v;
+      last.textContent = `${was.name}: ${v}`;
+      const n = items.indexOf(was), open = [...items.slice(n + 1), ...items.slice(0, n)].find(i => !given(i));
+      if (open) show(open, true);
+      else { stop(); save(state); paint(); last.textContent += ". All are judged."; }
+    }
+    function show(i, start) {
+      cur = i; state.at = i.id; shownAt = Date.now();
+      save(state);
+      stop();
+      bad.hidden = !!i.f;
+      stage.replaceChildren(isSound(i) ? playBtn : i.f ? fileView(i.f) : "");
+      player.controls = false;
+      remark.value = remarkOf(i);
+      paint();
+      const n = items.indexOf(i);
+      ahead(items.slice(n, n + 4));
+      if (start && isSound(i)) play(i);
+    }
+    const jump = (i) => { show(i, true); card.scrollIntoView({ block: "start" }); };
+
+    // ── all of them, to go back to one
+    const cells = items.map(i => el("button", { type: "button", class: "each-cell", "data-id": i.id, onclick: () => jump(i) }, el("span", {}, i.name), el("small")));
+    const all = el("details", { class: "each-all" }, el("summary", {}, `See all ${items.length} and go back to one`),
+      groups(items).map(([g, list]) => [g && el("h4", {}, g), el("div", { class: "each-grid" }, list.map(i => cells[items.indexOf(i)]))]).flat());
+
+    // ── the kept ones, one after another
+    const together = el("section", { class: "each-together", hidden: true });
+    const chosen = () => items.filter(i => given(i) === data.together && state.chosen.includes(i.id));
+    const inRow = el("button", { type: "button", class: "review-btn", onclick: () => {
+      const on = inRow.dataset.on;
+      stop();
+      if (on) return;
+      const list = chosen().filter(isSound);
+      inRow.dataset.on = "1"; queue = list.slice(1); play(list[0]);
+    } });
+    const now = el("div", { class: "each-now" });
+    const besides = el("div", {});
+    let lastInRow = null, builtFrom = null;
+    function choose(ids, on) {
+      state.chosen = on ? [...new Set([...state.chosen, ...ids])] : state.chosen.filter(id => !ids.includes(id));
+      save(state); paintTogether();
+      ahead(chosen());
+    }
+    function paintTogether() {
+      const list = data.together ? items.filter(i => given(i) === data.together) : [];
+      together.hidden = list.length < 2;
+      const picked = chosen(), sounds = picked.filter(isSound), key = JSON.stringify([list.map(i => i.id), picked.map(i => i.id)]);
+      if (key !== builtFrom) {
+        const focus = together.contains(document.activeElement) && document.activeElement.dataset.key;
+        builtFrom = key;
+        together.replaceChildren(el("h3", {}, `“${data.together}”, side by side`),
+          el("p", { class: "dim" }, list.some(isSound) ? "Tap the ones to compare, then play them one after another." : "Tap the ones to compare."),
+          ...groups(list).flatMap(([g, some]) => {
+            const ids = some.map(i => i.id), full = ids.every(id => state.chosen.includes(id));
+            return [el("div", { class: "each-grouphead" }, el("h4", {}, g), el("button", { type: "button", class: "btn-link", "data-key": `all-${g}`, "aria-label": `${full ? "None" : "All"} of ${g || "them"}`, onclick: () => choose(ids, !full) }, full ? "None" : "All")),
+              el("div", { class: "each-grid" }, some.map(i => el("button", { type: "button", class: "each-cell", "data-key": i.id, "data-choose": i.id, "aria-pressed": String(picked.includes(i)),
+                onclick: () => choose([i.id], !picked.includes(i)) }, i.name)))];
+          }),
+          list.some(isSound) ? el("div", { class: "each-row" }, inRow, now) : "", besides);
+        besides.replaceChildren(...picked.filter(i => i.f && !isSound(i)).map(i => el("div", {}, el("h4", {}, i.name), fileView(i.f))));
+        if (focus) [...together.querySelectorAll("[data-key]")].find(b => b.dataset.key === focus)?.focus({ preventScroll: true });
+      }
+      const on = !!(playing && inRow.dataset.on);
+      inRow.disabled = !on && !sounds.length;
+      inRow.textContent = on ? "■ Stop" : sounds.length ? `▶ Play ${sounds.length === 1 ? "it" : `these ${sounds.length}`}` : "▶ Play";
+      together.querySelectorAll("[data-choose]").forEach(b => b.classList.toggle("now", on && b.dataset.choose === playing.id));
+      now.replaceChildren(...(lastInRow ? [el("span", {}, `${on ? "Now" : "Last"}: ${lastInRow.name}`), el("button", { type: "button", class: "btn-link", onclick: () => jump(lastInRow) }, "Go to it")] : []));
+    }
+    function paintPlaying() {
+      if (!playing) delete inRow.dataset.on;
+      else if (inRow.dataset.on) lastInRow = playing;
+      const on = playing === cur;
+      playBtn.textContent = on ? "■ Playing" : "▶ Play";
+      playBtn.classList.toggle("on", on);
+      paintTogether();
+    }
+    function paint() {
+      const n = items.indexOf(cur), open = left();
+      name.replaceChildren(cur.name, cur.group ? el("span", { class: "dim" }, ` ${cur.group}`) : "");
+      count.textContent = open ? `${open} left` : "All judged";
+      bar.value = items.length - open;
+      verdicts.forEach(b => { const on = b.dataset.verdict === given(cur); b.classList.toggle("second", !on); b.setAttribute("aria-pressed", String(on)); });
+      back.disabled = n === 0; skip.disabled = n === items.length - 1;
+      cells.forEach((c, k) => { c.lastChild.textContent = given(items[k]) || "–"; c.classList.toggle("done", !!given(items[k])); c.setAttribute("aria-current", String(items[k] === cur)); });
+      paintPlaying();
+      const send = $("#picksSend");
+      if (!send) return;
+      send.disabled = open === items.length;
+      send.notes = () => eachNotes(data, state);
+      $("#picksCount").textContent = open === items.length ? "Nothing judged yet. Your verdicts stay on this device until you send them."
+        : open ? `${items.length - open} of ${items.length} judged. You can stop and come back on this device, or send now: the other ${open} go out as “not judged”. You can send once.`
+        : `All ${items.length} judged. You can send once.`;
+    }
+    show(cur, false);
+    return [card, together, all];
+  }
+  // One line for each file, in the order of the page.
+  function eachNotes(data, state) {
+    const of = (i) => state.given[i.id] || {};
+    const done = data.items.filter(i => of(i).verdict).length;
+    return [`${done} of ${data.items.length} judged.`, ...data.items.map(i => {
+      const remark = (of(i).remark || "").replace(/\s+/g, " ").trim();
+      return `${i.name}: ${of(i).verdict || "not judged"}${remark ? `. Remark: ${remark}` : ""}`;
+    })].join("\n");
   }
   function mainLink() {
     if (!doc.link) return null;
@@ -360,11 +551,11 @@
       el("h3", {}, "What I need from you"), el("p", {}, doc.ask || ""),
       el("button", { type: "button", class: "btn-link", onclick: () => $("#review-answer").scrollIntoView({ behavior: "smooth" }) }, "Go to your answer ↓")]);
     part("link", doc.link, mainLink);
-    const talks = talksFile();
-    part("files", doc.files, talks ? () => null : filesView);
-    part("answer", [!!settled, doc.rev, doc.approve_does, doc.changes_does], () => settled ? null : talks ? talksAnswer() : answerForm());
-    // After the answer part: its button shows how many scenes are picked.
-    part("body", [doc.markdown, talks && talks.id], () => talks ? talksView(talks) : doc.markdown ? untrusted(doc.markdown) : null);
+    const talks = talksFile(), each = eachFile();
+    part("files", doc.files, talks || each ? () => null : filesView);
+    part("answer", [!!settled, doc.rev, doc.approve_does, doc.changes_does], () => settled ? null : each ? notesAnswer("Send my verdicts") : talks ? notesAnswer("Send my picks") : answerForm());
+    // After the answer part: the page fills in its button and count.
+    part("body", [doc.markdown, (each || talks || {}).id, each && !!settled], () => each ? eachView(each, !!settled) : talks ? talksView(talks) : doc.markdown ? untrusted(doc.markdown) : null);
     part("technical", doc.technical, () => (doc.technical || []).length ? ["Technical details: ",
       ...doc.technical.flatMap((l, i) => [i ? ", " : "", el("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label)])] : null);
   }

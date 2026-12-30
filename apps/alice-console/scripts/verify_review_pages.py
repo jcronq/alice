@@ -14,6 +14,10 @@ Checks, per viewport:
   compare     versions of a talk side by side: tapped through, a rejoined piece
               offers only what is left, how they were made stays hidden until he
               picks, picks survive a reload, one answer goes out with all of it.
+  each        many files with a verdict each: a tap plays the next, verdicts can
+              be changed and survive a reload, kept ones play one after another,
+              he can send early and the rest goes out as "not judged"; sound,
+              picture and document in one list.
   links       a home-network link in the chat and the row on Tasks open the
               page here, Back returns; a home-only address elsewhere is marked.
 
@@ -104,6 +108,20 @@ def seed(tmp: Path, item: Path | None):
             "title": "Two ways to say hello", "summary": "The same short talk, written in two ways. Which one sounds right?",
             "ask": "Pick one for each scene.", "approve_does": "Your picks are sent.",
             "files": [{"path": str(tmp / "talks.txt")}, {"path": str(tmp / "line0.wav")}]}, new=True)
+    each = []
+    for n in range(1, 7):
+        p = tmp / f"hum-{n}.wav"
+        with wave.open(str(p), "wb") as w:
+            w.setparams((1, 2, 24000, 0, "NONE", ""))
+            w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(i / (6 + n)))) for i in range(24000 * 4 // 10)))
+        each.append({"id": f"h{n}", "name": f"Hum {n}", "group": "Low" if n < 4 else "High", "file": p.name})
+    each += [{"id": "p1", "name": "Shop", "group": "Pictures", "file": "shop.png"}, {"id": "d1", "name": "Notes", "group": "Texts", "file": "notes.txt"}]
+    (tmp / "each.txt").write_text(json.dumps({"question": "Does this sound like her?", "verdicts": ["Keep", "Robotic", "Not her"], "together": "Keep", "items": each}))
+    for tag, *_ in VIEWPORTS:
+        review_items.save(cfg.status_dir, f"each-{tag}", {
+            "title": "One by one", "summary": "Six short hums, a picture and a text. Say for each what you think of it.",
+            "ask": "Tap a verdict for each.", "approve_does": "Your verdicts are sent.",
+            "files": [{"path": str(tmp / "each.txt")}, *({"path": str(tmp / e["file"])} for e in each)]}, new=True)
     if item:
         shutil.copytree(item, cfg.status_dir / "review-items" / item.name)
     (cfg.status_dir / ".chat.jsonl").write_text("".join(json.dumps(
@@ -220,7 +238,7 @@ async def run(base: str, cfg, out: Path, item: str) -> None:
             await page.goto(f"{base}/review/talks-{tag}")
             s1 = page.locator('[data-scene="s1"]')
             await s1.wait_for()
-            check("Made by" not in await page.inner_text("#reviewPage") and await page.locator("#talksSend").is_disabled(), f"{tag}: how they were made isn't shown yet")
+            check("Made by" not in await page.inner_text("#reviewPage") and await page.locator("#picksSend").is_disabled(), f"{tag}: how they were made isn't shown yet")
             check(not await page.locator("text=Unanswered").count(), f"{tag}: an answer without a reply isn't offered")
             await s1.locator(".talk-option", has_text="smell").click()
             check(await s1.locator(".talk-option").all_inner_texts() == ["Me."], f"{tag}: back among the answers, the used one is gone")
@@ -236,14 +254,99 @@ async def run(base: str, cfg, out: Path, item: str) -> None:
             await s1.locator("textarea").fill("she sounds tired")
             await page.reload()
             await s1.wait_for()
-            check(await s1.locator("textarea").input_value() == "she sounds tired" and "1 of 2" in await page.inner_text("#talksCount"), f"{tag}: picks survive a reload")
+            check(await s1.locator("textarea").input_value() == "she sounds tired" and "1 of 2" in await page.inner_text("#picksCount"), f"{tag}: picks survive a reload")
             await page.locator('[data-scene="s2"] [data-pick="none"]').click()
-            await page.click("#talksSend")
+            await page.click("#picksSend")
             await page.wait_for_selector('[data-testid="review-settled"]')
             said = [s.read_text() for s in surfaces()]
             check(len(said) == before + 1 and any("At the door: A (Made by hand.), changed after the reveal to B (Made by machine.)" in s and "she sounds tired" in s and "At the gate: can't tell" in s for s in said),
                   f"{tag}: one answer with every pick and remark")
             check("You sent your picks." in await page.inner_text("#review-ask"), f"{tag}: the page says that they were sent")
+
+            # Many files, a verdict each.
+            before = len(surfaces())
+            await page.goto(f"{base}/review/each-{tag}")
+            card = page.locator(".each-card")
+            await card.wait_for()
+            verdict = lambda v: page.locator(f'[data-verdict="{v}"]')  # noqa: E731
+            shows = lambda what: page.wait_for_function("t => document.querySelector('.each-name').textContent.startsWith(t)", arg=what)  # noqa: E731
+            # What the player really starts, in order.
+            await page.evaluate("""() => { window.heard = []; const a = document.querySelector('.each-card audio');
+                a.muted = true; a.addEventListener('playing', () => heard.push(document.querySelector('.each-cell.now')?.textContent || document.querySelector('.each-name').firstChild.textContent)); }""")
+            check("8 left" in await card.inner_text() and await page.locator("#picksSend").is_disabled(), f"{tag}: each: all to do, nothing to send yet")
+            check(await page.locator(".each-together").is_hidden(), f"{tag}: each: nothing kept, nothing to compare")
+            await page.click(".each-play")
+            await page.wait_for_function("() => heard.length === 1")
+            await page.wait_for_function("() => document.querySelector('.each-play').textContent.includes('Play') && !document.querySelector('.each-play').classList.contains('on')")
+            await page.click(".each-play")
+            await page.wait_for_function("() => heard.length === 2")
+            await page.fill("#each-remark", "nice and warm")
+            await verdict("Keep").dblclick()
+            await shows("Hum 2")
+            await page.wait_for_function("() => heard.length === 3")
+            check(await page.evaluate("heard") == ["Hum 1", "Hum 1", "Hum 2"], f"{tag}: each: play, play again, and a verdict plays the next {await page.evaluate('heard')}")
+            check("7 left" in await card.inner_text() and not await page.input_value("#each-remark"), f"{tag}: each: a double tap judges one file only")
+            check(await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{tag}: each: no sideways scroll")
+            await page.wait_for_timeout(400)
+            await verdict("Robotic").click()
+            await shows("Hum 3")
+            await page.reload()
+            await card.wait_for()
+            check("Hum 3" in await card.inner_text() and "6 left" in await card.inner_text(), f"{tag}: each: goes on where he stopped")
+            await page.click("text=← Back")
+            await page.click("text=← Back")
+            check(await page.input_value("#each-remark") == "nice and warm" and await verdict("Keep").get_attribute("aria-pressed") == "true", f"{tag}: each: his verdict and remark are kept")
+            await page.click("text=Next →")
+            await page.wait_for_timeout(400)
+            await verdict("Keep").click()     # changed his mind about Hum 2
+            await shows("Hum 3")
+            await page.wait_for_timeout(400)
+            await verdict("Not her").click()
+            await shows("Hum 4")
+            await page.wait_for_timeout(400)
+            await verdict("Keep").click()
+            await shows("Hum 5")
+            await page.click(".each-all summary")
+            await page.click('.each-cell[data-id="p1"]')
+            await page.wait_for_function("() => document.querySelector('.each-stage img')?.naturalWidth === 1600")
+            check(await page.locator(".each-play").count() == 0, f"{tag}: each: a picture shows as a picture")
+            await whole_page(page, out / f"{tag}-each-picture.png")
+            await verdict("Keep").click()
+            await shows("Notes")
+            check(await page.locator(".each-stage a").get_attribute("target") == "_blank", f"{tag}: each: a document opens")
+
+            # The kept ones, side by side.
+            row = page.locator(".each-together .each-row .review-btn")
+            check(await page.locator("[data-choose]").all_inner_texts() == ["Hum 1", "Hum 2", "Hum 4", "Shop"] and await row.is_disabled(), f"{tag}: each: the kept ones can be compared, none chosen yet")
+            await page.click('[data-key="all-Low"]')
+            await page.click('[data-choose="h4"]')
+            await page.click('[data-choose="p1"]')
+            check(await page.locator(".each-together img").count() == 1, f"{tag}: each: a chosen picture shows beside the others")
+            await page.evaluate("""() => { window.heard = []; const a = document.querySelector('.each-card audio'); a.muted = true;
+                a.addEventListener('playing', () => heard.push(document.querySelector('[data-choose].now')?.textContent)); }""")
+            await row.click()
+            await page.wait_for_function("() => heard.length === 2")
+            await whole_page(page, out / f"{tag}-each.png")
+            await page.wait_for_function("() => heard.length === 3 && !document.querySelector('[data-choose].now')", timeout=8000)
+            check(await page.evaluate("heard") == ["Hum 1", "Hum 2", "Hum 4"], f"{tag}: each: they play one after another {await page.evaluate('heard')}")
+            await row.click()
+            await row.click()
+            await page.wait_for_timeout(1000)
+            check(await page.evaluate("heard.length") <= 4 and "Play" in await row.inner_text(), f"{tag}: each: and stop when he says so")
+            await page.locator(".each-now button").click()
+            await shows("Hum 1")
+
+            note = await page.inner_text("#picksCount")
+            check("5 of 8" in note and "other 3 go out as “not judged”" in note, f"{tag}: each: it says what happens to the rest ({note})")
+            await page.dblclick("#picksSend")
+            await page.wait_for_selector('[data-testid="review-settled"]')
+            said = [s.read_text() for s in surfaces()]
+            want = ("5 of 8 judged.\nHum 1: Keep. Remark: nice and warm\nHum 2: Keep\nHum 3: Not her\nHum 4: Keep\n"
+                    "Hum 5: not judged\nHum 6: not judged\nShop: Keep\nNotes: not judged\n")
+            check(len(said) == before + 1 and any(want in s for s in said), f"{tag}: each: one answer, one line for each file")
+            check("You sent your verdicts." in await page.inner_text("#review-ask"), f"{tag}: each: the page says that they were sent")
+            await page.wait_for_selector(".each-card")
+            check(await verdict("Keep").is_disabled() and await page.locator(".each-play").is_enabled(), f"{tag}: each: sent is sent, but he can still listen")
 
             # A tapped alert, with the console open: the service worker's message.
             await page.goto(f"{base}/#chat")
