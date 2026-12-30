@@ -491,6 +491,10 @@ class Bridge:
                 await say(ok=not error, **({"error": error} if error else {}))
             elif req.get("op") == "speak":
                 await self._speak(req, r, say)
+            elif req.get("op") == "direct" and req.get("opening") is True:
+                # Before the first word: only the page.
+                c = next((c for c in self._live() if c.who.id == req.get("person") and c.answered and not c.ended), None)
+                await (c.duo.direct("", r, say) if c is not None and c.duo is not None else say(ok=False))
             elif req.get("op") == "direct":
                 self._asked = c = await self._said_on(req)
                 if self._is_over(req, c):

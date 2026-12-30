@@ -159,6 +159,9 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         "allow": [],
         # After a call she writes them what was decided and what is open.
         "minutes": True,
+        # Behind the quick one she has a session of her own for each conversation, from the moment
+        # the line opens. Off until it has been tried. See docs/components/talk_session.md.
+        "own_session": False,
         # Ids of those whose calls are private until they say that somebody is there.
         "private": [],
         # Books, music and sounds in a conversation (docs/components/conversation_audio.md): for whom, and

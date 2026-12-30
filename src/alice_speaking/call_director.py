@@ -52,6 +52,10 @@ class Direction(CallAnswer):
         """Silence is an answer, a turn that broke off before she said anything isn't."""
         return not self._failed or any(kind == "say" for kind, _ in self._passed)
 
+    def owes(self, more: bool) -> None:
+        """Something else that was promised has joined the turn."""
+        self._owed = self._owed or more
+
     # -- what she writes ----------------------------------------------------
 
     def _say(self, text: str) -> None:
