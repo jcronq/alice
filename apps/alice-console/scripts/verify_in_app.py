@@ -156,8 +156,9 @@ async def run(base: str, out: Path) -> list[str]:
             await nxt.locator("alice-chat").locator(".chat-bubble", has_text="pong").first.wait_for(timeout=15000)
             await nxt.close(); await pg.close()
             pg = await view("/#pages")
-            await pg.click('#pagesView [data-slug="garden"]'); await pg.click('#pagesView [data-review="each-phone"]')
-            check(await opened(pg) == ["/#page/garden", "/review/each-phone"], f"{tag}: Pages opens both kinds {await opened(pg)}")
+            await pg.click('#pagesView [data-slug="garden"]'); review = pg.locator("#pagesView [data-review]").first
+            slug = await review.get_attribute("data-review"); await review.click()      # only the newest few are listed at once
+            check(await opened(pg) == ["/#page/garden", f"/review/{slug}"], f"{tag}: Pages opens both kinds {await opened(pg)}")
             menu = await pg.evaluate("fetch('/api/nav/app').then(r => r.json())")
             check([(m["id"], m["count"]) for m in menu["menu"]][:4] == [("chat", 0), ("tasks", 2), ("activity", 0), ("pages", 1)] and menu["known"], f"{tag}: the menu {menu['menu']}")
             await ctx.close()
