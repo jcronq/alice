@@ -296,7 +296,8 @@ async def main_(out: Path, only: str) -> list[str]:
                     want(len(sends) == 1, f"…and he is heard {said()}")
                     await page.context.set_offline(True)
                     await page.evaluate(f"{js}.ws.close()")
-                    want(await state("reconnecting"), "no network: it says so")
+                    # As a rule after 1.5 s. If its goodbye got stuck as well, the line finds out by 8 s of sound that doesn't leave.
+                    want(await state("reconnecting", 20), "no network: it says so")
                     await page.screenshot(path=str(out / "line-reconnecting.png"), full_page=True)
                     await page.context.set_offline(False)
                     assert await until(page, f"{js}.ready"), "the line isn\'t as expected"

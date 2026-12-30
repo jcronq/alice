@@ -1648,6 +1648,7 @@ class SpeakingDaemon:
             ]
             if self.media is not None:
                 producers.append(asyncio.create_task(self.media.watch(), name="media-watch"))
+                self.events.emit("media_watch", parts=self.media.parts)      # to be seen after a reload
             for source in self._registry.all_event_sources():
                 # Transports that need a network-level handshake
                 # (Discord, A2A) expose ``start()`` on the channel-

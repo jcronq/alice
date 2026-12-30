@@ -36,6 +36,8 @@ NOW, SOON, LATER = "now", "soon", "later"
 _TOOLS = {
     "call_person": "a call", "end_call": "a call", "conversation_audio": "something played to them",
     "answer_in_chat": "a message in the chat", "PushNotification": "a notification",
+    # What they asked for comes to them, or they are told when it is there (media/desk.py).
+    "send_book": "a book", "add_film_or_series": "the news that it's there",
 }
 #: Where a command begins, with what may stand before its name.
 _AT = r"(?:^|[;&|(\n`]|\b(?:then|do|else|exec|nohup|sudo|xargs|env|time)\s)\s*(?:\w+=\S*\s+)*[\"']?(?:[\w.~${}/-]*/)?"

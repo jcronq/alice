@@ -494,6 +494,7 @@ def test_a_wish_in_a_turn_of_theirs(wired, host):
     assert "that's not switched on for you" in w.got["mcp__alice__send_book"]
     assert "Taken on" in w.got_from_tools[1] and "not switched on" in w.got_from_tools[2]
     assert [x.person for x in w.daemon.media.wishes] == ["friend"] and len(host.posts) == 1
+    assert w.daemon.media.parts == ["films", "series", "books"]
     assert "films and series: look it up with find_film_or_series" in w.prompts[0] and "find_book" not in w.prompts[0]
 
 

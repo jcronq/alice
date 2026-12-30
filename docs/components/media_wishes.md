@@ -22,7 +22,7 @@ that look up, add one thing, send one book and say how it stands. **Off by defau
 - `inbox` is the folder on the host where books wait for the library, `inbox_there` the same folder inside the container.
 - `readers`: person → their user in Calibre-Web, whose e-book address stands there. The address never leaves that container. `"chat"` instead
   sends the book into their Signal chat as a file. Somebody who isn't there gets no books, and the owner is told.
-- A part that is missing or has an odd form (spaces, quotes) is off, and the log says so. `speaking.media` is read when the daemon starts, `allow` at the next turn.
+- A part that is missing or has an odd form (spaces, quotes) is off, and the log says so; `media_watch` in the event log names those that are on. `speaking.media` is read when the daemon starts, `allow` at the next turn.
 
 ## The tools
 

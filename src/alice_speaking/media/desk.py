@@ -147,6 +147,7 @@ class Desk:
         self._port, self._folder, self._clock = port, folder, clock
         self._path = folder / "wishes.json"
         self._fetch = fetch or fetch_once
+        self.parts = [name for name in ("films", "series", "books") if getattr(settings, name)]
         self._arr = {k: Arr(host, s, series=k == SERIES) for k, s in ((FILM, settings.films), (SERIES, settings.series)) if s}
         self._shelf = Shelf(host, settings.books) if settings.books else None
         #: One wish is taken on at a time, so that twenty at once are counted too.

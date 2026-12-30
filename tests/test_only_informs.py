@@ -76,6 +76,7 @@ def test_a_script_that_sends_is_read_before_it_runs(tmp_path) -> None:
     ("mcp__alice__answer_in_chat", {"text": "hi"}), ("PushNotification", {}),
     ("Write", {"file_path": "/m/inner/status/threads/bug-1.jsonl"}), ("mcp__alice__write_file", {"path": "/m/inner/status/.chat-sam.jsonl"}),
     ("mcp__alice__request_host_claude", {"task": "run: notify robin hi"}),
+    ("mcp__alice__send_book", {"id": "b1"}), ("mcp__alice__add_film_or_series", {"id": "f1"}),
 ])
 def test_a_tool_that_ends_at_a_person(tool, given) -> None:
     assert only_informs.exit_of(tool, given)
