@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -64,6 +65,8 @@ PUSH_TTL_S = 6 * 3600  # push service may hold an undelivered message this long
 # rejects tokens without a valid mailto:/https: subject.
 VAPID_SUBJECT = "https://console.jcronq.com"
 TAG = "alice-chat"
+TASK_TAG = "alice-task:"      # + the task's id (task_alerts.py)
+TASK_TTL_S = 24 * 3600       # a task is still there tomorrow; a chat line is old by then
 
 # Push services a subscription may point at. The server POSTs to the
 # endpoint, so an arbitrary URL would be an SSRF primitive for anyone with
@@ -380,20 +383,27 @@ def row_key(row: dict[str, Any]) -> str:
 Sender = Callable[[dict[str, Any], str, dict[str, str]], Awaitable[int]]
 
 
+def topic(tag: str) -> str:
+    """A message the push service still holds is replaced by a newer one of the same topic: one for the chat,
+    one for each task. At most 32 characters of the base64url alphabet (RFC 8030)."""
+    return _b64u(hashlib.sha256(tag.encode()).digest())[:32] if tag.startswith(TASK_TAG) else TAG
+
+
 async def webpush_sender(sub: dict[str, Any], data: str, vapid: dict[str, str]) -> int:
     def _send() -> int:
         from py_vapid import Vapid  # noqa: PLC0415
         from pywebpush import WebPushException, webpush  # noqa: PLC0415
 
         v = Vapid.from_pem(vapid["private_pem"].encode())
+        tag = str(json.loads(data).get("tag") or "")
         try:
             r = webpush(
                 subscription_info={"endpoint": sub["endpoint"], "keys": sub["keys"]},
                 data=data,
                 vapid_private_key=v,
                 vapid_claims={"sub": VAPID_SUBJECT},
-                ttl=PUSH_TTL_S,
-                headers={"Urgency": "high", "Topic": TAG},
+                ttl=TASK_TTL_S if tag.startswith(TASK_TAG) else PUSH_TTL_S,
+                headers={"Urgency": "high", "Topic": topic(tag)},
                 timeout=15,
             )
             return int(getattr(r, "status_code", 201) or 201)
@@ -431,6 +441,8 @@ class Notifier:
     #: owner any more, still has a subscription in the file.
     theirs: Callable[[str], bool] = lambda _user: True
     _dev: dict[str, _Device] = field(default_factory=dict)
+    #: (endpoint, page) -> when this device was last told of that page (epoch seconds).
+    told: dict[tuple[str, str], float] = field(default_factory=dict)
 
     async def on_alice_row(self, row: dict[str, Any]) -> None:
         if self.heard(row):
@@ -444,7 +456,7 @@ class Notifier:
             ep = sub["endpoint"]
             d = self._dev.setdefault(ep, _Device(user=user))
             if d.pending is None and now - d.last_sent >= self.window:
-                await self._deliver(sub, payload)
+                await self.deliver(sub, payload)
                 d.last_sent = now
             else:
                 # Inside the window: newest wins, sent when it closes.
@@ -464,10 +476,10 @@ class Notifier:
             user = str((sub or {}).get("user") or "")
             if sub is None or self.presence.watching(user) or not self.theirs(user):
                 continue
-            await self._deliver(sub, payload)
+            await self.deliver(sub, payload)
             d.last_sent = now
 
-    async def _deliver(self, sub: dict[str, Any], payload: dict[str, Any]) -> int | None:
+    async def deliver(self, sub: dict[str, Any], payload: dict[str, Any]) -> int | None:
         ep = sub["endpoint"]
         try:
             status = await self.sender(sub, json.dumps(payload, ensure_ascii=False), self.vapid())
@@ -479,13 +491,15 @@ class Notifier:
             self._dev.pop(ep, None)
         elif 200 <= status < 300:
             self.store.mark_ok(ep)
+            if payload["url"].startswith("/review/"):
+                self.told[(ep, payload["url"])] = time.time()
         else:
             log.warning("push: %s answered %s", urlsplit(ep).hostname, status)
         return status
 
     async def send_test(self, sub: dict[str, Any]) -> int | None:
         """"Send test" — bypasses the gate and the window (he asked)."""
-        return await self._deliver(sub, {
+        return await self.deliver(sub, {
             "title": "Alice",
             "body": "Test notification — replies will show up like this.",
             "tag": TAG + "-test",

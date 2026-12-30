@@ -72,7 +72,9 @@ SW_HARNESS = """async ({src, origin}) => {
   const L = {};
   const shown = [], opened = [], posted = [];
   let focused = false, windows = [];
+  const badges = [];
   const self = {
+    navigator: { setAppBadge: async (n) => { badges.push(n); } },
     location: new URL(origin + "/sw.js"),
     addEventListener: (t, f) => { (L[t] = L[t] || []).push(f); },
     skipWaiting() {},
@@ -97,10 +99,13 @@ SW_HARNESS = """async ({src, origin}) => {
   // An alert about a review page: to an open console, and to one showing the sign-in.
   const review = {data: {url: "/review/new-map", msg_id: "r2"}, close() {}};
   await fire("notificationclick", {notification: review});
+  // A new task: its own title, a number on the app, and its own place next to the chat's.
+  await fire("push", {data: {json: () => ({title: "Look at the new map", body: "Have a look and answer.", tag: "alice-task:review-new-map", url: "/review/new-map", badge: 3})}});
+  const task = shown.splice(0);
   const navigated = [];
   windows = [{url: origin + "/login", focus: async () => {}, postMessage: (m) => posted.push(m), navigate: async (u) => { navigated.push(u); }}];
   await fire("notificationclick", {notification: review});
-  return {shown: s1, shown_bad: bad, opened, posted, navigated, focused, fetch_listeners: (L.fetch || []).length};
+  return {task, badges, shown: s1, shown_bad: bad, opened, posted, navigated, focused, fetch_listeners: (L.fetch || []).length};
 }"""
 
 VIEWPORTS = {
@@ -212,6 +217,9 @@ async def run(base: str, out: Path) -> list[str]:
                     fails.append(f"{tag} notificationclick on the sign-in page went to {res['navigated']}")
                 if res["posted"] != want or not res["focused"]:
                     fails.append(f"{tag} notificationclick with a window: posted {res['posted']}, focused {res['focused']}")
+                t = res["task"]
+                if [(x["title"], x["tag"], x["data"]["url"]) for x in t] != [("Look at the new map", "alice-task:review-new-map", "/review/new-map")] or res["badges"] != [3]:
+                    fails.append(f"{tag} a task's push showed {t}, numbers {res['badges']}")
                 if res["fetch_listeners"]:
                     fails.append(f"{tag} sw.js registers a fetch handler")
 

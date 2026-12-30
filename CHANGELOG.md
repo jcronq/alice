@@ -37,6 +37,11 @@ features, and the first one when an update needs real work from you.
   seconds. She merges two notes only if their text is the same as well, not for a like title, and never notes that different people may see. An addition she
   notes for a certain page (`Target: page. text`) lands on it. If her memory is on and doesn't get through for two hours, she tells you. Each step of the
   tidying has a switch or a limit of its own: `docs/components/memory_worker.md`.
+- **A notification for every new task.** Something to look at (`status-review`), a question from Alice or a waiting-on-you task now shows up on every
+  device that has the console's notifications on: its title and nothing more, once, and a tap opens it. It goes when you have opened it, the number on the app when
+  it is done. From 23:00 to 8:00 it waits for the morning, unless it was added with `--urgent`. Chat alerts stay as they are. Restart the console
+  and the status site after the update, and install the console's requirements again. For real push to the iPhone app, make a key for Apple's push service in your developer account and put the file,
+  under the name Apple gave it, into the folder `apns` next to the console's `auth.json`.
 - **Meals, workouts, weights and reminders you tell Alice are kept with what you said.** In `memory/events.jsonl` they often had nothing but
   `note_type: fleeting`; the text stood only in the daily. Now an event has the text, the fields you gave (calories, minutes, pounds), whose it is, and the
   time it happened. Older events stay as they are: `scripts/count_empty_events.py` counts them and says how many the dailies could fill again.

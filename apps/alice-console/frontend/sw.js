@@ -19,7 +19,9 @@ self.addEventListener("push", (event) => {
   }
   // iOS revokes a subscription whose pushes don't show a notification, so
   // every push shows one.
-  event.waitUntil(
+  const shown = [];
+  if (Number.isInteger(d.badge) && self.navigator && self.navigator.setAppBadge) shown.push(self.navigator.setAppBadge(d.badge).catch(() => {}));
+  shown.push(
     self.registration.showNotification(d.title || "Alice", {
       body: d.body || "New message",
       tag: d.tag || "alice-chat",
@@ -29,6 +31,7 @@ self.addEventListener("push", (event) => {
       data: { url: d.url || "/#chat", msg_id: d.msg_id || "" },
     })
   );
+  event.waitUntil(Promise.all(shown));
 });
 
 self.addEventListener("notificationclick", (event) => {
