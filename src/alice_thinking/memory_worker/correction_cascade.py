@@ -52,6 +52,8 @@ from typing import Any, Optional
 
 from indexer.yaml_lite import _strip_code, split_frontmatter
 
+from core import note_fields
+
 from . import vault_index
 from .vault_index import Note, VaultIndex
 
@@ -673,7 +675,8 @@ def detect_corrections(
         )
 
         # Get bodies for severity classification
-        _, corr_body = _frontmatter_read(correction_md)
+        corr_fm, corr_body = _frontmatter_read(correction_md)
+        whose = note_fields.read(corr_fm)
         _, corrected_body = _frontmatter_read(corrected_md)
 
         # Find all notes that reference the corrected note
@@ -720,6 +723,9 @@ def detect_corrections(
                             break
                 if fm_has:
                     break
+
+            if not whose.may_go_on(note_fields.read(ref_fm)):
+                continue                          # more people may see that note than the correction
 
             if body_has or fm_has:
                 logger.info(
@@ -793,8 +799,8 @@ def run(
         elapsed,
     )
 
-    # Write grooming report surface if path provided
-    if surface_path is not None:
+    # A file there is a full turn of Alice's: not one each half hour to say there is nothing.
+    if surface_path is not None and report.total_unpropagated:
         surface_path.parent.mkdir(parents=True, exist_ok=True)
         now = time.strftime("%Y-%m-%d %H:%M EDT")
         surface_text = (
