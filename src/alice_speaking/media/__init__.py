@@ -11,7 +11,7 @@ something up, add one thing, send one book and say how it stands, and nothing el
 The tools are in :mod:`..tools.media`. See ``docs/components/media_wishes.md``.
 """
 
-from .desk import A_DAY, BOOKS_ADD, BOOKS_LOOK, MEDIA_ADD, MEDIA_LOOK, Desk, No, Port
+from .desk import A_DAY, BOOKS_ASK, LIBRARY_ADD, LIBRARY_LOOK, Desk, No, Port
 from .settings import Settings, read
 
-__all__ = ["A_DAY", "BOOKS_ADD", "BOOKS_LOOK", "MEDIA_ADD", "MEDIA_LOOK", "Desk", "No", "Port", "Settings", "read"]
+__all__ = ["A_DAY", "BOOKS_ASK", "LIBRARY_ADD", "LIBRARY_LOOK", "Desk", "No", "Port", "Settings", "read"]

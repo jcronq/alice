@@ -12,7 +12,7 @@ import re
 import pytest
 
 from alice_speaking import other_people
-from alice_speaking.media import A_DAY, BOOKS_ADD, BOOKS_LOOK, MEDIA_ADD, MEDIA_LOOK, Desk, No, read
+from alice_speaking.media import A_DAY, BOOKS_ASK, LIBRARY_ADD, LIBRARY_LOOK, Desk, No, read
 from alice_speaking.media import desk as desk_module
 from alice_speaking.media import remote
 from alice_speaking.other_people import OtherPerson
@@ -21,7 +21,7 @@ from tests.media_host import ADDRESS, KEY, MediaHost, epub
 from tests.test_cue_query import FRIEND, OWNER, turn  # noqa: F401
 from tests.test_other_people import by_signal, use, world  # noqa: F401
 
-ALL = {MEDIA_LOOK, MEDIA_ADD, BOOKS_LOOK, BOOKS_ADD}
+ALL = {LIBRARY_LOOK, LIBRARY_ADD, BOOKS_ASK}
 EVIL = "x\"; touch PWNED; $(touch PWNED) `touch PWNED` ' ../../etc/passwd"
 
 
@@ -47,7 +47,7 @@ class Someone:
         return permission in self.rights.get(person, ())
 
     def name(self, person):
-        return person.title()
+        return person.title() or "Alex"
 
     def now(self):
         return dt.datetime(2030, 1, self.day, self.hour)
@@ -195,7 +195,7 @@ def test_without_the_permission(bench, host):
         before = len(host.commands)
         assert "that's not switched on for you" in bench.use(name, args, "lee")
         assert "Not done" in bench.use(name, args, "") and len(host.commands) == before
-    bench.port.rights["sam"] = {MEDIA_LOOK}
+    bench.port.rights["sam"] = {LIBRARY_LOOK}
     assert "not switched on" in bench.use("add_film_or_series", {"id": key}) and host.posts == []
 
 
@@ -479,7 +479,7 @@ def wired(world, host):  # noqa: F811
 
 
 def test_a_wish_in_a_turn_of_theirs(wired, host):
-    w = wired([MEDIA_LOOK, MEDIA_ADD])
+    w = wired([LIBRARY_LOOK, LIBRARY_ADD])
     w.tries = [("mcp__alice__find_film_or_series", {}), ("mcp__alice__add_film_or_series", {}), ("mcp__alice__my_wishes", {}),
                ("mcp__alice__find_book", {}), ("mcp__alice__send_book", {}), ("Bash", {"command": "curl radarr"})]
 
@@ -512,7 +512,7 @@ def test_a_forwarded_message_gives_nobody_a_right(wired, host):
 
 
 def test_nobody_asks_in_somebody_elses_name(wired, host):
-    w = wired([MEDIA_LOOK, MEDIA_ADD])
+    w = wired([LIBRARY_LOOK, LIBRARY_ADD])
 
     async def inside(spec):
         w.asks = w.daemon._asks_for_media()
@@ -539,7 +539,7 @@ def test_the_tools_are_there_only_with_lock_and_settings(wired, world):  # noqa:
 
 
 def test_who_hears_of_it(wired, monkeypatch, tmp_path):
-    w = wired([BOOKS_ADD])
+    w = wired([BOOKS_ASK])
     d, port, sent = w.daemon, w.daemon.media._port, []
 
     async def out(channel, text, attachments=None, **kw):
@@ -557,4 +557,4 @@ def test_who_hears_of_it(wired, monkeypatch, tmp_path):
     assert [s[0] for s in sent] == [book.lookup_by_id(p).channel_for("signal").address for p in ("friend", "owner", "friend")]
     assert [str(x)[7:] for x in d.forks.said.news("main", "friend")] == ["there", "here"]
     book.lookup_by_id("friend").allowed = False
-    assert port.may("friend", BOOKS_ADD) is False and run(port.say("friend", "x", None)) and len(sent) == 3
+    assert port.may("friend", BOOKS_ASK) is False and run(port.say("friend", "x", None)) and len(sent) == 3

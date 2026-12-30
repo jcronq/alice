@@ -42,7 +42,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable, Optional
 from urllib.parse import urlsplit
 
-from .media import BOOKS_ADD, BOOKS_LOOK, MEDIA_ADD, MEDIA_LOOK
+from .media import BOOKS_ASK, LIBRARY_ADD, LIBRARY_LOOK
 from .retrieval import cue_query
 from .signal_group import fingerprint_posted, owner_principal_id, posted_paths
 
@@ -61,7 +61,7 @@ NETWORK = "network.home"     # an address that isn't plainly on the public web
 UNKNOWN = "tool.unknown"     # a tool that nobody has judged yet
 
 #: What ``speaking.other_people.allow`` can give somebody. Nothing else can be given.
-GRANTABLE = frozenset({ADD_NOTE, TELL_OWNER, MEDIA_LOOK, MEDIA_ADD, BOOKS_LOOK, BOOKS_ADD})
+GRANTABLE = frozenset({ADD_NOTE, TELL_OWNER, LIBRARY_LOOK, LIBRARY_ADD, BOOKS_ASK})
 
 
 def _hers(*names: str) -> frozenset[str]:
@@ -83,10 +83,10 @@ _JUDGED = {
                      *_hers("steer_worker", "list_workers")), JOBS),
     **dict.fromkeys(_hers("arm_state", "arm_goto", "arm_choreo", "arm_abort"), HOUSE),
     "mcp__alice__call_person": SEND,
-    "mcp__alice__find_film_or_series": MEDIA_LOOK,
-    "mcp__alice__add_film_or_series": MEDIA_ADD,
-    "mcp__alice__find_book": BOOKS_LOOK,
-    "mcp__alice__send_book": BOOKS_ADD,
+    "mcp__alice__find_film_or_series": LIBRARY_LOOK,
+    "mcp__alice__add_film_or_series": LIBRARY_ADD,
+    "mcp__alice__find_book": BOOKS_ASK,
+    "mcp__alice__send_book": BOOKS_ASK,
 }
 
 _WHY = {
@@ -251,9 +251,9 @@ def notice(other: OtherPerson, speaking: Any = None, name: str = "") -> str:
     return (NOTICE + (_MAY_TELL.format(name=name or "your principal") if may(other.person, TELL_OWNER, speaking) else "")
             + (_MAY_NOTE if may(other.person, ADD_NOTE, speaking) else "")
             + (_MAY_WISH.format(what="films and series", find="find_film_or_series", add="add_film_or_series")
-               if may(other.person, MEDIA_ADD, speaking) else "")
+               if may(other.person, LIBRARY_ADD, speaking) else "")
             + (_MAY_WISH.format(what="books", find="find_book", add="send_book")
-               if may(other.person, BOOKS_ADD, speaking) else ""))
+               if may(other.person, BOOKS_ASK, speaking) else ""))
 
 
 def asks(other: Optional[OtherPerson]) -> str:
@@ -300,7 +300,7 @@ def needed(tool: str, given: Any, *, cwd: Optional[str], files: frozenset[str] =
 
 
 def refusal(activity: str) -> str:
-    if activity in (MEDIA_LOOK, MEDIA_ADD, BOOKS_LOOK, BOOKS_ADD):
+    if activity in (LIBRARY_LOOK, LIBRARY_ADD, BOOKS_ASK):
         return _NOT_ON
     out = f"Blocked: this turn is for somebody you only talk with, and {_WHY.get(activity, activity)}. Nothing was done."
     if activity == SERVER:

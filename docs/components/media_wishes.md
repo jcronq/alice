@@ -9,7 +9,7 @@ that look up, add one thing, send one book and say how it stands. **Off by defau
 
 ```json
 {"speaking": {
-  "other_people": {"lock": true, "allow": {"friend": ["media.look", "media.add", "books.look", "books.add"]}},
+  "other_people": {"lock": true, "allow": {"friend": ["library.look", "library.add", "books.ask"]}},
   "media": {
     "host": "user@media-host",
     "films":  {"container": "radarr", "port": 7878, "folder": "/data/Movies", "profile": 6},
@@ -28,10 +28,10 @@ that look up, add one thing, send one book and say how it stands. **Off by defau
 
 | Tool | Needs | Takes |
 |---|---|---|
-| `find_film_or_series` | `media.look` | kind, title, year |
-| `add_film_or_series` | `media.add` | id from the lookup, season |
-| `find_book` | `books.look` | title, author |
-| `send_book` | `books.add` | id from the lookup |
+| `find_film_or_series` | `library.look` | kind, title, year |
+| `add_film_or_series` | `library.add` | id from the lookup, season |
+| `find_book` | `books.ask` | title, author |
+| `send_book` | `books.ask` | id from the lookup |
 | `my_wishes` | any of them | nothing |
 
 **Who asks comes from the turn**, never from a text or a parameter, and not in groups. Once a second person has written into a turn nobody can ask in
@@ -68,4 +68,5 @@ They hear by themselves when something is there or didn't work. The owner gets o
 `tools.media.build(desk, asks)` needs a `Desk` and a function that says who is asking, or `""`. The desk needs a `Port`: may they, what are they called, say this to them. It has
 no other rights and asks for none.
 
-With the record of people the permissions belong in `core/people/roles.yaml`, and `_MediaPort.may` asks the record instead of `allow`.
+The permissions are called as in the record of people (`core/people/roles.yaml`: roles `plex viewer`, `plex adder`, `book reader`). Once that is live,
+`_MediaPort.may` asks the record instead of `allow`.

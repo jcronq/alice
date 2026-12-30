@@ -4041,6 +4041,8 @@ class _MediaPort:
         return record is not None and record.allowed and other_people_module.may(record.id, permission, self._d.cfg.speaking)
 
     def name(self, person: str) -> str:
+        if not person:
+            return self._d._personae.user.name
         record = self._d.address_book.lookup_by_id(person)
         return record.display_name if record is not None else "Somebody"
 

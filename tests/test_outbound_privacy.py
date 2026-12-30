@@ -760,7 +760,7 @@ UNCHECKED = {
 }
 CLEARED = {
     "_dispatch.py": 4,              # doorbell, security alert, stove, vacuum: fixed texts
-    "daemon.py": 2,                 # a call that didn't connect; a reply that was just checked
+    "daemon.py": 3,                 # a call that didn't connect; a reply that was just checked; how a wish of theirs stands
     "outbound_privacy/guard.py": 1,  # he let it out
     "pipeline/quiet_queue_runner.py": 1,
 }

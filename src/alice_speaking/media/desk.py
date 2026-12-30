@@ -35,7 +35,8 @@ from .settings import CHAT, Settings
 
 log = logging.getLogger(__name__)
 
-MEDIA_LOOK, MEDIA_ADD, BOOKS_LOOK, BOOKS_ADD = "media.look", "media.add", "books.look", "books.add"
+#: As in the record of people. Looking a book up belongs to asking for one.
+LIBRARY_LOOK, LIBRARY_ADD, BOOKS_ASK = "library.look", "library.add", "books.ask"
 FILM, SERIES, BOOK = "film", "series", "book"
 
 #: So many wishes in 24 hours, films, series and books together.
@@ -70,8 +71,9 @@ class Port(Protocol):
     """What the desk needs of its session."""
 
     def may(self, person: str, permission: str) -> bool: ...
+    #: ``person`` "" is the owner, here and in :meth:`say`.
     def name(self, person: str) -> str: ...
-    #: ``person`` "" is the owner. False: not now, try again later.
+    #: False: not now, try again later.
     async def say(self, person: str, text: str, file: Optional[str]) -> bool: ...
     def now(self) -> dt.datetime: ...
 
@@ -183,7 +185,7 @@ class Desk:
 
     def _save(self) -> None:
         if self._broken:
-            raise No("I can't keep track of wishes right now. The owner has to look at it")
+            raise No("I can't keep track of wishes right now, so none is taken on")
         now = self._clock()
         self._offers = {k: o for k, o in self._offers.items() if now - o["at"] < OFFER_S}
         self.wishes = [w for w in self.wishes if w.open or now - w.since < WATCH_S]
@@ -198,13 +200,17 @@ class Desk:
     def _to(self, wish: Wish, state: str, why: str = "") -> None:
         wish.state, wish.why, wish.since, wish.looked = state, why, self._clock(), 0.0
 
+    @property
+    def _owner(self) -> str:
+        return self._port.name("")
+
     # -- rules -----------------------------------------------------------------------
 
     def _allowed(self, person: str, permission: str) -> None:
         if not person or not self._port.may(person, permission):
             raise No(NOT_ON)
         if self._broken:
-            raise No("I can't keep track of wishes right now. The owner has to look at it")
+            raise No("I can't keep track of wishes right now, so none is taken on")
 
     def _offer(self, person: str, **what: Any) -> str:
         for key, o in self._offers.items():
@@ -232,7 +238,7 @@ class Desk:
             self._over[person] = now
             self._tell("", f"{self._port.name(person)} has asked for more than {A_DAY} films, series or books in a day. I said no to the rest.")
             self._save()
-        raise No(f"that's more than {A_DAY} wishes in 24 hours. Tell them so; the owner has been told")
+        raise No(f"that's more than {A_DAY} wishes in 24 hours. Tell them so; {self._owner} has been told")
 
     def _tell(self, person: str, text: str, file: str = "") -> None:
         self._messages.append({"to": person, "text": text, "file": file, "at": self._clock()})
@@ -248,7 +254,7 @@ class Desk:
         return self._arr[kind]
 
     async def find(self, person: str, kind: Any, title: Any, year: Any = None) -> str:
-        self._allowed(person, MEDIA_LOOK)
+        self._allowed(person, LIBRARY_LOOK)
         arr, title = self._server(kind), clean(title, "the title")
         if year is not None and (type(year) is not int or not 1870 < year < 2200):
             raise No("that isn't a year")
@@ -273,7 +279,7 @@ class Desk:
         return "\n".join(out) or "Nothing found by that title."
 
     async def add(self, person: str, key: Any, season: Any = None) -> str:
-        self._allowed(person, MEDIA_ADD)
+        self._allowed(person, LIBRARY_ADD)
         async with self._lock:
             what = self._taken(person, key, (FILM, SERIES))
             arr, series = self._server(what["kind"]), what["kind"] == SERIES
@@ -290,7 +296,7 @@ class Desk:
                 raise No("one series at a time: the one they asked for before isn't all there yet")
             self._room(person)
             # They may have lost the right while the server was asked.
-            self._allowed(person, MEDIA_ADD)
+            self._allowed(person, LIBRARY_ADD)
             now = self._clock()
             wish = Wish(person, what["kind"], what["title"], "adding", year=what["year"], ref=what["ref"], at=now, since=now,
                         seasons=[season] if season is not None else what["seasons"], known=what["seasons"])
@@ -299,7 +305,7 @@ class Desk:
             await self._film(wish)
             self._save()
         if wish.state == "failed":
-            raise No("the server didn't take it. The owner will see it")
+            raise No(f"the server didn't take it. {self._owner} will see it")
         return f"Taken on: {wish}. They get a message when it is there; that can take from an hour to days, and sometimes there is no copy."
 
     async def _film(self, w: Wish) -> None:
@@ -311,7 +317,7 @@ class Desk:
         if w.state == "adding":
             try:
                 if await arr.have(w.ref) is None:
-                    if not self._port.may(w.person, MEDIA_ADD):
+                    if not self._port.may(w.person, LIBRARY_ADD):
                         return self._to(w, "withdrawn")
                     await arr.add(w.title, w.year, w.ref, {n: n in w.seasons for n in w.known} if w.kind == SERIES else None)
                 self._to(w, "searching")
@@ -350,7 +356,7 @@ class Desk:
         return self._shelf
 
     async def find_book(self, person: str, title: Any, author: Any) -> str:
-        self._allowed(person, BOOKS_LOOK)
+        self._allowed(person, BOOKS_ASK)
         shelf, title, author = self._books(), clean(title, "the title"), clean(author, "the author")
         want, out, exact = set(words(title)), [], False
         try:
@@ -369,7 +375,7 @@ class Desk:
         out = out[:5]
         if not exact:
             if self._was_asked(title):
-                out.append(f"“{title}” isn't there. It was looked for once and that is all: no other spelling is tried. The owner can get it himself.")
+                out.append(f"“{title}” isn't there. It was looked for once and that is all: no other spelling is tried. Only {self._owner} can get it.")
             else:
                 key = self._offer(person, kind=BOOK, title=title, author=author, ref=0, path="")
                 out.append(f"- “{title}” by {author}: not in the library, but it can be fetched, once and with exactly this title and author. "
@@ -381,21 +387,21 @@ class Desk:
         return any(same_book(title, x["title"]) for x in self._asked)
 
     async def send_book(self, person: str, key: Any) -> str:
-        self._allowed(person, BOOKS_ADD)
+        self._allowed(person, BOOKS_ASK)
         async with self._lock:
             what, now = self._taken(person, key, (BOOK,)), self._clock()
             books = self._books().books
             if person not in books.readers:
                 self._once(person, f"{self._port.name(person)} wants a book, but I don't know where it should go: no reading device of theirs is known.")
-                raise No("no reading device is known for them, so a book has nowhere to go. The owner has been told")
+                raise No(f"no reading device is known for them, so a book has nowhere to go. {self._owner} has been told")
             new = not what["ref"] and not what["path"]
             for w in self.wishes:
                 if w.kind == BOOK and w.person == person and same_book(w.title, what["title"]) and (w.open or w.state == "sent" and now - w.since < 24 * 3600):
                     return "Nothing to do: that book is on its way to them already." if w.open else "Nothing to do: it was sent to them within the last day."
             if new and (self._was_asked(what["title"]) or any(w.open and w.kind == BOOK and same_book(w.title, what["title"]) for w in self.wishes)):
-                raise No("that book was looked for already. It is done once for each book, and in no other spelling. The owner can get it himself")
+                raise No(f"that book was looked for already. It is done once for each book, and in no other spelling. Only {self._owner} can get it")
             if new and self._stopped.exists():
-                raise No("only books from the library can be sent at the moment. The owner knows")
+                raise No(f"only books from the library can be sent at the moment. {self._owner} knows")
             self._room(person)
             self.wishes.append(wish := Wish(person, BOOK, what["title"], "queued", author=what["author"], ref=what["ref"], path=what["path"], at=now, since=now))
             self._save()
@@ -417,7 +423,7 @@ class Desk:
 
     def _failed(self, w: Wish, why: str, them: str = "") -> None:
         self._to(w, "failed", why)
-        self._tell(w.person, them or f"I couldn't get {w}. Nothing you can do about it; it is on the owner's list.")
+        self._tell(w.person, them or f"I couldn't get {w}. Nothing you can do about it; {self._owner} will see it.")
 
     def _unsure(self, w: Wish) -> None:
         self._to(w, "unsure", "cut off while it was being sent")
@@ -428,7 +434,7 @@ class Desk:
         shelf, now = self._shelf, self._clock()
         if shelf is None:
             return
-        if not self._port.may(w.person, BOOKS_ADD):
+        if not self._port.may(w.person, BOOKS_ASK):
             return self._to(w, "withdrawn")
         try:
             if w.state == "queued":
@@ -509,7 +515,7 @@ class Desk:
     # -- how it stands -------------------------------------------------------------------
 
     async def status(self, person: str) -> str:
-        if not any(self._port.may(person, p) for p in (MEDIA_LOOK, MEDIA_ADD, BOOKS_LOOK, BOOKS_ADD) if person):
+        if not any(self._port.may(person, p) for p in (LIBRARY_LOOK, LIBRARY_ADD, BOOKS_ASK) if person):
             raise No(NOT_ON)
         out = []
         for w in [w for w in self.wishes if w.person == person][-10:]:
@@ -617,7 +623,7 @@ def _how(have: dict, kind: str) -> str:
         stats = s.get("statistics") or {}
         if s.get("seasonNumber"):
             parts.append(f"season {s['seasonNumber']} {stats.get('episodeFileCount') or 0} of {stats.get('totalEpisodeCount') or 0} episodes")
-    return "in the library already (" + ", ".join(parts) + "). More of it can only be added by the owner"
+    return "in the library already (" + ", ".join(parts) + "). More of it can't be added this way"
 
 
 async def fetch_once(title: str, author: str) -> int:
@@ -634,5 +640,5 @@ async def fetch_once(title: str, author: str) -> int:
     return proc.returncode
 
 
-__all__ = ["A_DAY", "BOOK", "BOOKS_ADD", "BOOKS_LOOK", "Desk", "FILM", "MEDIA_ADD", "MEDIA_LOOK", "NOT_ON", "No", "Port", "READ_BY_OWNER", "SERIES", "Wish",
+__all__ = ["A_DAY", "BOOK", "BOOKS_ASK", "Desk", "FILM", "LIBRARY_ADD", "LIBRARY_LOOK", "NOT_ON", "No", "Port", "READ_BY_OWNER", "SERIES", "Wish",
            "clean", "fetch_once", "same_book", "words"]
