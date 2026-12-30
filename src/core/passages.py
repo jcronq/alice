@@ -29,7 +29,6 @@ from typing import Iterable, Optional
 
 from core import note_fields
 from core.note_fields import NoteFields, SYSTEM, UNKNOWN, checked_ring, innermost, line_fields, rings, who_decides
-from indexer.marks import without as without_marks
 
 KIND = "[!told]"
 BETWEEN_US = "between us"
@@ -247,7 +246,7 @@ def innermost_fields(text: str) -> Optional[NoteFields]:
 
 
 def combined(*texts: str) -> tuple[NoteFields, list[str]]:
-    """For a new page made from these: what it carries, and what of each may go into it (without the marks).
+    """For a new page made from these: what it carries, and what of each may go into it, marks and all.
 
     Everything goes in, and the new page is in the innermost ring of it all. Whoever told a part of it may know the
     whole only by their ring, unless they told all of it. What is personal goes in only if all the rest is of the
@@ -278,7 +277,7 @@ def combined(*texts: str) -> tuple[NoteFields, list[str]]:
                 marked = marked or p.marked
             else:
                 lines[p.first - 1:p.last] = [None] * (p.last - p.first + 1)
-        out.append(without_marks("\n".join(x for x in lines if x is not None)))
+        out.append("\n".join(x for x in lines if x is not None))
     if not marked:
         return base, out
     whole = parts[0]

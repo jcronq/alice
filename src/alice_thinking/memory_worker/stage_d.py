@@ -87,6 +87,7 @@ import re
 from collections import Counter, defaultdict
 from typing import Any, Callable, Iterable, Optional
 
+from indexer.marks import without as without_marks
 from indexer.yaml_lite import split_frontmatter
 
 from alice_thinking import vault_lock
@@ -325,7 +326,7 @@ def _recently_touched_research(
 def _what_goes_in(*notes: pathlib.Path) -> tuple[note_fields.NoteFields, list[tuple[dict[str, Any], str]]]:
     """For a synthesis of these: what it carries, and frontmatter and body of each (:func:`passages.combined`)."""
     fields, texts = passages.combined(*(note.read_text(encoding="utf-8") if note.is_file() else "" for note in notes))
-    return fields, [split_frontmatter(t) for t in texts]
+    return fields, [split_frontmatter(without_marks(t)) for t in texts]
 
 
 def _tags_of(fm: dict[str, Any]) -> set[str]:
