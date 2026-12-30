@@ -19,7 +19,11 @@ Append-only structured event stream. One JSON object per line.
 - `ts` — ISO-8601 timestamp with timezone offset. MUST be set; defaults to
   `now()` when using the `event-log` CLI.
 - `type` — coarse event category. See [types](#types) below.
-- `subject` — who/what the event is about. `user`, `system`, or a name.
+- `subject` — who/what the event is about: the person's id (`of:` in the note it
+  came from), `system`, or `unknown` when nobody can tell whose it is. Never
+  the owner by default. `user` in older events is the owner.
+- `of` — only when the note was from several people: all of them. `subject` is
+  then `unknown`.
 - `data` — type-specific object. Schema per type below.
 - `source` — where the event came from. Free-form; common values:
   `manual`, `signal-msg`, `apple_health`, `google_calendar`.

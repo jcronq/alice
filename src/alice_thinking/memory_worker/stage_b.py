@@ -68,6 +68,7 @@ import re
 from typing import Any, Callable, Optional
 
 from alice_thinking import vault_lock
+from core import note_fields
 from indexer.yaml_lite import split_frontmatter
 
 
@@ -634,6 +635,11 @@ def _append_to_daily(vault: pathlib.Path, day: datetime.date, line: str) -> None
     path.write_text(existing + line + "\n", encoding="utf-8")
 
 
+def _whose(vault: pathlib.Path, fm: dict[str, Any]) -> str:
+    """`` (pat)`` behind a line or heading, unless it is the owner's own."""
+    return note_fields.named(note_fields.read(fm), note_fields.owner_names(vault))
+
+
 def _local_hhmm() -> str:
     """``HH:MM`` of the local clock for daily-entry prefixes."""
     return datetime.datetime.now().strftime("%H:%M")
@@ -689,7 +695,7 @@ def _write_activity(
         line = f"- {first}"
     else:
         line = f"- **{_local_hhmm()} {_abbrev_tz()}** — {first}"
-    _append_to_daily(vault, _today(), line)
+    _append_to_daily(vault, _today(), line + _whose(vault, fm))
 
 
 def _write_event(
@@ -713,14 +719,19 @@ def _write_event(
     single logical operation — if the events write succeeds but
     the daily write fails, the caller's exception bubbles up and
     the note stays in the inbox for retry.
+
+    ``subject`` is the person whose note it is, never silently the owner.
     """
+    whose = note_fields.read(fm)
     record = {
         "ts": _now_iso_tz(),
         "type": event_type,
-        "subject": str(fm.get("subject") or "jason"),
+        "subject": str(fm.get("subject") or _event_subject(event_type, whose)),
         "data": _coerce_event_data(fm, body),
         "source": str(fm.get("source") or "memory-worker"),
     }
+    if len(whose.of) > 1:
+        record["of"] = list(whose.of)     # one of them; the note doesn't say which
     path = _events_jsonl_path(vault)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
@@ -728,7 +739,15 @@ def _write_event(
 
     summary = _event_summary(record, body, filename)
     line = f"- **{_local_hhmm()} {_abbrev_tz()}** — {event_type}: {summary}"
-    _append_to_daily(vault, _today(), line)
+    _append_to_daily(vault, _today(), line + _whose(vault, fm))
+
+
+def _event_subject(event_type: str, whose: note_fields.NoteFields) -> str:
+    """``unknown`` for several people, nobody, or a note that doesn't say. An error or a remark
+    may be the machine's own."""
+    if whose.of == (note_fields.SYSTEM,) and event_type in ("error", "note"):
+        return note_fields.SYSTEM
+    return whose.person
 
 
 def _coerce_event_data(fm: dict[str, Any], body: str) -> dict[str, Any]:
@@ -741,7 +760,8 @@ def _coerce_event_data(fm: dict[str, Any], body: str) -> dict[str, Any]:
     and gives downstream consumers enough to query on.
     """
     skip = {"tag", "tags", "created", "updated", "last_accessed",
-            "access_count", "subject", "source", "type", "route", "title"}
+            "access_count", "subject", "source", "type", "route", "title",
+            *note_fields.KEYS}
     data: dict[str, Any] = {}
     for k, v in fm.items():
         if k in skip:
@@ -895,11 +915,11 @@ def _write_concept(
 
     if kind == "retry":
         # Crash-retry of the same source — preserve legacy merge.
-        existing = target.read_text(encoding="utf-8")
+        existing = _also_of(target.read_text(encoding="utf-8"), fm)
         if existing and not existing.endswith("\n"):
             existing += "\n"
         section = (
-            f"\n## Update {today}\n\n"
+            f"\n## Update {today}{_whose(vault, fm)}\n\n"
             f"{body.strip()}\n"
         )
         target.write_text(existing + section, encoding="utf-8")
@@ -917,11 +937,11 @@ def _write_concept(
                 folder,
                 slug,
             )
-            existing = target.read_text(encoding="utf-8")
+            existing = _also_of(target.read_text(encoding="utf-8"), fm)
             if existing and not existing.endswith("\n"):
                 existing += "\n"
             section = (
-                f"\n## Update {today}\n\n"
+                f"\n## Update {today}{_whose(vault, fm)}\n\n"
                 f"{body.strip()}\n"
             )
             target.write_text(existing + section, encoding="utf-8")
@@ -981,6 +1001,7 @@ def _write_concept(
         f"updated: {today}\n"
         f"last_accessed: {today}\n"
         "access_count: 0\n"
+        f"{note_fields.read(fm).lines()}"
         "---\n"
         "\n"
         f"# {title}\n"
@@ -988,6 +1009,13 @@ def _write_concept(
         f"{body.strip()}\n"
     )
     target.write_text(header, encoding="utf-8")
+
+
+def _also_of(existing: str, fm: dict[str, Any]) -> str:
+    """``existing`` with whoever the added note is of listed too (:func:`note_fields.added_to`)."""
+    page = note_fields.read(split_frontmatter(existing)[0])
+    both = note_fields.added_to(page, note_fields.read(fm))
+    return existing if both == page else note_fields.stamped(existing, both)
 
 
 def _bump_updated_field(raw: str, new_value: str) -> str:
@@ -1075,11 +1103,11 @@ def _write_target(
             raise RuntimeError(
                 f"stage_b _write_target: failed to read target {target_path}: {exc}"
             ) from exc
-        bumped = _bump_updated_field(raw, today)
+        bumped = _bump_updated_field(_also_of(raw, fm), today)
         if bumped and not bumped.endswith("\n"):
             bumped += "\n"
         section = (
-            f"\n## Update {today} (from {filename})\n\n"
+            f"\n## Update {today} (from {filename}){_whose(vault, fm)}\n\n"
             f"{body.strip()}\n"
         )
         _atomic_write_text(target_path, bumped + section)
@@ -1134,6 +1162,7 @@ def _write_conflict(
         f"last_accessed: {today}\n"
         "access_count: 0\n"
         "status: open\n"
+        f"{note_fields.read(fm).lines()}"
         "---\n"
         "\n"
         f"# {title}\n"
@@ -1155,7 +1184,7 @@ def _write_noise(
     """
     first = _first_body_line(body) or _slug_from_filename(filename)
     line = f"- **{_local_hhmm()} {_abbrev_tz()}** — noise: {first}"
-    _append_to_daily(vault, _today(), line)
+    _append_to_daily(vault, _today(), line + _whose(vault, fm))
 
 
 def _write_unclassified_surface(

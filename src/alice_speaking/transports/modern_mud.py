@@ -366,7 +366,7 @@ class ModernMudTransport:
             _vault_snapshot,
         )
         from ..domain.turn_log import new_turn
-        from .. import soul
+        from .. import note_owner, soul
         from ..retrieval import cue_query
         from ..tools.messaging import forget_self_sends
 
@@ -396,6 +396,8 @@ class ModernMudTransport:
             ctx._current_principal_display_name,
         )
         ctx._current_turn_kind = "modern-mud"
+        note_owner.expect(ctx, turn_id, note_owner.of_message, TRANSPORT_NAME, account, heard="game",
+                          channel=(TRANSPORT_NAME, account))
         ctx._current_reply_channel = msg.origin
         ctx._turn_inbound = [msg.text]
         ctx._current_principal_display_name = msg.principal.display_name

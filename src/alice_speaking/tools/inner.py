@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 from claude_agent_sdk import SdkMcpTool, tool
 
 from core.config.personae import Personae, placeholder as placeholder_personae
+from core.note_fields import NOBODY_KNOWS, NoteFields
 
 from ..infra.config import Config
 
@@ -57,9 +58,11 @@ def build(
     *,
     personae: Personae | None = None,
     note_principal: Optional[Callable[[], Optional[str]]] = None,
+    note_fields: Callable[[], NoteFields] = lambda: NOBODY_KNOWS,
 ) -> list[SdkMcpTool[Any]]:
     """``note_principal`` returns who the current turn belongs to when a
-    note should be stamped with it, else ``None``."""
+    note should be stamped with it, else ``None``. ``note_fields``: whose the
+    current turn's notes are (:mod:`alice_speaking.note_owner`)."""
     p = personae or placeholder_personae()
     agent = p.agent.name
     inner_dir = cfg.mind_dir / "inner"
@@ -108,7 +111,8 @@ def build(
     )
     async def append_note(args: dict) -> dict:
         content = args.get("content", "")
-        tag = args.get("tag", "").strip()
+        # One line: the header is ours, not the model's.
+        tag = " ".join(args.get("tag", "").split())
         if not isinstance(content, str) or not content.strip():
             return _err("content must be a non-empty string")
         slug = _slugify(tag or content.split("\n", 1)[0])
@@ -125,6 +129,7 @@ def build(
         if principal:
             # JSON string == valid double-quoted YAML scalar.
             header += f"principal: {json.dumps(principal, ensure_ascii=False)}\n"
+        header += note_fields().lines()
         header += "note_type: fleeting\n"
         header += "---\n"
         path.write_text(header + "\n" + content.rstrip() + "\n")

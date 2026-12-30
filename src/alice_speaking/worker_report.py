@@ -37,6 +37,8 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
+from core.note_fields import NOBODY_KNOWS, NoteFields
+
 
 log = logging.getLogger("alice_speaking.worker_report")
 
@@ -390,6 +392,7 @@ def write_pending_verify_note(
     description: str,
     reasons: list[str],
     result_excerpt: str,
+    noted: NoteFields = NOBODY_KNOWS,
 ) -> Optional[Path]:
     """Drop a fleeting note into ``mind_dir/inner/notes/`` tagged
     ``pending-verify`` so Speaking's next turn can triage.
@@ -416,6 +419,7 @@ def write_pending_verify_note(
             f'title: "{title[:160]}"',
             "tag: pending-verify",
             f"created: {created}",
+            *noted.lines().splitlines(),
             "note_type: fleeting",
             "---",
             "",

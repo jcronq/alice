@@ -30,6 +30,7 @@ from alice_forge.dispatcher.constants import (
     _now_iso,
 )
 from alice_forge.dispatcher.trust import _label_names
+from core.note_fields import BY_SYSTEM
 
 
 def render_hello_comment(
@@ -187,6 +188,7 @@ def render_study_hint_note_body(issue: dict[str, Any]) -> str:
         f"title: {title}\n"
         f"labels: [{labels}]\n"
         "source: alice-sm-dispatcher\n"
+        f"{BY_SYSTEM.lines()}"
         "---\n"
     )
     return f"{frontmatter}\n# Issue #{number}: {title}\n\n{body.rstrip()}\n"

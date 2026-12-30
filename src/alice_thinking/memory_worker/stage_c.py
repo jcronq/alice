@@ -70,6 +70,7 @@ from typing import Any, Optional
 from indexer.yaml_lite import _strip_code, split_frontmatter
 
 from alice_thinking import vault_lock
+from core import note_fields
 from alice_thinking._frontmatter import (
     render_frontmatter as _fm_render_frontmatter,
     render_kv as _fm_render_kv,
@@ -982,6 +983,7 @@ def _atomize_one(
             "created": fm.get("created", today_iso),
             "updated": today_iso,
             "derived_from": parent_slug,
+            **note_fields.read(fm).as_dict(),
         }
         if isinstance(child_fm["tags"], str):
             child_fm["tags"] = [child_fm["tags"]]
@@ -1619,6 +1621,7 @@ def dedupe_merge(
                 canon_fm, canon_body = split_frontmatter(canon_text)
 
                 merged_slugs: list[str] = []
+                whose = note_fields.read(canon_fm)
                 merged_sections: list[str] = []
                 wikilink_updates: list[dict[str, str]] = []
 
@@ -1635,9 +1638,11 @@ def dedupe_merge(
                     dup_fm, dup_body = split_frontmatter(dup_text)
                     dup_created = str(dup_fm.get("created", "unknown"))
                     section = (
-                        f"\n## Merged from {dup.stem} ({dup_created})\n\n"
+                        f"\n## Merged from {dup.stem} ({dup_created})"
+                        f"{note_fields.named(note_fields.read(dup_fm), note_fields.owner_names(mind))}\n\n"
                         f"{dup_body.strip()}\n"
                     )
+                    whose = note_fields.added_to(whose, note_fields.read(dup_fm))
                     merged_sections.append(section)
                     merged_slugs.append(dup.stem)
 
@@ -1666,7 +1671,8 @@ def dedupe_merge(
                     continue
 
                 # Bump canonical frontmatter, append merged sections.
-                new_canon_fm = dict(canon_fm)
+                new_canon_fm = {k: v for k, v in canon_fm.items() if k not in note_fields.KEYS}
+                new_canon_fm.update(whose.as_dict())
                 new_canon_fm["updated"] = today_iso
                 new_canon_fm["last_accessed"] = today_iso
                 try:

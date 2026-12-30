@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from core.config.model_aliases import resolve_model
 
-from . import signal_outbound, soul
+from . import note_owner, signal_outbound, soul
 from .call_director import Direction, _rows, _runs
 from .call_private import noted_text
 from .domain.principals import AddressBook, PrincipalRecord
@@ -476,6 +476,7 @@ class TextTalks:
             query = dataclasses.replace(query, text="")
         turn_id = uuid.uuid4().hex[:12]
         calls.expect(turn_id, f"text:{talk.run}:{talk.conversation}:{turn['n']}", speaking_to=("signal", address))
+        note_owner.expect(ctx, turn_id, note_owner.of_person(talk.who.id, "alone"))
         now = {"_current_turn_kind": KIND, "_current_reply_channel": None, "_current_turn_replied": False,
                "_activity_origin": None, "_current_principal_display_name": talk.who.display_name}
         before = {k: getattr(ctx, k, None) for k in now}

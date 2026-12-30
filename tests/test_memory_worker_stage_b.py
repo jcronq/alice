@@ -130,7 +130,7 @@ def test_event_meal_writes_events_jsonl_and_daily(vault: pathlib.Path) -> None:
     assert len(lines) == 1
     record = json.loads(lines[0])
     assert record["type"] == "meal"
-    assert record["subject"] == "jason"
+    assert record["subject"] == "unknown"     # the note doesn't say whose it is
     # Data block carries the frontmatter scalars we coerced.
     assert record["data"]["meal"] == "breakfast"
     assert record["data"]["kcal"] == 470

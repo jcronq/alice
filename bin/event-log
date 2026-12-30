@@ -20,7 +20,7 @@ if [[ $# -lt 2 ]]; then
 usage: event-log <type> <subject> [key=value ...] [--source <src>]
 
 types:   meal | workout | weight | reminder | error | note | correction
-subject: user | system | <name> | ...
+subject: user | system | unknown | <name> | ...   (whose it is; not the owner by default)
 
 see: memory/EVENTS-SCHEMA.md
 EOF

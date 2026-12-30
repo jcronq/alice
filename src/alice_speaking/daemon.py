@@ -152,6 +152,7 @@ from .transports.modern_mud import (
 )
 from .transports.viewer_chat import ViewerChatEvent
 from . import context_rewind
+from . import note_owner as note_owner_module
 from . import soul as soul_module
 from .transports.ws import resolve_token as resolve_ws_token
 
@@ -388,6 +389,8 @@ class SpeakingDaemon:
         )
         self._text_talks.write_policy()
         calls_on = calls_module.enabled(cfg.speaking)
+        #: Whose the running turn's notes are.
+        self.noted = note_owner_module.NoteOwners()
         self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = (
             tools_module.build(
                 cfg,
@@ -402,6 +405,7 @@ class SpeakingDaemon:
                     if self._current_turn_kind == ModernMudTransport.name
                     else None
                 ),
+                note_fields=self.noted.now,
                 current_acl=lambda: self._current_group_acl,
                 may_see_notes=self._may_see_notes,
                 is_private=lambda: self._calls.private_turn,
@@ -1118,6 +1122,9 @@ class SpeakingDaemon:
         calls = getattr(self, "_calls", None)
         if calls is not None:
             calls.new_turn(turn_id)
+        owners = getattr(self, "noted", None)
+        if owners is not None:
+            owners.begin(turn_id)
         # A live (non-silent) kernel run is what a Send-now chat correction
         # may be injected into — any turn kind, incl. a background-task
         # completion with no channel; never compaction / idle flush.
@@ -1158,6 +1165,8 @@ class SpeakingDaemon:
             self._turn_inbound = []
             if calls is not None:
                 calls.end_turn()
+            if owners is not None:
+                owners.end()
             if activity is not None:
                 activity.end_turn(turn_id)
             if not silent:
@@ -2070,6 +2079,7 @@ class SpeakingDaemon:
         self, key: str, entries: list[tuple[str, Any, str]], transport: str
     ) -> None:
         """Shared post-delivery bookkeeping for both drains."""
+        note_owner_module.joined(self, (event for _text, event, _eid in entries))
         store = getattr(self, "_mid_turn_store", None)
         for text, event, eid in entries:
             if isinstance(event, chat_inject_module.ChatInject):
@@ -2544,6 +2554,7 @@ class SpeakingDaemon:
             description, may_look_up, may_search = self._calls.private_job, False, False
             audience = soul_module.PUBLIC if audience is not None else None
         asked_by = getattr(getattr(self, "_calls", None), "asker", None)
+        noted = note_owner_module.now(self)
         principal = self._current_principal_display_name or "?"
         try:
             running = await bg_command_module.BackgroundCommand.start(
@@ -2604,6 +2615,7 @@ class SpeakingDaemon:
                             may_search=may_search,
                             asked_by=asked_by,
                             audience=audience,
+                            noted=noted,
                         )
                     )
 
@@ -2657,6 +2669,7 @@ class SpeakingDaemon:
         model can't act on; better to let them queue as the next turn
         from the user's POV. (Alice's design call.)
         """
+        note_owner_module.stamp_written(self, input_data)
         # Cron sidecar mirror — fire regardless of channel / reply
         # state. Even a wakeup fired from an idle self-tick should
         # update active-crons.json.
@@ -2797,6 +2810,7 @@ class SpeakingDaemon:
             description, may_look_up, may_search = self._calls.private_job, False, False
             audience = soul_module.PUBLIC if audience is not None else None
         asked_by = getattr(getattr(self, "_calls", None), "asker", None)
+        noted = note_owner_module.now(self)
         principal = self._current_principal_display_name or "?"
         started = time.monotonic()
         self.events.emit(
@@ -2829,6 +2843,7 @@ class SpeakingDaemon:
                 getattr(self.cfg, "mind_dir", None),
                 bg_id=handle,
                 description=description,
+                noted=noted,
             )
         except Exception:  # noqa: BLE001 — never block dispatch on this
             log.exception("worker dispatch marker write failed for %s", handle)
@@ -3006,7 +3021,7 @@ class SpeakingDaemon:
                             "PostToolUse": [
                                 HookMatcher(
                                     matcher=None,
-                                    hooks=[self._make_bg_steer_hook(handle)],
+                                    hooks=[self._make_bg_steer_hook(handle, noted)],
                                 )
                             ]
                         }
@@ -3149,6 +3164,7 @@ class SpeakingDaemon:
                             may_search=may_search,
                             asked_by=asked_by,
                             audience=audience,
+                            noted=noted,
                         )
                     )
                 except asyncio.QueueFull:
@@ -3175,16 +3191,18 @@ class SpeakingDaemon:
     # ------------------------------------------------------------------
     # Background-worker steering (mcp__alice__steer_worker / list_workers)
 
-    def _make_bg_steer_hook(self, handle: str):
+    def _make_bg_steer_hook(self, handle: str, noted: Any = note_owner_module.NOBODY_KNOWS):
         """PostToolUse hook for one sub-kernel: drain ``handle``'s inbox
         and inject it as ``additionalContext`` for the next LLM round.
-        Mirrors :meth:`_posttooluse_hook`'s Jason-follow-up drain."""
+        Mirrors :meth:`_posttooluse_hook`'s Jason-follow-up drain.
+        A note the job writes as a file is stamped with ``noted``."""
 
         async def _hook(
             input_data: dict[str, Any],
             tool_use_id: Optional[str],
             context: Any,
         ) -> dict[str, Any]:
+            note_owner_module.stamp_written(self, input_data, noted)
             store = self._bg_inbox
             store.heartbeat(handle)
             pending = store.drain(handle)

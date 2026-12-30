@@ -585,6 +585,8 @@ def test_she_cant_copy_it_into_notes_now_or_later(whole, tool, given, ok, when):
             if when == "after":
                 verdict = [await ask()]
             assert verdict == [ok]
+            # Whose the notes of the turn are is known. It makes none by itself.
+            assert not list((h.alice.cfg.mind_dir / "inner").rglob("notes/*")) and h.alice.noted._spoke == {}
 
     run(go())
 

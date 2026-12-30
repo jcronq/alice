@@ -20,6 +20,13 @@ features, and the first one when an update needs real work from you.
   and it keeps your place on every device. She knows a book only as far as you have heard it. How to switch it on:
   `docs/components/conversation_audio.md`.
 
+- **Every note says whose it is.** What Alice notes down now carries the person it came from and where she
+  heard it: alone, in a group, on a call, by voice, in the game. A meal, a workout or a weight is put down for
+  that person, and as "unknown" when she can't tell, no longer as yours. This only records: nobody sees more or less
+  than before, and old notes stay as they are. How many have it: `scripts/count_note_owners.py`. If you have
+  changed `prompts/thinking-bootstrap.md` in your mind, copy the paragraph "Whose it is" into it.
+  More in `docs/components/note_owner.md`.
+
 ## 0.43.0 - 2026-12-29
 
 Everything since 0.42.0, which came out in May 2026.

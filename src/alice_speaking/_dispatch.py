@@ -28,6 +28,7 @@ from core.sdk_compat import _short
 
 from . import missed_reply as missed_reply_module
 from . import missed_reply_recovery as missed_reply_recovery_module
+from . import note_owner
 from . import signal_group
 from . import signal_outbound
 from . import silent_ack
@@ -161,6 +162,14 @@ def _touch_inbound(ctx: DaemonContext, transport: str, address: str) -> None:
     key = (transport, address)
     ctx._last_inbound[key] = datetime.datetime.now().astimezone()
     ctx._idle_flushed.discard(key)
+
+
+def _notes_of(ctx: DaemonContext, turn_id: str, msg: Any, *, address: str = "", group: str = "") -> None:
+    """Whose the notes of the coming turn on ``msg`` are. ``address``: what :func:`_touch_inbound` got,
+    if it isn't the sender."""
+    who = msg.principal
+    note_owner.expect(ctx, turn_id, note_owner.of_message, who.transport, who.native_id, group=group,
+                      channel=(who.transport, address or who.native_id))
 
 
 # ---------------------------------------------------------------------------
@@ -635,6 +644,8 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         *(f"signal:{source}:{ev.envelope.timestamp}" for ev in batch),
         speaking_to=("signal", source),
     )
+    note_owner.expect(ctx, turn_id, note_owner.of_message, "signal", source, group=group_id or "",
+                      channel=("signal", channel.address))
     ctx._current_reply_channel = channel
     ctx._turn_inbound = [ev.envelope.body or "" for ev in batch]
     ctx._current_principal_display_name = sender_name
@@ -988,6 +999,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "cli"
     _about(ctx, turn_id, turn_id, speaking_to=("cli", msg.principal.native_id))
+    note_owner.expect(ctx, turn_id, note_owner.of_cli, msg, channel=("cli", msg.principal.native_id))
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1124,6 +1136,7 @@ async def handle_ws(ctx: DaemonContext, event: "WSEvent") -> None:
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "ws"
     _about(ctx, turn_id, turn_id, speaking_to=("ws", msg.principal.native_id))
+    _notes_of(ctx, turn_id, msg)
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1233,6 +1246,7 @@ async def handle_discord(ctx: DaemonContext, event: "DiscordEvent") -> None:
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "discord"
+    _notes_of(ctx, turn_id, msg, group=msg.origin.address if msg.origin.address.startswith("channel:") else "")
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1341,6 +1355,7 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "gmail"
+    _notes_of(ctx, turn_id, msg, address=thread_id)
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1454,6 +1469,7 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "viewer-chat"
     _about(ctx, turn_id, turn_id, speaking_to=("viewer-chat", msg.principal.native_id))
+    _notes_of(ctx, turn_id, msg)
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1594,6 +1610,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
     prev_display_name = ctx._current_principal_display_name
     prev_peer_inbox = getattr(ctx, "_current_a2a_peer_inbox", None)
     ctx._current_turn_kind = "a2a"
+    _notes_of(ctx, turn_id, msg)
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
@@ -1868,6 +1885,10 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     thread = _chat_surface_thread(body) if _is_chat_surface(body) else None
     ctx._current_turn_kind = "surface"
     _about_surface(ctx, turn_id, path.name, body)
+    if _is_chat_surface(body):
+        note_owner.expect(ctx, turn_id, note_owner.of_chat, body, thread, alone=private)
+    else:
+        note_owner.expect(ctx, turn_id, note_owner.BY_SYSTEM)
     prev_origin = getattr(ctx, "_activity_origin", None)
     ctx._activity_origin = activity_module.surface_origin(
         body,
@@ -2031,6 +2052,7 @@ async def handle_emergency(ctx: DaemonContext, event: "EmergencyEvent") -> None:
     ctx._emergency_bypass = True
     ctx._current_turn_kind = "emergency"
     _about(ctx, turn_id, f"emergency:{path.name}", emergency=True)
+    note_owner.expect(ctx, turn_id, note_owner.BY_SYSTEM)
     # Emergency reply channel = the address book's emergency
     # recipient. recipient='self' on an emergency turn routes here.
     ctx._current_reply_channel = emergency_channel
@@ -2116,6 +2138,7 @@ async def handle_background_task_complete(
     """
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
+    noted = getattr(event, "noted", note_owner.NOBODY_KNOWS)
     # Begun in a text conversation: what comes of it may say what that was about.
     written_down = "(private)" if event.description == text_talk.JOB else event.result_text
     ctx.events.emit(
@@ -2196,6 +2219,7 @@ async def handle_background_task_complete(
             description=event.description,
             reasons=report_issues,
             result_excerpt=written_down or "",
+            noted=noted,
         )
         ctx.events.emit(
             "background_task_pending_verify",
@@ -2250,6 +2274,7 @@ async def handle_background_task_complete(
                 pr_url=worker_markers_module.pr_url_from_report(report),
                 commit_sha=worker_markers_module.commit_sha_from_report(report),
                 error=(written_down or None) if event.is_error else None,
+                noted=noted,
             )
     except Exception:  # noqa: BLE001 — never block the completion turn
         log.exception(
@@ -2310,6 +2335,7 @@ async def handle_background_task_complete(
         ctx._current_turn_kind = event.channel.transport
     ctx._current_principal_display_name = event.principal_name
     _about(ctx, turn_id, f"job:{event.handle}", started_by=getattr(event, "asked_by", None))
+    note_owner.expect(ctx, turn_id, noted)
     if group_id is not None:
         ctx._current_group_acl = signal_group.GroupTurnACL(
             group_id=group_id, actionable=True, sender_name=event.principal_name, job_report=True
@@ -2583,6 +2609,7 @@ async def handle_idle(ctx: DaemonContext, event: "IdleEvent") -> None:
     error: Optional[str] = None
     prev_kind = ctx._current_turn_kind
     ctx._current_turn_kind = "idle_flush"
+    note_owner.expect(ctx, turn_id, note_owner.of_flush, event)
     try:
         await ctx._run_turn(
             prompt,
