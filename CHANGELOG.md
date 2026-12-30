@@ -133,6 +133,8 @@ take her out of group chats. Alice on Claude was not affected.
   code, but the installer does not set them up yet, and they take some skill
   with Linux to run. See `docs/user/optional-features.md`. If your console is
   reachable from anywhere, one setting makes the links she sends you open there.
+- **What she wants you to look at is under Pages too.** In the console, every review page shows up
+  there by itself: the ones waiting for your answer first, the answered ones at the end.
 - **A memory worker** that files and tidies her notes separately from her
   thinking, plus better recall when she answers you.
 - **More choice of model.** ChatGPT/Codex subscriptions, models on your own

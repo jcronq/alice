@@ -31,6 +31,8 @@ Stdlib-only (runs on a bare ``python:3.12-alpine`` image). Routes:
     GET  /api/review?slug=<s>             one review page: a review item (review_items.py), a
                                           bug fix (``bug-<n>``), a review-todo or a plan note
                                           (body only; the page renders at ``?p=review-<s>``)
+    GET  /api/review-items?k=             {items: [{slug, title, state, at}]}: every review item,
+                                          answered ones too, newest first (shared-key auth)
     GET  /review-file/<slug>/<id>?k=      a file attached to a review item (shared-key auth);
                                           nothing the item doesn't list is served
     POST /api/review-action               Approve / Modify / Reject a review item (shared-key
@@ -6638,6 +6640,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, hist, head=head)
         if path == "/api/reviews":
             return self._json(200, list_reviews(self.cfg), head=head)
+        if path == "/api/review-items":
+            key = (parse_qs(urlsplit(self.path).query).get("k") or [""])[0]
+            if not _sse_check_key(self.cfg.key, key):
+                return self._json(403, {"error": "bad key"}, head=head)
+            return self._json(200, {"items": _review_items.listing(self.cfg.status_dir)}, head=head)
         if path == "/api/review":
             q = parse_qs(urlsplit(self.path).query)
             slug = (q.get("slug") or [""])[0]
