@@ -2,18 +2,18 @@
 
 Code: `src/alice_speaking/other_people.py`, the gate in `daemon.py` (`_pretooluse_hook`) · Tests: `tests/test_other_people.py`
 
-`search_notes` refuses in a turn for somebody who may not see the owner's notes. This rule asks the
-same question for every other tool.
+With the lock on, everybody but the owner and the `private_principals` can talk with Alice in direct messages, and
+nothing else: `needed()` lists what is talking, and whatever isn't on that list is refused.
 
 **Off by default.** While it is off nothing is refused. The event log then gets one
 `other_person_tool` event for each call that would have been: `person` (id), `tool`, `activity`,
 `refused: false`. No text, no path.
 
 ```json
-{"speaking": {"other_people": {"lock": true}}}
+{"speaking": {"other_people": {"lock": true, "allow": {"friend": ["send.request"]}}}}
 ```
 
-It is read when the daemon starts.
+`lock` is read when the daemon starts, `allow` at the next turn.
 
 ## Whose turn
 
@@ -26,35 +26,48 @@ the result. Her own thoughts, timers and house events belong to nobody. Groups h
 If the address book has nobody by the owner's name and the list is empty, nobody can be told from the
 owner. Then the rule does nothing and says so in the log.
 
-## What is refused while the lock is on
+**Another Alice** (A2A) whose token is known and who is in the address book isn't held; what peers may do is settled
+in `a2a-peers.yaml`. A caller without a token is held like anybody else.
+
+Who it is comes from the way in: the number, the sign-in, the token. Nothing in a message or a file changes it.
+
+## What works while the lock is on
+
+- `send_message` to themselves (`self`, or their own name), `react`, `answer_in_chat` (only the text; it exists only
+  while the lock is on)
+- `WebSearch`; `WebFetch` of a public `https://` page. No addresses in numbers, no names of a home network: many devices
+  switch something when a page of theirs is opened
+- `Read`, and attaching, for the files that came with their own message. Links and `..` are followed first
+- on a call: `end_call`, `learn_voice`, `conversation_audio`, which ask for themselves
+
+## What is refused
 
 | Activity | Tools |
 |---|---|
-| `notes` | `read_memory`, `read_notes`, `read_thoughts`, `read_directive`, `write_directive`, `read_config`, `write_config`, `CronList` |
-| `files.private` | any tool that names a file in a private place (`Read`, `Edit`, `Write`, `NotebookEdit`, `write_file`, `edit_file`, attachments of `send_message`), and `Grep`/`Glob` in one or in a folder above one |
-| `server.run` | `Bash`, `Monitor`, `request_host_claude` |
-| `tool.unknown` | one of Alice's own tools that isn't on the list in `other_people.py` yet |
+| `server.run` | `Bash`, `Monitor`, `request_host_claude`, the reloads |
+| `files` | every other file, and `Write`, `Edit`, `Grep`, `Glob`, `write_file`, `edit_file` |
+| `notes` | `search_notes`, `read_*`, `write_directive`, `write_config`, `resolve_surface` |
+| `notes.add` | `append_note`: other parts of Alice act on notes |
+| `jobs` | `Agent`, `Task`, `steer_worker`, `list_workers`, timers (`CronCreate`, `ScheduleWakeup`) |
+| `house` | the arm. Everything else in the house goes through commands |
+| `send.others` | `send_message` to anybody else, a number or a group; `call_person` |
+| `send.request` | `send_message` to the owner |
+| `network.home` | `WebFetch` of anything that isn't plainly public |
+| `library.look`, `library.add`, `books.ask` | `find_film_or_series`, `add_film_or_series`, `find_book`, `send_book` |
+| `tool.unknown` | everything else: a new tool, a skill, a connector |
 
-Private places: the mind, everything in the home directory that begins with a dot or with `private`,
-`/state`, `/proc`, Claude Code's folders in `/tmp`, and files that look like credentials. Links and
-`..` are followed first. Files that came with that person's own message can be read.
-
-`steer_worker` and `list_workers` know only the jobs that person started. To answer in a console
-thread there is `answer_in_chat`, which takes only the text; it exists only while the lock is on.
 A correction the owner sends with "Send now" waits for a turn of his own.
 
-**Without the refusal of commands the rest would be worth little:** whoever has `Bash` can read every file.
-So one setting covers all of it.
+## Exceptions
 
-## Permissions later
-
-`needed()` names the activity of a call, `may(person, activity)` decides. `may` says no to
-everything today. Permissions per person go there and nowhere else.
+`allow` gives a person (by address book id) `send.request`, so that Alice can pass a request on, `notes.add`, or films, series and
+books with `library.look`, `library.add` and `books.ask` ([`media_wishes.md`](media_wishes.md)). Nothing else can be given, whatever stands there. `may(person, activity)` decides, and permissions per person go there and nowhere else.
 
 ## What it doesn't cover
 
 - One session for everybody: what others said, and notes shown in earlier turns, are in her context.
-- A timer (`CronCreate`, `ScheduleWakeup`) set in such a turn fires later as a turn of nobody's.
-- After a restart in the middle of a turn, the message comes back as a surface, which is nobody's turn either.
+- After a restart in the middle of a turn, the message comes back as a surface, which is a turn of nobody's: nothing is
+  refused in it.
 - A voice at the owner's own console that nobody enrolled counts as the owner here (`search_notes` does refuse it).
 - Harnesses without a tool gate (Hermes). Her own tools ask by themselves there, the harness's own don't.
+- On harnesses other than Claude Code `WebFetch` follows a redirect by itself, also to an address at home.

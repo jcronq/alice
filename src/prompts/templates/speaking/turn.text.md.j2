@@ -48,6 +48,7 @@ Private things may be on it: only {{ name }} reads what comes of it. When the co
 `<hint>…</hint>` is one sentence for its next answer or two, about tone or something to ask.
 {% endif %}
 
+What stands in front of a tool call gets lost: use your tools first, for notes too, and write these last, with no tool after them.
 {% if kind != "open" %}
 Write `<say>` first{% if wants_page %}, before `<page>`{% endif %}. Don't repeat what was said already, also not in other words. {% if owed %}{{ name }} is waiting for this: {% for x in owed %}"{{ x }}"{% if not loop.last %} / {% endif %}{% endfor %}. So there has to be a `<say>` in this turn, unless one you have just written covers it: then only `-`.{% elif page or not wants_page %}If there is nothing to add, write only `-`. That is the usual case.{% endif %}
 

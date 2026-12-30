@@ -589,7 +589,7 @@ class Bridge:
         for the call, or (``mode`` "conversation") for the browser.
 
         Lines from her daemon: ``text`` (the next few letters), ``pause`` (a
-        paragraph ends, or a tool is next), ``message`` (a new message of hers
+        paragraph ends, or a tool is next), ``tool`` (one is; only for the browser), ``message`` (a new message of hers
         begins), ``again`` (this one is written once more), ``elsewhere`` (from
         here on it is no longer for the phone), ``end``, ``noted`` (it is in the
         chat). It gets one: ``why`` it is over and what was ``heard``. Not taken, and
@@ -631,6 +631,8 @@ class Bridge:
                         for what in ("pause", "message", "again"):
                             if what in m:
                                 await getattr(a, what)()
+                        if "tool" in m and call is None:
+                            a.look()
             finally:
                 a.noted.set()
                 if failed and not (call is not None and call.ended):

@@ -84,6 +84,11 @@ class Ear:
         return self.talking and self._silent > 1
 
     @property
+    def lately(self) -> bool:
+        """Has there been a voice just now, whether or not it has stopped?"""
+        return self._since is not None
+
+    @property
     def paused(self) -> bool:
         """Get ready: they may have finished. Sooner than ``talking`` says so, which
         decides whose turn it is; if they go on, only work was for nothing."""

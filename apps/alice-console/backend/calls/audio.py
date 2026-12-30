@@ -103,6 +103,9 @@ class CallAudio:
                 return
             yield np.frombuffer(raw, dtype="<i2")
 
+    def show(self, key: str, words: Any) -> None:
+        """What stands on the screen while the next piece is heard. A phone has none."""
+
     async def play(self, pcm: np.ndarray, on_first: Any = None) -> bool:
         """Say ``pcm``. Returns when it has been heard; False if stopped."""
         self._stop.clear()

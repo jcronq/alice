@@ -8,14 +8,15 @@ the end, and puts exactly that in the chat.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import re
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, NamedTuple
 
 import numpy as np
 
-from .. import speakable, voice
+from .. import speakable, voice, word_times
 
 FIRST_PIECE = 45             # characters
 _CLAUSE = re.compile(r"[,;:]\s")
@@ -33,6 +34,32 @@ def sentences(text: str) -> list[str]:
     return out
 
 
+class Words(NamedTuple):
+    """What a screen shows while one piece of sound is heard: the text as it is written, and for each word when."""
+
+    text: str
+    at: list[int]                      # ms from the beginning of the sound
+    by: str
+    n: int                             # the same number: the same piece once more
+
+
+_count = itertools.count(1)
+
+
+def as_written(text: str, at: int, sentence: str, *, last: bool) -> tuple[str, int]:
+    """What of ``text`` is on the screen when ``sentence`` is said, and up to where that goes. What isn't
+    said comes with what is said after it, or with the last sentence. One after the other they are the text:
+    the space between two of them, or the empty line, stands before the second."""
+    to = len(text) if last else word_times.reach(text, at, sentence)
+    shown = text[at:to].rstrip()
+    return shown if at and shown else shown.lstrip(), to
+
+
+def words(shown: str, said: word_times.Said, late: float = 0.0) -> Words:
+    """``late``: so much (s) of the sound's beginning was taken away."""
+    return Words(shown, [max(0, t - round(late * 1000)) for t in word_times.onto(shown, said)], said.by, next(_count))
+
+
 @dataclass(eq=False)
 class Speech:
     """Something she says."""
@@ -41,6 +68,8 @@ class Speech:
     kind: str = "notice"               # notice | answer | greeting | filler | sound
     turn: int = 0                      # the turn it answers
     sound: deque[np.ndarray] = field(default_factory=deque)    # sentence by sentence
+    words: deque["Words | None"] = field(default_factory=deque)      # …and what to show meanwhile
+    shown: int = 0                     # up to here ``text`` is in ``words``
     made: bool = False                 # nothing more to come
     dropped: bool = False
     ready_at: float = 0.0              # its first sentence could be heard
@@ -48,6 +77,7 @@ class Speech:
     length: int = 0                    # samples made
     done: int = 0                      # samples of whole pieces that were heard
     part: int = 0                      # …and of the piece she was stopped in
+    row: str = ""                      # the message in the chat that it is read out of
     run: "Callable[[], Awaitable[None]] | None" = None      # no speech: a sound or a book, when its turn has come
 
     @property

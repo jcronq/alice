@@ -477,6 +477,9 @@ class AnthropicKernel:
                         iter_usages.append(iter_norm)
                     for block in msg.content:
                         await self._dispatch_block(block, parts, handlers)
+                        if (spec.thinking == "off" and isinstance(block, ThinkingBlock) and block.thinking.strip()
+                                and not getattr(msg, "parent_tool_use_id", None)):
+                            await _fan_update(block.thinking.strip(), handlers)
                 elif isinstance(msg, UserMessage):
                     self._emit("user_message", content=_short(send_log.tool_result(msg.content), self._cap))
                     # Tool results arrive as ToolResultBlocks inside the
@@ -662,6 +665,18 @@ class AnthropicKernel:
         if spec.stream_partial and StreamEvent is not None:
             kwargs["include_partial_messages"] = True
         return ClaudeAgentOptions(**kwargs)
+
+
+async def _fan_update(text: str, handlers: list) -> None:
+    """What she wrote right before a tool call. From Opus 5.5 on, more than a sentence or two there
+    comes as a thinking block that holds a summary of it, not as text (Anthropic's docs: "progress
+    updates"), and whoever shows only text loses it. With thinking "off" the CLI asks such models for
+    ``display: updates``: reasoning is then always empty, so a block with words is one of these. With a
+    level that asks for summaries of the reasoning the two can't be told apart, so there it isn't used.
+    """
+    for h in handlers:
+        if (fn := getattr(h, "on_update", None)) is not None:
+            await fn(text)
 
 
 class _StreamState:

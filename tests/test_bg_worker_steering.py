@@ -661,7 +661,7 @@ def test_workers_json_cancelled_and_failed(daemon, monkeypatch, tmp_path):
 
     h_cancel, h_fail = asyncio.run(go())
     rows = _ws_rows(path)
-    assert rows[h_cancel]["outcome"] == "cancelled"
+    assert rows[h_cancel]["outcome"] == "cut_off"
     assert rows[h_fail]["outcome"] == "failed"
     assert "boom" not in path.read_text()  # metadata only
 

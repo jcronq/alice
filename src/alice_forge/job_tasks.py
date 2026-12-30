@@ -47,6 +47,7 @@ _ENDINGS = {
     "done": ("done", "Job finished"),
     "failed": ("rejected", "Job failed"),
     "cancelled": ("rejected", "Job was stopped"),
+    "cut_off": ("rejected", "A restart cut the job off"),
     None: ("rejected", "Job is over; how it ended was not recorded"),
 }
 
@@ -151,7 +152,7 @@ def open_job_tasks(store: TaskStore) -> list[dict[str, Any]]:
 
 
 def _by_stop_row(task_id: str, stop: dict[str, Any]) -> Ended:
-    outcome = {"ok": "done", "error": "failed", "timeout": "failed"}.get(str(stop.get("exit_status")))
+    outcome = {"ok": "done", "error": "failed", "timeout": "failed", "cut_off": "cut_off"}.get(str(stop.get("exit_status")))
     return Ended(task_id, outcome, "the job wrote that it ended")
 
 

@@ -2,6 +2,12 @@
 It dealt with {{ about }}.{% if ended_early %} It didn't get to its end: {{ ended_early }}. Its last steps:
 {{ steps }}
 {% endif %}
+{%- if again %} You had this record before, in a turn that broke off.{% if told %} In it you told:
+{%- for line in told %}
+- {{ line.to }}, {{ line }}
+{%- endfor %}
+Nobody needs to hear that twice.{% endif %}
+{% endif %}
 {{ words }}
 {%- if sent %}
 
@@ -14,6 +20,15 @@ It sent:
 
 It was about to tell {{ to }} this and didn't, because you had just told them something: "{{ text }}" If they don't know it yet, it is up to you.
 {%- endfor %}
+{%- if tell %}
+
+**It has told nobody: only you talk to people.** What it thinks should be said:
+{%- for t in tell %}
+- {{ t }}
+{%- endfor %}
+Decide now whether, how and in whose words; if you leave it, nobody hears it. News like "it's ready" goes to them by send_message with their name, not into the console's chat, which is for conversation. If it belongs to what they have just written to you, put it into that answer.
+{%- if talking %} Somebody may be in a conversation by voice with you: write it to them, and don't post into that chat.{% endif %}
+{%- endif %}
 {%- if jobs %}
 
 Still running, begun by it: {{ jobs | join(", ") }}. You get their results.
@@ -23,4 +38,4 @@ Still running, begun by it: {{ jobs | join(", ") }}. You get their results.
 You told it this too late, so it is up to you now: {{ late | join(" | ") }}
 {%- endif %}
 
-{{ readers }} This is for you to know; it has been dealt with. Don't bring it up by yourself, and if it comes up, it was you who did it: nobody else knows of copies.
+{{ readers }} {% if tell %}The rest is{% else %}This is{% endif %} for you to know; it has been dealt with. It was you who did it, so say "I", and don't bring up the copy by yourself. It is no secret, though: if somebody asks, tell them honestly how it works and what the copy did.

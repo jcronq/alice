@@ -82,6 +82,9 @@ RETRY_AFTER_S = 600.0
 #: How long a request is remembered. Nothing repeats a turn after days.
 FORGET_AFTER_S = 30 * 86400.0
 MAX_MINUTES = 60.0
+#: How fast her voice reads, at least.
+CHARS_PER_S = 13.0
+_BY_VOICE = ("call", "conversation")
 #: Who answers at once when ``quick`` is ``true``.
 QUICK_MODEL = "sonnet-latest"
 #: Sent when somebody who wants direct calls only is on a network without a way.
@@ -237,6 +240,8 @@ class Calls:
         #: Messages the caller has added something to before they were answered, by their time;
         #: and when that was heard here.
         self._cut: dict[str, float] = {}
+        #: When the last answer by voice has been read out, by its length.
+        self._talk_until: Optional[float] = None
         #: By thread: what stopped turns have done.
         self._left: dict[Optional[str], list[tuple[list[str], list[str]]]] = {}
         #: Of conversations that have a session of their own (:mod:`.talk_session`).
@@ -381,6 +386,25 @@ class Calls:
     def _running(self) -> list[CallAnswer]:
         """The answers of all turns that are running."""
         return [c._answering for c in (self, *self.others) if c._answering is not None]
+
+    # -- a pause in a conversation -----------------------------------------
+
+    def quiet_s(self) -> Optional[float]:
+        """For how long nobody has spoken in any conversation by voice; below 0 while she or
+        they still do, as far as is known here. ``None``: there has been none."""
+        now = time.monotonic()
+        until = [c._talk_until for c in (self, *self.others) if c._talk_until is not None]
+        if any(a.mode in _BY_VOICE for a in self._running()):
+            until.append(now + 1.0)
+        # They were heard to go on, and what they say hasn't come yet.
+        until += [at + STILL_TALKING_S for at in self._cut.values()]
+        return now - max(until) if until else None
+
+    def _spoke(self, a: CallAnswer) -> None:
+        """The turn is over, and the console may still be reading its answer out."""
+        if a.mode in _BY_VOICE:
+            left = 0.0 if a.stopped.is_set() or isinstance(a, Afterwards) else len(a.text) / CHARS_PER_S
+            self._talk_until = time.monotonic() + left
 
     # -- answering by voice ----------------------------------------------
 
@@ -533,6 +557,7 @@ class Calls:
         """That turn is over."""
         a.close(failed=failed)
         self._answering = None
+        self._spoke(a)
         if (a.real or a.theirs) and a.answered and not failed and not a.stopped.is_set() and (who := self._whose(thread)):
             self._soon(self._ask(op="told", person=who.id, at=a.at))
         if a.stopped.is_set() and (a.did or a.busy):

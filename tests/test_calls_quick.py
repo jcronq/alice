@@ -24,7 +24,7 @@ from prompts import load as load_prompt  # noqa: E402
 from status_site import call_quick, server  # noqa: E402
 from tests.test_alice_console_calls import (  # noqa: E402,F401
     ROBINS, SAM, House, enrolled, house, run, session, speaker, stopping, tone, until)
-from backend.calls import bridge, duo, kept, learn, pair, quick  # noqa: E402
+from backend.calls import bridge, duo, kept, learn, pair, phrases, quick  # noqa: E402
 
 
 class Duo:
@@ -657,7 +657,7 @@ def test_without_a_quick_answer_the_big_one_answers_as_ever(house, caplog, troub
             await d.says_("Is the garage closed?")
             doc, _ = await d.big("Yes, it is closed.")
             assert (time.monotonic() - t < pair.FIRST_S + 0.8) and "\nquick:" not in doc
-            assert "hears silence until you answer" in doc and "quick part" not in doc
+            assert "hears silence until you answer" in doc and "quick part has" not in doc
             await d.quiet()
             await until(lambda: d.chat() == [("sam", "Is the garage closed?"), ("big", "Yes, it is closed.")])
             await d.says_("Thanks.")
@@ -1161,3 +1161,30 @@ def test_silence_is_an_answer_unless_the_turn_broke_off(tmp_path):
             assert a.answered is answered
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("calls", [True, False])
+def test_one_hello_is_enough(house, calls):
+    """Whoever has begun it: neither of the two says hello once more."""
+    async def go():
+        async with Duo(house, "White.", opening=OPENING if calls else "") as d:
+            if calls:
+                await d.says_("Hello?")
+                await until(lambda: d.call._answers and d.call._answers[0].settled)
+            await d.says_("Which colour is it?")
+            doc = await d.surface()
+            await d.quiet()
+            [(_, system, messages)] = d.asked                        # the hello itself was put to nobody
+            assert "Don't greet Sam a second time" in system
+            hello = messages[1]["content"]
+            assert hello == OPENING if calls else hello in phrases.hellos(9) + phrases.hellos(14) + phrases.hellos(20)
+            assert calls or f'you (quick part): "{hello}"' in doc
+            assert "quick: answered" in doc and [by for by, _ in d.chat()][-2:] == ["sam", "quick"]
+
+    run(go())
+
+
+def test_the_big_one_alone_is_told_of_her_hello():
+    note = server.spoken_over_note("Sam", {"before": [], "greeted": "Hey there."}, True)
+    assert "Hey there." in note and "answered nothing" in note
+    assert "greet" not in server.spoken_over_note("Sam", {"before": [], "greeted": ["x"]}, True)

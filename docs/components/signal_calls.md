@@ -62,10 +62,11 @@ to the rest:
 
 If nobody answers she is told, and can write instead.
 
-Whoever is called speaks first. She listens, and about 0.7 seconds after a "Hello?"
+Whoever answers says hello first ([the rule](conversation.md#who-says-hello)), so here you do. She listens, and about 0.7 seconds after a "Hello?"
 or a name (a little more after a longer hello) she says why she calls; its sound was
-made while the phone was ringing. If nobody says anything, she begins after 2.5
-seconds; a noise makes that up to four. The hello is noted in the chat, but it is no
+made while the phone was ringing. If nobody says anything, she asks after 2.5
+seconds whether you are there (a noise makes that up to four), and as long after that she says why
+she calls all the same. The hello is noted in the chat, but it is no
 message and gets no answer (`is_hello` in `calls/phrases.py` decides, without a model).
 If they ask something straight away, that is a message like any other: she waits until
 they have finished, says why she calls, and then answers. Said over her first words, a
@@ -494,7 +495,7 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
 
 ## Things to know
 
-- When you call, she greets you as soon as you are connected. The greeting and the other short
+- When you call, she says a short hello as soon as you are connected ([which](conversation.md#who-says-hello)). It and the other short
   phrases are made into sound beforehand, when calls are switched on or her voice
   is changed. You can talk over all of it.
 - She takes her turn 0.8 seconds after your last word, after 1.5 if the sentence is
@@ -503,7 +504,10 @@ remove it, also take out `SIGNAL_CALLS`, repeat step 4 or go the way back, and r
   quarter of a second to start speaking. She speaks the first sentence while she is
   writing the next.
 - If there is no answer 3.5 seconds after that, she says something short ("One
-  moment."), and something else after 9 seconds; never while you are talking.
+  moment."), something else after 9 seconds, and "Still looking." or the like 20, 40, 60 and again 60 seconds later; never while you are talking.
+  The page's and the app's own engine have theirs: while a tool runs and you have heard nothing for
+  8 seconds, "Still looking." or the like, again 20 and 40 seconds later, and then every 60. That is only sound:
+  not in the chat, not known to her, and gone as soon as she goes on or you speak.
 - **She answers what you are saying, not what you said.** Speak while she is
   thinking or answering, and she is quiet and stops. What you add goes to her
   together with whatever she hasn't answered yet, and with how much of her answer
@@ -577,7 +581,7 @@ waited so long for a busy console. When the call is over, a line `calls: way {â€
 if the answer was never heard: `overtaken` (they said more) or
 `unanswered` (the call ended first). Other lines say how long after the first ring
 the call was accepted and connected, when the greeting began, and on a call she made,
-when and why she began (`they said hello`, `they said something`, `nobody spoke`).
+when and why she said what she calls for (`they said hello`, `they said something`, `nobody spoke`).
 
 ## What stops her
 

@@ -33,6 +33,8 @@ class Client:
         self.states: list[str] = []
         self.heard = bytearray()               # what has been played
         self.first: dict[str, float] = {}      # sound | stop → when it came last after ``mark``
+        self.words: list[tuple[int, dict]] = []     # what to show, and after how much of her voice (samples) it came
+        self.got = 0
         self.on_player: Any = None             # coroutine for what it is told about files; None: it doesn't play any
         self._queue = bytearray()
         self._tasks: list[asyncio.Task] = []
@@ -71,6 +73,7 @@ class Client:
         async for m in self.ws:
             if isinstance(m, bytes):
                 self._queue += m
+                self.got += len(m) // 2
                 continue
             m = json.loads(m)
             if m["type"] == "ready":
@@ -80,6 +83,8 @@ class Client:
             elif m["type"] == "stop":
                 self._queue.clear()
                 self.first.setdefault("stop", time.monotonic())
+            elif m["type"] == "words":
+                self.words.append((self.got, m))
             elif m["type"] == "player" and self.on_player is not None:
                 await self.on_player(m)
             elif m["type"] == "over":

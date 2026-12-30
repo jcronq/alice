@@ -11,6 +11,9 @@ features, and the first one when an update needs real work from you.
 
 ### Safer
 
+- **Films, series and books for people who only talk with her.** With the lock for direct messages on, somebody you name can still look up and
+  add a film or a series, and have a book sent to their own reading device: three a day, nothing else, and you get one line in the evening.
+  Off until you write `speaking.media` and name them under `speaking.other_people.allow`. See `docs/components/media_wishes.md`.
 - **A personal note is shown only to whoever told it.** Alice's lookups now ask who will read the answer. You and the people in `private_principals` share the
   notes that concern the house; what one of you told her for themselves alone is used only for them. Old notes, which don't say whose they are, are
   found as before. Who counts as what: `people_rings` in the settings. The index of the notes is built again on the first start, which takes
@@ -28,11 +31,16 @@ features, and the first one when an update needs real work from you.
   everybody can listen to and delete their own, and nobody else's. Older ones stay where they are, in yours:
   `apps/alice-console/scripts/count_foreign_clips.py` counts how many of them came from somebody else's sign-in.
 - **An ask for somebody else** (`waiting-ask "…" --for katie`) is on that person's list and yours. The mark got lost.
-- **Prepared, and off:** keeping your notes, private files and commands out of turns for other people.
-  See `docs/components/other_people.md`.
+- **Prepared, and off:** a lock for direct messages. With it on, everybody but you and the people in `private_principals`
+  can only talk with Alice: no commands, files, notes, jobs, house or messages to others. See `docs/components/other_people.md`.
 
 ### What's new
 
+- **In a conversation her words appear as she says them,** like a live transcript, not before. If you interrupt her, they stop where her voice stopped; when the
+  conversation is over, the chat has all of the answer, as always. If the sound fails, the text comes all the same. In the phone app too, with its next
+  install, and there the conversation screen is empty again afterwards. See `docs/components/words_as_spoken.md`.
+- **A restart no longer swallows background work.** Jobs that were running when Alice restarts were put down as finished, and she didn't know. Now they
+  count as cut off, and right after the restart she is told which ones, with what they had to do, so that she can take them up again.
 - **Her memory gets through its work again.** On a big collection of notes, tidying took longer than a run may and was broken off each time. A run now takes
   seconds. She merges two notes only if their text is the same as well, not for a like title, and never notes that different people may see. An addition she
   notes for a certain page (`Target: page. text`) lands on it. If her memory is on and doesn't get through for two hours, she tells you. Each step of the
@@ -75,7 +83,8 @@ features, and the first one when an update needs real work from you.
   `docs/components/conversation_audio.md`.
 - **She answers while she works on something else (off).** When a background job is done, or a thought of hers
   needs doing, she used to deal with it first, and whoever wrote to her meanwhile waited. Now a copy of her can do that
-  beside her, and she gets a short record of it. Set `session_fork` to `true` under `speaking` in
+  beside her, and she gets a short record of it. The copy talks to nobody: she herself decides what you hear of it, and
+  in a conversation by voice she waits for a pause. Set `session_fork` to `true` under `speaking` in
   `alice.config.json`. How it works, and what it costs: `docs/components/session_fork.md`.
 - **On a call, all of her listens from the first second (off).** So far a quick part of her answered, and she herself
   came in only when she had finished what she was doing, sometimes minutes later. Now she can have a session of her own for each conversation,
@@ -83,14 +92,22 @@ features, and the first one when an update needs real work from you.
 - **Private calls: you see all of it, nobody else anything.** In your own login the chat now shows both halves of
   a private call. In the chat log, in messages to Alice and everywhere else stands "(said in private)", now also for
   what you said. You can delete the words of one call or of all, and the sound with them if that is kept (see below).
-- **Keep what you say to her (off).** The sound of your voice messages, app conversations and your own calls can be
+- **Keep what you say to her, and she to you (off).** The sound of your voice messages, app conversations and your own calls can be
   kept for good in a private folder on your NAS, lossless, with the words, who spoke and when. Everybody has a folder of
   their own there, and only they can list, hear or delete what is in it. Never Fireside, table mode, calls
   with others, or what wasn't meant for her while she waits for her name (`docs/components/kept_audio.md`).
 - **Table mode's audio isn't kept any more**, not even for finding out why something was misheard.
+- **Whoever answers says hello first.** Begin a conversation with her, by phone or through the conversation engine,
+  and she opens it with two to four words, "Hey, what's up?" or "Good morning."; no longer with your name and two sentences. When she
+  rings you, she waits for your hello, and asks whether you are there if none comes (`docs/components/conversation.md#who-says-hello`).
 - **An Alice who helps in somebody else's house** can change the pages of its Home Assistant, go through setup screens and
   start repairs, when somebody there asks: `tools/household-ha`. Everything is shown first, written down and, except for
   repairs, can be taken back. Passwords stay with the people. Nothing is installed by itself.
+- **The web page can use the same conversation as phone calls** (off by default): with `"conversation": {"for": ["<you>"]}` in the console's
+  `voice.json`, conversation mode on the page is the one on the server. She says hello, plays files, knows when somebody is in the room, and
+  a short break of the network doesn't end it.
+- **She says so when a lookup takes long.** In conversation mode by voice you hear a short "Still looking." after
+  eight quiet seconds while she uses a tool, and now and then after that. It isn't written in the chat. The phone app needs its own update.
 
 ### Fixed
 
@@ -98,12 +115,19 @@ features, and the first one when an update needs real work from you.
   while it found out who had spoken. What was said next came late, or never in the phone app. It goes on now meanwhile.
 - **A page of the console that is open while you talk with Alice in the phone app stays quiet.** It read her answers out as
   well, and on an iPhone that took the microphone away from the app. What you write or say on the page itself is read out as before.
+- **Part of a spoken answer could vanish.** What Alice wrote right before she used a tool, if it was longer than a
+  sentence or two, was neither heard nor in the chat. The newest models hand that over only as a summary, in a
+  place she didn't look. Now the summary is said, and she is told to use her tools first and answer last.
 - The same short answer to two people within half a minute ("Good night") reached only the first of them.
 - **Alice's voice says "mm", "mm-hm", "hm", "shh" and "pff" as sounds.** It used to spell them ("em-em"). "5 mm" is
   now "five millimeters", and "hitchhiker" has its long i. If she says another word wrong, you can teach her without a
   restart: `apps/alice-console/scripts/say-as.sh aimax1 hitchhiker hitch-hiker`. See `docs/components/say_as.md`.
 - **Alice's voice says "live", "read", "close" and some 130 other such words the way they are meant**: "I live here"
   and "it's live", "I read it" and "to read". It got about one in four of them wrong.
+- **She stops again when you talk over her.** In conversation mode she often didn't notice an ordinary voice, because of the short
+  gaps between syllables, and never did if a sound was already there when she began. A quiet echo of her own still doesn't stop her.
+- **One answer to what you say, not two.** In conversation mode a message could be answered a second time after a cough or an "okay",
+  or when you went on talking for more than 15 seconds.
 
 ### What changes for you
 

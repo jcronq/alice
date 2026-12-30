@@ -802,6 +802,16 @@ export function resampleTo(x, inRate, outRate = STT_UPLOAD_RATE) {
   return out;
 }
 
+// Float32 [-1, 1] → little-endian int16 bytes (what goes over a socket).
+export function pcm16(x) {
+  const out = new Int16Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    const v = Math.max(-1, Math.min(1, x[i]));
+    out[i] = v < 0 ? v * 32768 : v * 32767;
+  }
+  return out.buffer;
+}
+
 export function encodeWav16(x, rate) {
   const buf = new ArrayBuffer(44 + x.length * 2);
   const v = new DataView(buf);
@@ -868,6 +878,11 @@ export const CONV_MAX_UTTER_MS = 30000;   // force-end a run-on utterance (backs
 export const CONV_IDLE_MS = 8 * 3600000;  // no speech for this long → exit, unless the server says otherwise
 export const VAD_ONSET_MS = 120;          // voiced run needed to start an utterance
 export const VAD_ONSET_PLAYING_MS = 300;  // …while Alice is talking (barge-in: sustained speech only)
+// …of which that much within this span: between syllables a voice drops under the bar for a
+// frame or two. Asked for without a gap, half of the owner's own sentences never opened it
+// (133 real clips, 2026-12-30: at a peak of -32 dBFS 57% within 1.5 s, this way 87%; at -44,
+// where an echo would be, none either way). Shorter than the pre-roll, so no word is lost.
+export const VAD_ONSET_SPAN_MS = 480;
 export const VAD_MARGIN_DB = 10;          // over the noise floor = voiced
 export const VAD_MARGIN_PLAYING_DB = 16;  // raised while Alice is talking
 export const VAD_HANGOVER_DB = 4;         // easier to stay voiced once in speech
@@ -1087,11 +1102,16 @@ export function vadStep(prev, db, frameMs, {playing = false, flat = null,
   }
   let event = null;
   if (!st.inSpeech) {
-    st.onsetMs = voiced ? st.onsetMs + frameMs : 0;
+    if (playing) {
+      const run = [...(prev.onsetMs > 0 && prev.run || []), voiced].slice(-Math.max(1, Math.floor(VAD_ONSET_SPAN_MS / frameMs)));
+      while (run.length && !run[0]) run.shift();
+      st.run = run;
+      st.onsetMs = run.filter(Boolean).length * frameMs;
+    } else { st.run = null; st.onsetMs = voiced ? st.onsetMs + frameMs : 0; }
     // Shape of the onset run so far: energy-weighted flatness, decaying
     // over VAD_FLAT_TAU_MS (a door slam just before he speaks fades out).
-    if (!voiced) { st.onE = 0; st.onF = 0; st.onPk = -Infinity; }
-    else {
+    if (!st.onsetMs) { st.onE = 0; st.onF = 0; st.onPk = -Infinity; }
+    else if (voiced) {
       st.onPk = Math.max(st.onPk == null ? -Infinity : st.onPk, db);
       if (flat != null && flat >= 0) {
         const d = Math.exp(-frameMs / VAD_FLAT_TAU_MS), e = Math.pow(10, db / 10);
@@ -1100,12 +1120,13 @@ export function vadStep(prev, db, frameMs, {playing = false, flat = null,
       }
     }
     const shaped = !(st.onE > 0) || st.onF / st.onE <= VAD_FLAT_MAX;
-    if (shaped && st.onsetMs >= (playing ? VAD_ONSET_PLAYING_MS : VAD_ONSET_MS)) {
+    if (shaped && voiced && st.onsetMs >= (playing ? VAD_ONSET_PLAYING_MS : VAD_ONSET_MS)) {
       st.inSpeech = true;
-      st.speechMs = st.onsetMs;
-      st.totalMs = st.onsetMs;
+      st.speechMs = st.run ? st.run.length * frameMs : st.onsetMs;    // since it began
+      st.totalMs = st.speechMs;
       st.silenceMs = 0;
       st.runMs = st.onsetMs;
+      st.run = null;
       st.onsetMs = 0;
       st.onE = 0; st.onF = 0;
       ref = Math.max(ref == null ? -Infinity : ref, st.onPk);
@@ -1252,7 +1273,7 @@ const SENT_END = /([.!?…]+["')\]]*|\n+)(\s+|$)/g;
 // The first sentence decides how long he waits: a long one is begun with a part.
 const FIRST_PIECE = 70;
 const CLAUSE_END = /^[^]{25,}?[,;:]\s(?=[^]{15})/;
-// Sentence-sized pieces of ``rest`` → {pieces, used} (``used`` = chars consumed).
+// Sentence-sized pieces of ``rest`` → {pieces, to, used} (``to``: where each ends, ``used`` = chars consumed).
 function chunkSentences(rest, {final, first, maxChars, minFirst}) {
   const ends = [];
   SENT_END.lastIndex = 0;
@@ -1264,14 +1285,15 @@ function chunkSentences(rest, {final, first, maxChars, minFirst}) {
     if (m[0].length === 0) SENT_END.lastIndex++;
   }
   if (final && (!ends.length || ends[ends.length - 1] < rest.length)) ends.push(rest.length);
-  const pieces = [];
+  const pieces = [], to = [];
   let start = 0, isFirst = first;
   const clause = first && (ends.length ? ends[0] : rest.length) > FIRST_PIECE && CLAUSE_END.exec(rest);
   if (clause && clause[0].length < (ends[0] ?? Infinity)) {
     pieces.push(clause[0].trim());
     start = clause[0].length;
+    to.push(start);
     isFirst = false;
-    if (!ends.length) return {pieces, used: start};
+    if (!ends.length) return {pieces, to, used: start};
   }
   for (let i = 0; i < ends.length; i++) {
     let end = ends[i];
@@ -1281,11 +1303,11 @@ function chunkSentences(rest, {final, first, maxChars, minFirst}) {
     while (i + 1 < ends.length && (isFirst ? end - start < limit : ends[i + 1] - start <= limit)) end = ends[++i];
     if (isFirst && end - start < limit && !final) break;   // wait for more text
     const piece = rest.slice(start, end).trim();
-    if (piece) pieces.push(piece);
+    if (piece) { pieces.push(piece); to.push(end); }
     start = end;
     isFirst = false;
   }
-  return {pieces, used: start};
+  return {pieces, to, used: start};
 }
 export function speakableChunks(text, from = 0, {final = false, first = from === 0, maxChars = 220, minFirst = 12} = {}) {
   // Closed code blocks become one short phrase; nothing from an unclosed
@@ -1302,7 +1324,7 @@ export function speakableChunks(text, from = 0, {final = false, first = from ===
 // (list, table, checklist, code, emoji-led line) is held until it ends
 // (blank line, prose resumes, or ``final``) and comes out whole as
 // {block, context} for the speakable rewrite (context = the sentence
-// spoken just before it). Offsets are into the raw ``text``.
+// spoken just before it). Offsets are into the raw ``text``; ``ends``: where each item ends.
 const BLOCK_START = /^[ \t]*(?:[-*+•][ \t]|\d+[.)][ \t]|\||```|>|\[[ xX]\][ \t]|[\u2190-\u21ff\u2300-\u23ff\u25a0-\u27bf\u2b00-\u2bff]|\p{Extended_Pictographic})/u;
 const FENCE = /^[ \t]*```/;
 export function isBlockLine(line) {
@@ -1328,7 +1350,7 @@ export function draftSpeech(text, from = 0, {final = false, first = from === 0, 
     lines.push({s: t.slice(p, nl === -1 ? t.length : nl), start: p, end, complete: nl !== -1 || final});
     p = end;
   }
-  const items = [];
+  const items = [], itemEnds = [];
   let pos = from, isFirst = first, last = "", i = 0;
   while (i < lines.length) {
     const L = lines[i];
@@ -1347,6 +1369,7 @@ export function draftSpeech(text, from = 0, {final = false, first = from === 0, 
       if (!ended && !(final && j === lines.length)) break;   // block still open: wait
       const end = j < lines.length ? lines[j].start : t.length;
       items.push({block: t.slice(L.start, end).replace(/\s+$/, ""), context: last || lastSentence(t.slice(0, L.start))});
+      itemEnds.push(end);
       pos = end; isFirst = false; i = j;
       continue;
     }
@@ -1361,16 +1384,16 @@ export function draftSpeech(text, from = 0, {final = false, first = from === 0, 
     const segEnd = j < lines.length ? lines[j].start : t.length;
     const blockNext = j < lines.length && lineKind(lines[j].s, lines[j].complete) === "block";
     const seg = t.slice(L.start, segEnd);
-    const {pieces, used} = chunkSentences(seg, {final: final || blockNext, first: isFirst, maxChars, minFirst});
-    for (const pc of pieces) {
+    const {pieces, to, used} = chunkSentences(seg, {final: final || blockNext, first: isFirst, maxChars, minFirst});
+    for (const [n, pc] of pieces.entries()) {
       const said = ttsSource(pc).trim();
-      if (/[\p{L}\p{N}]/u.test(said)) { items.push({text: said}); last = said.slice(-200); isFirst = false; }
+      if (/[\p{L}\p{N}]/u.test(said)) { items.push({text: said}); itemEnds.push(L.start + to[n]); last = said.slice(-200); isFirst = false; }
     }
     pos = L.start + used;
     if (used < seg.length && seg.slice(used).trim()) break;   // sentence still growing
     pos = segEnd; i = j;
   }
-  return {items, next: pos};
+  return {items, ends: itemEnds, next: pos};
 }
 
 // iOS / iPadOS WebKit: an open mic routes playback to the earpiece at
@@ -1400,6 +1423,10 @@ export const CONV_LABELS = {
   speaking: "Speaking · tap to stop",
   paused: "Tap here to keep talking",
   muted: "Muted",
+  // The conversation is on the server (conversation-line.js):
+  waiting: "Say “Alice”, or tap",
+  taken: "Sound taken · tap",
+  reconnecting: "Reconnecting…",
 };
 // ``soft``: nothing of her answer was heard yet, so carrying on adds to it.
 export function convLabel(state, {soft = false} = {}) {
@@ -2028,4 +2055,15 @@ export function historyRefreshEvent(payload) {
       && (payload.name === "chat" || payload.name.startsWith("page:chat"));
   }
   return payload.section === "chat" || payload.page === "chat";
+}
+
+// Conversation mode: she looks something up and nothing has been said for a while. So long
+// after the last sound, and then after each of these lines; the last pause repeats.
+export const STILL_MS = [8000, 20000, 40000, 60000];
+export const STILL_LINES = ["Still looking.", "I'm still on it.", "This is taking a little longer.",
+  "Still working on it.", "Not done yet, bear with me."];
+
+// Is it time for one? ``said``: how many there were during this lookup.
+export function stillDue(quietMs, said) {
+  return quietMs >= STILL_MS[Math.min(said, STILL_MS.length - 1)];
 }

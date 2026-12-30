@@ -105,7 +105,7 @@ TURN_RUNS = [
     "pause_merge", "unfinished", "capture_order", "adds", "adds-iphone", "short_sent", "unknown_sent",
     "inherit", "status_quiet", "barge_user", "barge_user-iphone", "barge_noise", "barge_noise-iphone",
     "clatter", "noise_thinking", "echo_quiet", "echo_quiet-iphone", "squeal_gap", "live_draft",
-    "reply_before_rest", "reply_before_rest-iphone", "baby_cry", "baby_cry-iphone", "end_undo",
+    "reply_before_rest", "reply_before_rest-iphone", "baby_cry", "baby_cry-iphone", "still", "still_over", "end_undo",
 ]
 
 
@@ -165,6 +165,20 @@ LISTENING_SCRIPT = SCRIPT.parent / "verify_listening_sounds.py"
 def test_listening_sounds_in_browser(tmp_path):
     """Off: nothing loaded. On: sounds, and the very same messages. Another voice: no more of them."""
     r = subprocess.run([sys.executable, str(LISTENING_SCRIPT), "--out", str(tmp_path)],
+                       capture_output=True, text=True, timeout=300)
+    out = r.stdout + r.stderr
+    if "Executable doesn't exist" in out or "playwright install" in out:
+        pytest.skip("chromium not installed for playwright")
+    assert r.returncode == 0, out[-4000:]
+
+
+LINE_SCRIPT = SCRIPT.parent / "verify_conversation_line.py"
+
+
+@pytest.mark.parametrize("part", ["off", "on", "buttons"])
+def test_the_page_as_a_line_in_browser(tmp_path, part):
+    """The conversation on the server: switched off nothing changes, switched on the page only carries sound."""
+    r = subprocess.run([sys.executable, str(LINE_SCRIPT), "--out", str(tmp_path), "--only", part],
                        capture_output=True, text=True, timeout=300)
     out = r.stdout + r.stderr
     if "Executable doesn't exist" in out or "playwright install" in out:

@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
@@ -229,6 +230,11 @@ class Session:
         self.vocab: dict[str, int] = {}
         self.sounds: list[Sound] = []
         self.cut = False                         # only the hums before AFTER are wanted
+        self.here = threading.local()            # ``runs``, if this thread wants to know when what is said (word_times.py)
+
+    def _note(self, said: str, edge: Any, sound: Any) -> None:
+        if (runs := getattr(self.here, "runs", None)) is not None:
+            runs.append((said, edge, sound))
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._s, name)
@@ -242,8 +248,16 @@ class Session:
         audio = [self._s.get_outputs()[0].name]
         key = "tokens" if "tokens" in inputs else "input_ids"
         tokens, mark = inputs[key], self.vocab.get(MARK)
+        back = {v: k for k, v in self.vocab.items()}
         if mark not in tokens[0]:
-            return self._s.run(audio, inputs, options)
+            if getattr(self.here, "runs", None) is None:
+                return self._s.run(audio, inputs, options)
+            x, long = self._s.run([*audio, _SUM.decode()], inputs, options)      # it makes them anyway
+            frames = np.maximum(1, np.round(np.asarray(long, "float64").ravel() / np.ravel(inputs["speed"])))
+            n = np.asarray(x).size
+            self._note("".join(back.get(int(t), " ") for t in tokens[0]),
+                       np.concatenate([[0], np.cumsum(frames)]) * n / frames.sum(), np.asarray(x).ravel())
+            return [x]
         at, places = 0, []
         for t in tokens[0]:
             if t == mark:
@@ -254,7 +268,6 @@ class Session:
         del self.sounds[:len(places)]
         tokens = tokens[:, tokens[0] != mark]
         inputs = {**inputs, key: tokens}
-        back = {v: k for k, v in self.vocab.items()}
         said = "".join(back.get(int(t), " ") for t in tokens[0])      # the ends are 0
         # How long the model would make them it says only together with the sound. So the first
         # try takes the usual length of an "m" for it, and another is made if that was far off.
@@ -274,11 +287,14 @@ class Session:
         x = np.asarray(x)
         y = x.ravel().astype("float64")
         edge = np.concatenate([[0], np.cumsum(frames)]) * len(y) / frames.sum()
+        now = edge                                 # …where they are when that is done
         for at, sound in reversed(found):          # from the end: leaving something out moves what follows
             for a, b, kind in reversed(sound.spans):
                 s, e = int(edge[at + a]) - EARLY, int(edge[at + b]) - EARLY
                 if kind == "{":
+                    n = len(y)
                     y = without(y, s - 480, e + 480)          # with the glides into and out of it
+                    now = np.where(now > e, now - (n - len(y)), now)
                     continue
                 if said[at + b] in MARKS or not said[at + b:].strip():
                     e += EARLY + 900                          # it dies away in the pause
@@ -286,6 +302,8 @@ class Session:
         if self.cut:
             y = y[:int(edge[said.rindex(AFTER)]) + 900]
             y[-600:] *= np.cos(np.linspace(0, np.pi / 2, 600)) ** 2
+            said = said[:said.rindex(AFTER)]
+        self._note(said, now, y)
         return [y.astype(x.dtype).reshape((*x.shape[:-1], len(y)))]
 
 

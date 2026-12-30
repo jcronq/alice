@@ -49,6 +49,9 @@ an unprompted ``kind: status`` message. No live Alice / STT / TTS / GPU.
                   past the canceller → no barge-in, nothing sent (desktop + iPhone UA)
   squeal_gap      "Yeah, uh" · a squeal in the pause → the squeal (server: noise)
                   neither joins nor becomes a message
+  still           "Let me look.", then a tool for 12 s → "Still looking." is heard once,
+                  is no message, and what she found follows
+  still_over      the same, and he speaks after it → she isn't told he heard it, no more of it
   end_undo        End → "Conversation ended · Undo" toast, Undo resumes; no confirm
 
     python3 apps/alice-console/scripts/verify_turn_taking.py --out /tmp/turn-shots [--cases a,b-iphone]
@@ -81,7 +84,7 @@ IPHONE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit
              "(KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1")
 LONG_REPLY = " ".join(f"Sentence number {i} of a long spoken answer that keeps going for a while." for i in range(1, 9))
 ECHO_GAIN = 0.012     # ≈ -50 dBFS: her voice leaking past the canceller
-STATE = {"think": 30.0, "reply": "Okay.", "gen": 0, "draft": ""}
+STATE = {"think": 30.0, "reply": "Okay.", "gen": 0, "draft": "", "look": 0.0}
 CUTS: list[dict] = []
 
 # name: (bursts [(at, len, gain)], per-clip [(text, speaker|None, delay_s)], think_s, reply, iphone)
@@ -122,6 +125,9 @@ CASES: dict[str, dict] = {
                                      ("the hotel please.", None, 0)]),
     "baby_cry": dict(bursts=[(1.0, 1.4, 1), (7.5, 7.0, 1)], think=0.5, reply=LONG_REPLY,
                      clips=[("Read me something long.", None, 0)] + [(None, None, 0)] * 10),
+    "still": dict(bursts=[(1.0, 1.4, 1)], think=0.5, look=12.0, clips=[("What were the three points?", None, 0)]),
+    "still_over": dict(bursts=[(1.0, 1.4, 1), (17.0, 1.2, 1)], think=0.5, look=60.0,
+                       clips=[("What were the three points?", None, 0), ("Never mind.", None, 0)]),
     "end_undo": dict(bursts=[], clips=[]),
 }
 IPHONE_TOO = {"barge_user", "barge_noise", "echo_quiet", "adds", "reply_before_rest", "baby_cry"}
@@ -191,6 +197,14 @@ def fake_status_site(rows: list[dict], sends: list[dict]) -> FastAPI:
             if gen != STATE["gen"]:       # a previous case's turn: never leaks into the next
                 pending.clear()
                 return
+            if STATE["look"] and not d.get("spoken_over", {}).get("heard") and len(sends) == STATE["n0"] + 1:
+                ev = {"type": "chat.draft", "turn_id": "live", "reply_index": 0, "text": "Let me look. "}
+                DRAFTS.extend([ev, {"type": "chat.looking", "turn_id": "live", "on": True}])
+                await asyncio.sleep(STATE["look"])
+                if gen == STATE["gen"]:
+                    DRAFTS.extend([{"type": "chat.looking", "turn_id": "live", "on": False},
+                                   {**ev, "text": "Let me look. Found it. "}])
+                return
             if STATE["draft"] and len(sends) and not d.get("spoken_over"):
                 text = STATE["draft"]          # a quarter of a second per sentence, and never finished
                 for i in range(1, 9):
@@ -255,7 +269,7 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
     tag = name + ("-iphone" if iphone else "")
     fails: list[str] = []
     CUTS.clear()
-    STATE.update(draft=case.get("draft", ""), think=case.get("think", 30.0), reply=case.get("reply", "Okay."), gen=STATE["gen"] + 1)
+    STATE.update(look=case.get("look", 0.0), n0=len(sends), draft=case.get("draft", ""), think=case.get("think", 30.0), reply=case.get("reply", "Okay."), gen=STATE["gen"] + 1)
     rows.clear()    # else an earlier case's bubbles, rendered late, are counted as this one's
     browser = await p.chromium.launch(headless=True, args=[
         "--no-sandbox", "--disable-dev-shm-usage", "--autoplay-policy=no-user-gesture-required",
@@ -404,6 +418,14 @@ async def one_case(p, base, out, name, case, wav, rows, sends, iphone=False) -> 
              and over["heard"].endswith(" …") and "number 8" not in over["heard"], f"what he heard: {over}")
         want(CUTS and CUTS[-1]["heard"] == over.get("heard"), f"the turn wasn't ended with that: {CUTS}")
         want(any("Re: No, something shorter" in x for x in whole), f"the new answer wasn't spoken: {whole}")
+    elif name == "still":
+        want([x for x in spoken if x] == ["Let me look.", "Still looking.", "Found it."], "want one line, between the two")
+        want(texts == [clips[0][0]], "it became a message")
+        want(not await chat.locator(".chat-bubble", has_text="Still looking").count(), "it stands in the chat")
+    elif name == "still_over":
+        want([x for x in spoken if x][:2] == ["Let me look.", "Still looking."] and len(spoken) == 2, "want one line and no more")
+        want(texts == [c[0] for c in clips], "want both messages")
+        want("Still" not in json.dumps(posts[-1].get("spoken_over", {})), f"she is told: {posts[-1].get('spoken_over')}")
     elif name == "baby_cry":
         want(not any(e.get("do") == "stop_tts" for e in tm), "the crying stopped her")
         want(sum(1 for e in tm if e.get("do") == "duck") <= 1, "ducked more than once")

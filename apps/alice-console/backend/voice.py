@@ -45,6 +45,7 @@ from . import speaker as _speaker
 from . import speakable as _speakable
 from . import by_context as _by_context
 from . import say_as as _say_as
+from . import word_times as _word_times
 
 log = logging.getLogger("alice-console.voice")
 
@@ -564,6 +565,22 @@ class KokoroTTS:
             samples, rate = k.create(phonemes, is_phonemes=True, **how)
         return wav_bytes(samples, rate)
 
+    def timed(self, text: str, voice: str | None = None) -> "tuple[bytes, _word_times.Said | None]":
+        """The same, and when each word of it is said. ``None``: this model doesn't tell."""
+        self._load()
+        if self._own is None:
+            return self.synth(text, voice), None
+        self._own.here.runs = runs = []
+        try:
+            wav = self.synth(text, voice)
+        finally:
+            self._own.here.runs = None
+        try:
+            return wav, _word_times.from_voice(text, runs, (len(wav) - 44) // 2)
+        except Exception as e:  # noqa: BLE001 — she speaks all the same
+            log.warning("voice: when the words are said isn't known: %s", type(e).__name__)
+            return wav, None
+
 
 class FakeSTT:
     """Returns ``ALICE_CONSOLE_VOICE_FAKE_TEXT`` (default fixed phrase)."""
@@ -991,8 +1008,10 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
                      "came" if naming.done() else "is missing", (time.perf_counter() - t0) * 1000)
         else:
             (text, ms), who = await asyncio.gather(_stt(), _who())
-        # Private: no clip (audio or text) is kept.
-        wav = path.read_bytes() if _clips_on() and not private else b""
+        # Private: no clip (audio or text) is kept. The app's conversations: only for good, or not at all.
+        me = _kept.signed_in(of) if of is not None else ""
+        for_good = of is not None and _kept.may(me, mode)
+        wav = path.read_bytes() if _clips_on() and (for_good or not private) else b""
     except HTTPException:
         raise
     except Exception as e:  # decode failure, model load failure
@@ -1016,7 +1035,7 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
         text = _names.correct(text)
     except Exception as e:  # never costs the transcript
         log.warning("voice: name correction skipped (%s)", type(e).__name__)
-    clip_id = None
+    clip_id, good = None, False
     if wav:
         rec: dict[str, Any] = {"text": raw_text, "stt_ms": ms, "suffix": suffix,
                                "stt_model": getattr(stt, "_name", None), **_clips.client_meta(meta),
@@ -1033,12 +1052,13 @@ async def transcribe_file(path: Path, suffix: str, n: int, meta: str | None,
             rec["speaker"] = {k: who[k] for k in ("speaker", "score", "speech_s") if k in who}
             if who.get("emb") is not None:
                 rec["emb"] = [round(float(v), 5) for v in who["emb"]]
-        me = _kept.signed_in(of or "")
-        good = (mode in _kept.MODES and raw_text and _kept.on_for(me)
-                and not _kept.somebody_else(who, _kept.enrolled_as(me)))
+        good = for_good and raw_text and _kept.may(me, mode, who)
         if good:
-            rec["person"] = me
-        clip_id = await asyncio.to_thread(_clips.save, wav, rec, of or "", for_good=bool(good))
+            rec |= {"person": me, "conversation": _kept.they_spoke(me, client, True)}
+        if good or not private:
+            clip_id = await asyncio.to_thread(_clips.save, wav, rec, of or "", for_good=bool(good))
+    if raw_text and of is not None and not on_call and not good:
+        _kept.they_spoke(me, client, False)
     if who is not None and _clips_on() and learns:        # only where clips are kept, and at the table
         try:
             # "Who is this?" plays a sample of a voice to the primary owner: only his own clips.
@@ -1301,7 +1321,7 @@ def _learn(who: dict[str, Any], clip_id: str | None, mode: str | None = None) ->
 async def voice_speakable(request: Request) -> StreamingResponse:
     """A whole reply (or one block of a streamed one, with ``context`` = the
     sentence spoken just before it) → the sentences to speak, as NDJSON lines
-    ``{"text": "..."}`` streamed as they're ready, then
+    ``{"text": "...", "to": 42}`` streamed as they're ready (``to``: said up to there in ``text``), then
     ``{"done": true, "source": fast|cache|model|fallback, "first_ms", "ms"}``.
     The browser feeds each line to ``/speak``. See backend/speakable.py."""
     _require()
@@ -1318,9 +1338,11 @@ async def voice_speakable(request: Request) -> StreamingResponse:
         t0 = time.perf_counter()
         res = _speakable.Result()
         n = 0
+        to = 0                                 # up to where in ``text`` that is
         async for s in _speakable.stream(text, res, backend=backend, context=context):
             n += 1
-            yield json.dumps({"text": s}) + "\n"
+            to = _word_times.reach(text, to, s)
+            yield json.dumps({"text": s, "to": to}) + "\n"
         ms = round((time.perf_counter() - t0) * 1000, 1)
         log.info("voice: speakable id=%s source=%s first_ms=%s ms=%s sentences=%d%s",
                  mid or "-", res.source, res.first_ms, ms, n, f" error={res.error}" if res.error else "")
@@ -1333,12 +1355,15 @@ async def voice_speakable(request: Request) -> StreamingResponse:
 
 @router.post("/speak")
 async def voice_speak(request: Request) -> Response:
+    """``{"text": "...", "shown": "..."}`` → the sound. ``X-Voice-Words``: when each word of ``shown`` (the same
+    as it stands on the screen; without it ``text``) is said, in ms. docs/components/words_as_spoken.md"""
     _, tts = _require()
     try:
         body = await request.json()
     except ValueError:
         raise HTTPException(status_code=400, detail="json body required")
     raw = str((body or {}).get("text") or "")
+    shown = str((body or {}).get("shown") or "") or raw
     # Live-draft chunks arrive here unrewritten: a cheap deterministic pass
     # (no model, no latency); already-speakable text passes through as is.
     if _speakable.needs_rewrite(raw):
@@ -1349,10 +1374,40 @@ async def voice_speak(request: Request) -> Response:
     try:
         async with _TTS_SEM:
             t0 = time.perf_counter()
-            wav = await asyncio.to_thread(tts.synth, text)
+            wav, said = await asyncio.to_thread(_word_times.make, tts, text)
             ms = round((time.perf_counter() - t0) * 1000, 1)
     except Exception as e:
         log.warning("voice: synth failed: %s", e)
         raise HTTPException(status_code=500, detail=f"speech failed ({type(e).__name__})")
+    clip_id = _keep_hers(request, body, text, wav)
     return Response(content=wav, media_type="audio/wav",
-                    headers={"Cache-Control": "no-store", "X-Voice-Ms": str(ms)})
+                    headers={"Cache-Control": "no-store", "X-Voice-Ms": str(ms), "X-Voice-Words-By": said.by,
+                             "X-Voice-Words": ",".join(map(str, _word_times.onto(shown[:MAX_SPEAK_CHARS], said))),
+                             **({"X-Voice-Clip": clip_id} if clip_id else {})})
+
+
+_keeping: set[asyncio.Task] = set()
+
+
+def _keep_hers(request: Request, body: dict[str, Any], text: str, wav: bytes) -> str:
+    """A sentence of hers, beside what they said (kept_audio.py). Whoever plays it says under the id this
+    returns how much of it was heard (clips.py, ``outcome``). Nobody waits for it. "": it isn't kept."""
+    try:
+        of = getattr(request.state, "recordings_of", None)
+        if of is None or not _clips_on():
+            return ""
+        me, client = _kept.signed_in(of), _kept.client_of(request)
+        # The app only ever speaks in a conversation, and doesn't say so.
+        mode = str(body.get("mode") or ("conversation" if client == "app" else ""))
+        if not (talk := _kept.she_speaks(me, client, mode)):
+            return ""
+        clip_id = _clips.new_id()
+        job = asyncio.create_task(asyncio.to_thread(_kept.save, wav, ".wav", {
+            "by": "alice", "text": text, "mode": mode, "person": me, "client": client, "conversation": talk,
+            "ts": time.time()}, clip_id))
+    except Exception as e:  # noqa: BLE001 — she speaks all the same
+        log.warning("voice: what she says couldn't be kept: %s", type(e).__name__)
+        return ""
+    _keeping.add(job)
+    job.add_done_callback(_keeping.discard)
+    return clip_id

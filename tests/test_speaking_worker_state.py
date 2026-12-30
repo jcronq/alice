@@ -84,13 +84,13 @@ def test_prunes_finished_older_than_a_day(store, clock):
     assert set(_rows(store)) == {"bg-new"}
 
 
-def test_startup_sweep_cancels_running(store):
+def test_startup_sweep_marks_running_as_cut_off(store):
     store.start("bg-1", "was running")
     store.start("bg-2", "also")
     store.finish("bg-2", outcome="done")
-    store.mark_running_cancelled()
+    store.mark_running_cut_off()
     rows = _rows(store)
-    assert rows["bg-1"]["outcome"] == "cancelled" and rows["bg-1"]["status"] == "finished"
+    assert rows["bg-1"]["outcome"] == "cut_off" and rows["bg-1"]["status"] == "finished"
     assert rows["bg-2"]["outcome"] == "done"
 
 
@@ -108,7 +108,7 @@ def test_write_failure_never_raises(tmp_path, monkeypatch):
     store.start("bg-1", "x")
     store.steer("bg-1")
     store.finish("bg-1", outcome="done", result_text="y")
-    store.mark_running_cancelled()
+    store.mark_running_cut_off()
 
 
 def test_atomic_replace_leaves_no_tmp_and_old_file_on_crash(store, monkeypatch):
