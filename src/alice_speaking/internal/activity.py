@@ -446,6 +446,7 @@ _TOOL_PHRASES = {
     "call_person": "Making a phone call",
     "end_call": "Ending a phone call",
     "learn_voice": "Learning a voice",
+    "conversation_audio": "Playing something",
     "read_config": "Checking settings",
     "write_config": "Changing settings",
     "request_worker_reload": "Preparing a restart",

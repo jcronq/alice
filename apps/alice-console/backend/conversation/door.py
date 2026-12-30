@@ -11,9 +11,12 @@ import json
 import logging
 from typing import Any, Callable
 
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 
 from .. import voice
+from ..playing.library import TYPES
+from ..playing.player import from_disk
 from .talk import Conversation
 
 log = logging.getLogger("alice-console.conversation")
@@ -42,6 +45,20 @@ def build_router(session: Callable[..., dict[str, Any]], thread_of: Callable[[di
         b = bridge()
         return {"on": switched_on(str(who.get("p") or "")) and b is not None and b.person_of(thread_of(who)) is not None}
 
+    @router.get("/api/voice/conversation/audio/{tape}")
+    async def audio(tape: str, who: dict[str, Any] = Depends(session)) -> FileResponse:
+        """The file that is being played to them, and no other. Parts of it, too (Range)."""
+        b = bridge()
+        caller = b.person_of(thread_of(who)) if b is not None else None
+        talk = b.talks.get(caller.id) if caller is not None else None
+        try:
+            path = await from_disk(talk.player.file_of, tape) if talk is not None else None
+        except (OSError, asyncio.TimeoutError):
+            path = None
+        if path is None:
+            raise HTTPException(404)
+        return FileResponse(path, media_type=TYPES[path.suffix.lower()], headers={"Cache-Control": "private, no-store"})
+
     @router.websocket("/api/voice/conversation")
     async def conversation(ws: WebSocket, who: dict[str, Any] = Depends(session)) -> None:
         await ws.accept()
@@ -64,6 +81,8 @@ def build_router(session: Callable[..., dict[str, Any]], thread_of: Callable[[di
         if caller is None or voice.engines() is None:
             return await no("off")
         talk = b.talks.get(caller.id)
+        if isinstance(talk, Conversation):     # this may be another client, that plays files in another way
+            talk.player.pause()
         if resume := hello.get("resume"):
             if not isinstance(talk, Conversation) or talk.ended or talk.id != resume:
                 return await no("unavailable")
@@ -74,6 +93,7 @@ def build_router(session: Callable[..., dict[str, Any]], thread_of: Callable[[di
             if talk is None:
                 return await no("unavailable")
             line = talk.sound.attach()
+        talk.sound.plays_files = hello.get("player") is True
         talk.sound.echoes, talk.sound.muted, talk.sound.interrupted = hello.get("echo") == "none", False, False
         await _carry(ws, talk, line)
 
@@ -125,9 +145,14 @@ async def _carry(ws: WebSocket, talk: Conversation, line: int) -> None:
             elif kind == "still":
                 sound.still(d.get("ms"))
             elif kind == "interrupted":
+                talk.player.pause()            # and it stays so until he says "go on"
                 sound.interrupt(d.get("on") is True)
+            elif kind == "player":
+                talk.player.reported(d.get("id"), d.get("state"), d.get("at_ms"))
             elif kind == "echo":
                 sound.echoes = d.get("on") is False
+                if sound.echoes:               # he couldn't be heard over it
+                    talk.player.pause()
 
     jobs = [asyncio.create_task(write()), asyncio.create_task(read())]
     try:
@@ -136,6 +161,8 @@ async def _carry(ws: WebSocket, talk: Conversation, line: int) -> None:
         for j in jobs:
             j.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
+        if sound.line == line:
+            talk.player.pause()
         sound.detach(line)
         try:
             await ws.close()

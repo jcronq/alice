@@ -442,6 +442,7 @@ class SpeakingDaemon:
         self._text_talks.write_policy()
         # Decided once: the tools stay the same for as long as this process lives.
         self._calls_on = calls_module.enabled(cfg.speaking)
+        self._audio_on = bool(calls_module.audio_for(cfg.speaking)[0])
         self.mcp_servers, self.custom_tool_names, self.mcp_tool_defs = self._build_tools()
 
         # Compaction policy + state. Phase 6b of plan 01 replaced
@@ -1027,6 +1028,7 @@ class SpeakingDaemon:
             place_call=self._place_call if self._calls_on else None,
             hang_up=self._calls.hang_up if self._calls_on else None,
             learn_voice=self._calls.learn_voice if self._calls_on else None,
+            conversation_audio=self._conversation_audio if self._audio_on else None,
         )
 
     def _hooks(self) -> dict[str, list[HookMatcher]]:
@@ -1284,6 +1286,11 @@ class SpeakingDaemon:
                     self._turn_rang_them, self._turn_unanswered_ask = True, False
         self.events.emit("call_placed" if ok else "call_refused", person=person[:40], detail=detail)
         return ok, detail
+
+    async def _conversation_audio(self, **req: Any) -> dict[str, Any]:
+        if self._current_group_acl is not None:       # what they listen to is nobody else's business
+            return {"ok": False, "error": "not_theirs"}
+        return await self._calls.audio(**req)
 
     def _answered_by_ringing(self) -> bool:
         """Somebody wrote, and she calls them: no missed reply, and no 👍 needed."""

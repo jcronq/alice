@@ -26,6 +26,7 @@ from . import (
     arm_control,
     calls,
     config_tools,
+    conversation_audio as conversation_audio_tool,
     deploy,
     fs,
     host_claude,
@@ -113,6 +114,7 @@ def build(
     place_call: Optional[calls.PlaceCall] = None,
     hang_up: Optional[calls.HangUp] = None,
     learn_voice: Optional[calls.LearnVoice] = None,
+    conversation_audio: Optional[conversation_audio_tool.Ask] = None,
 ) -> tuple[
     dict[str, McpSdkServerConfig],
     list[str],
@@ -173,6 +175,8 @@ def build(
         )
     if place_call is not None and hang_up is not None and learn_voice is not None:
         tool_list.extend(calls.build(place_call=place_call, hang_up=hang_up, learn_voice=learn_voice))
+    if conversation_audio is not None:
+        tool_list.extend(conversation_audio_tool.build(conversation_audio))
     server = create_sdk_mcp_server(name=SERVER_NAME, version="0.1.0", tools=tool_list)
     # Agent SDK scopes MCP tools as `mcp__<server>__<tool>` in allowed_tools.
     allowed = [f"mcp__{SERVER_NAME}__{t.name}" for t in tool_list]

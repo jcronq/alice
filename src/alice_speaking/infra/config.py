@@ -161,6 +161,9 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
         "minutes": True,
         # Ids of those whose calls are private until they say that somebody is there.
         "private": [],
+        # Books, music and sounds in a conversation (docs/components/conversation_audio.md): for whom, and
+        # the folders on the console's machine they may come from. Nothing outside them can be played.
+        "audio": {"for": [], "books": [], "music": [], "sounds": []},
         # She says so shortly before, then hangs up.
         "max_minutes": 60,
         "quiet_hours": {

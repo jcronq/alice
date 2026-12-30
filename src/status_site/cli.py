@@ -374,7 +374,21 @@ use --from with a JSON file (options on the command line win over it):
               "text": "The words of the line."}]}
 
 Paths in the JSON file are relative to it. Use mp3 for sound: it plays on every
-phone. The page's address is printed; it opens away from home when this host
+phone.
+
+Many files that each need a verdict of their own: add a file called each.txt
+with this JSON. The page then shows them one at a time, and his verdicts come
+as the notes of one approving answer, a line for each file; what he did not
+get to says "not judged".
+
+  {"question": "Does this sound like me?", "verdicts": ["Keep", "Robotic"],
+   "together": "Keep",
+   "items": [{"id": "n1", "name": "Sound 1", "group": "Hums", "file": "1.wav"}]}
+
+"together" names the verdict whose sounds he can play one after another. Every
+"file" has to be among the files of the item as well.
+
+The page's address is printed; it opens away from home when this host
 has a public console (status-server/console-url), and so must --link. His
 answer arrives as a status-review-approve or status-review-modify
 surface."""

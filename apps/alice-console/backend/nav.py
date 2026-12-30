@@ -128,6 +128,22 @@ def _review_row(r: dict) -> dict:
     }
 
 
+DONE_REVIEWS_MAX = 1000
+NO_REVIEWS: dict[str, Any] = {"waiting": [], "done": [], "done_total": 0}
+
+
+def review_pages(raw: Any, done: int) -> dict[str, Any]:
+    """Status-site ``/api/review-items`` → the review part of Pages: all that
+    wait for an answer, and the ``done`` newest of the settled ones."""
+    rows = [{"slug": i["slug"], "title": str(i.get("title") or i["slug"]),
+             "state": str(i.get("state") or ""), "at": _num(i.get("at"))}
+            for i in (raw.get("items") if isinstance(raw, dict) else None) or []
+            if isinstance(i, dict) and isinstance(i.get("slug"), str) and SLUG_RE.match(i["slug"])]
+    settled = [i for i in rows if i["state"] != "waiting"]
+    return {"waiting": [i for i in rows if i["state"] == "waiting"],
+            "done": settled[:max(0, min(done, DONE_REVIEWS_MAX))], "done_total": len(settled)}
+
+
 def _links(raw: Any) -> list[dict[str, str]]:
     """Card ``links`` (``[{label, url}]``) → http(s)-only, label defaulted."""
     out: list[dict[str, str]] = []
@@ -709,19 +725,42 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
     r.snapshot = snapshot         # type: ignore[attr-defined]  # what she is working on, for calls
     r.snapshot_cache = cache   # type: ignore[attr-defined]  # tests preload a snapshot
 
+    async def reviews(c: httpx.AsyncClient, done: int) -> dict | None:
+        """None: couldn't be read just now (the browser keeps what it has)."""
+        key = status_key()
+        if not key:
+            return NO_REVIEWS
+        try:
+            resp = await c.get("/api/review-items", params={"k": key})
+            if resp.status_code in (403, 404):   # 404: a status site from before this list
+                return NO_REVIEWS
+            resp.raise_for_status()
+            return review_pages(resp.json(), done)
+        except (httpx.HTTPError, ValueError):
+            return None
+
     @r.get("/pages")
-    async def pages(_s: dict = Depends(require_session)) -> dict:
+    async def pages(done: int = 5, _s: dict = Depends(require_session)) -> dict:
+        """The published pages, and for the owner his review pages
+        (``done``: how many of the settled ones)."""
+        async def no_reviews() -> dict:
+            return NO_REVIEWS
+
         try:
             async with httpx.AsyncClient(base_url=status_site_url, timeout=5) as c:
-                raw = (await c.get("/pages.json")).json()
+                # Household accounts don't get here (principals.HOUSEHOLD_ROUTES);
+                # should that ever change, the reviews still stay his.
+                listed, mine = await asyncio.gather(
+                    c.get("/pages.json"), no_reviews() if viewer_of(_s) else reviews(c, done))
+                raw = listed.json()
         except Exception:
-            return {"pages": [], "error": "status site unreachable"}
+            return {"pages": [], "reviews": NO_REVIEWS, "error": "status site unreachable"}
         if not isinstance(raw, list):
-            return {"pages": [], "error": "bad pages.json"}
+            return {"pages": [], "reviews": mine, "error": "bad pages.json"}
         vis = [{"slug": p["slug"], "title": p.get("title") or p["slug"]}
                for p in raw if isinstance(p, dict) and isinstance(p.get("slug"), str)
                and SLUG_RE.match(p["slug"]) and not p.get("hidden") and p["slug"] != "index"]
-        return {"pages": vis, "hidden": sum(1 for p in raw if isinstance(p, dict) and p.get("hidden"))}
+        return {"pages": vis, "reviews": mine, "hidden": sum(1 for p in raw if isinstance(p, dict) and p.get("hidden"))}
 
     @r.get("/page/{slug}")
     async def page(slug: str, _s: dict = Depends(require_session)) -> dict:

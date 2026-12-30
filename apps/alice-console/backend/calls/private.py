@@ -144,6 +144,12 @@ def surely_not(verdict: Any, person: str) -> bool:
     return v not in ("short", person) and not v.startswith("probably:")
 
 
+def somebody_else(verdict: Any, *people: str) -> bool:
+    """Is it the voice of another one she knows? Not being recognised proves nothing."""
+    v = str(verdict or "short")
+    return v not in ("short", "unknown", *people) and not v.startswith("probably:")
+
+
 class Texts:
     """What was texted before a call. Times are those of the clock, in seconds."""
 

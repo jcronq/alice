@@ -287,3 +287,73 @@ def test_activity_view_moves_stale_rows_to_stale_group():
     assert "worker vanished" in a["stale"][1]["stale_reason"] and "44d" in a["stale"][1]["stale_reason"]
     assert a["live"] == 1
     assert a["done_today"][0]["title"] == "Turn off email-code login"
+
+
+# ─── Review pages in the Pages menu ───
+
+ITEMS = [{"slug": f"old-{n}", "title": f"Old {n}", "state": "approved", "at": 1000 - n} for n in range(7)]
+ITEMS.insert(3, {"slug": "new-map", "title": "Look at the new map", "state": "waiting", "at": 998})
+
+
+@pytest.fixture
+def pages_client(monkeypatch, tmp_path):
+    site = {"items": httpx.Response(200, json={"items": ITEMS + [{"slug": "../x"}, "junk"]}), "asked": []}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/pages.json":
+            if site.get("down"):
+                raise httpx.ConnectError("down")
+            return httpx.Response(200, json=[{"slug": "engine", "title": "Engine"}])
+        site["asked"].append(req.url.params.get("k"))
+        if isinstance(site["items"], Exception):
+            raise site["items"]
+        return site["items"]
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(nav.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    who = {"role": "owner", "p": "jason"}
+    app = FastAPI()
+    app.include_router(nav.build_router(lambda: who, tmp_path, "http://status", lambda: site.get("key", "k1")))
+    c = TestClient(app)
+    c.site, c.who = site, who  # type: ignore[attr-defined]
+    return c
+
+
+def test_pages_carry_the_reviews_but_not_all_old_ones(pages_client):
+    d = pages_client.get("/api/nav/pages").json()
+    assert [p["slug"] for p in d["pages"]] == ["engine"]
+    assert [r["slug"] for r in d["reviews"]["waiting"]] == ["new-map"]
+    assert [r["slug"] for r in d["reviews"]["done"]] == [f"old-{n}" for n in range(5)]
+    assert d["reviews"]["done_total"] == 7
+    assert len(pages_client.get("/api/nav/pages?done=25").json()["reviews"]["done"]) == 7
+    assert pages_client.get("/api/nav/pages?done=-3").json()["reviews"]["done"] == []
+    assert pages_client.site["asked"] == ["k1"] * 3
+
+
+@pytest.mark.parametrize("answer, reviews", [
+    (httpx.Response(404, json={"error": "not found"}), nav.NO_REVIEWS),   # an older status site
+    (httpx.Response(500), None),
+    (httpx.Response(200, text="<html>"), None),
+    (httpx.ReadTimeout("slow"), None),
+])
+def test_pages_work_without_the_review_list(pages_client, answer, reviews):
+    pages_client.site["items"] = answer
+    d = pages_client.get("/api/nav/pages").json()
+    assert [p["slug"] for p in d["pages"]] == ["engine"] and d["reviews"] == reviews
+
+
+def test_pages_without_a_key_or_a_status_site(pages_client):
+    pages_client.site["key"] = ""
+    assert pages_client.get("/api/nav/pages").json()["reviews"] == nav.NO_REVIEWS
+    assert pages_client.site["asked"] == []
+    pages_client.site["down"] = True
+    d = pages_client.get("/api/nav/pages").json()
+    assert (d["pages"], d["reviews"], d["error"]) == ([], nav.NO_REVIEWS, "status site unreachable")
+
+
+def test_reviews_are_not_even_fetched_for_anybody_else(pages_client):
+    pages_client.who.update(role="household", p="sam")
+    r = pages_client.get("/api/nav/pages")
+    assert r.json()["reviews"] == nav.NO_REVIEWS and "new map" not in r.text
+    assert pages_client.site["asked"] == []
