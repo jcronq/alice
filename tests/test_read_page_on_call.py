@@ -131,7 +131,7 @@ def heard_now(c, pages, secs=0.25) -> str:
     return pages.says.asked[i] if 0 <= i < len(pages.says.asked) and abs(hz - 300 - 40 * i) < 8 else ""
 
 
-def place(tmp_path, name="page/boat-house"):
+def place(tmp_path, name="page/boat-house"):  # noqa: F811
     return Places(tmp_path / "audio" / "pages", "robin").get(name)
 
 
@@ -255,7 +255,7 @@ def test_what_she_sees_of_it_is_what_they_heard(house, hears, no_fillers, shop):
     run(go())
 
 
-def test_the_place_is_the_pages_own(house, shop, tmp_path):
+def test_the_place_is_the_pages_own(house, shop, tmp_path):  # noqa: F811
     """What the Read aloud button has kept counts here, and the other way round. After a change: the same sentence, else its section."""
     async def go():
         async with Desk(house) as d:
@@ -287,7 +287,7 @@ def test_the_place_is_the_pages_own(house, shop, tmp_path):
     run(go())
 
 
-def test_a_page_made_by_hand_and_its_end(house, shop, tmp_path):
+def test_a_page_made_by_hand_and_its_end(house, shop, tmp_path):  # noqa: F811
     async def go():
         async with Desk(house) as d:
             pages = await shop(d.h)
@@ -310,7 +310,7 @@ def test_a_page_made_by_hand_and_its_end(house, shop, tmp_path):
 # ── who may ──
 
 
-def test_only_pages_they_may_open(house, shop):
+def test_only_pages_they_may_open(house, shop):  # noqa: F811
     async def go():
         async with Desk(house) as d:
             pages = await shop(d.h)
@@ -382,7 +382,7 @@ def test_she_calls_and_go_starts_it(house, hears, no_fillers, shop):  # noqa: F8
 
 
 @pytest.mark.parametrize("page, why, items", [("the moon", "not_found", 0), ("map", "which", 2), ("tiny", "no_text", 0)])
-def test_their_phone_doesnt_ring_for_a_page_there_isnt(house, shop, page, why, items):
+def test_their_phone_doesnt_ring_for_a_page_there_isnt(house, shop, page, why, items):  # noqa: F811
     async def go():
         async with house as h:
             await shop(h)
