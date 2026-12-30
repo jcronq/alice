@@ -7,6 +7,7 @@ notes and messages are made up.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import pathlib
@@ -580,9 +581,9 @@ def test_somebody_who_joins_a_turn_closes_it(world):
     assert w.other == [None] and w.now.person == "friend"
     a, b = OtherPerson("a", frozenset({"1"})), OtherPerson("a", frozenset({"2"}))
     assert other_people.joined(a, b).files == {"1", "2"} and other_people.joined(a, None) is a
-    assert other_people.joined(a, OtherPerson("b", frozenset({"3"}))) is a
+    assert other_people.joined(a, OtherPerson("b", frozenset({"3"}))) == dataclasses.replace(a, mixed=True)
     peer = OtherPerson("peer", held=False)
-    assert other_people.joined(peer, a) is a is other_people.joined(a, peer)
+    assert other_people.joined(peer, a) == dataclasses.replace(a, mixed=True) == other_people.joined(a, peer)
 
 
 @pytest.mark.parametrize("lock", [True, False])
