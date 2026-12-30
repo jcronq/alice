@@ -12,6 +12,7 @@ Per-package documentation. One file per top-level package under `src/alice_*`. T
 - `public_alice.md` — a session of their own for each guest and group, walled off from the home admins' one, and the Signal door (off by default).
 - `other_people.md` — what a turn for somebody who isn't the owner may reach (off by default).
 - `note_owner.md` — whose a note is, where it was heard and how far out it may go: the fields, who sets them, how they get into the vault.
+- `file_lock.md` — a file goes over Signal to nobody but the owner without their yes to exactly that file (off by default).
 - `outbound_privacy.md` — the check on what Alice sends to others: rules, model, notices, limits.
 - `secrets.md` — keys and passwords for the server: how one gets there, who can read it, `alice-secret`.
 - `session_fork.md` — finished jobs and thoughts run in a copy of Alice's session (off): record, lock, restarts, what was measured.

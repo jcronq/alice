@@ -80,6 +80,9 @@ if [ "${SIGNAL_DOOR:-0}" = "1" ]; then
     rm -f /run/alice-door/signal-cli.sock
     AS=(s6-applyuidgid -u "$(id -u alice)" -g "$(id -g alice)" -G "$(id -g alice),4711")
     WAYS=(--socket /run/alice-door/signal-cli.sock)
+elif [ "${SIGNAL_FILE_LOCK:-0}" = "1" ]; then
+    echo "[signal-daemon] SIGNAL_FILE_LOCK=1 needs SIGNAL_DOOR=1 — not started" >> "$LOG_FILE"
+    exec sleep infinity
 fi
 
 exec "${AS[@]}" bash -c \

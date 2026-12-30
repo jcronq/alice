@@ -29,7 +29,7 @@ talking with you. Progress and results come back into the group with `hand_over`
 If she, or a job of hers, has looked into notes or private files for it, or if your order joined a conversation about something else, you see the exact words first, alone. **👍 on that message, or the word *yes*, sends them.** Anything else you write is an
 ordinary message: "shorter" gets you a new draft.
 
-Pictures and other files can't be handed over, only text.
+Pictures and other files can't be handed over, only text. Files that go out in other ways: [`file_lock.md`](file_lock.md).
 
 ## Where things are
 

@@ -15,6 +15,8 @@ Env:
   SIGNAL_DOOR            1: ask :mod:`.signal_door` before anything passes. The upstream is then signal-cli's
                          socket (``unix:/run/alice-door/signal-cli.sock``), which no other program can open.
   SIGNAL_DOOR_CALLS      with it, the socket for the console's calls, if there are any
+  SIGNAL_FILE_LOCK       1, with SIGNAL_DOOR: a file for anybody but the owner waits for his yes (:mod:`.file_lock`)
+  SIGNAL_FILE_LOCK_OWNER his number and his Signal account id, with a comma between
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
 from alice_speaking import signal_outbound
-from alice_speaking.infra import signal_door
+from alice_speaking.infra import file_lock, signal_door
 
 log = logging.getLogger("signal_outbound_proxy")
 
@@ -63,7 +65,9 @@ def build_app(
     *,
     transport: Optional[httpx.AsyncBaseTransport] = None,
     door: Optional[signal_door.Door] = None,
+    files: Optional[file_lock.FileLock] = None,
 ) -> Starlette:
+    assert files is None or door is not None, "the file lock stands in the door"
     socket = upstream.removeprefix("unix:") if upstream.startswith("unix:") else ""
     client = httpx.AsyncClient(
         base_url="http://signal-cli" if socket else upstream,
@@ -92,6 +96,24 @@ def build_app(
         except Exception:  # noqa: BLE001 — capture must never break sends
             log.exception("outbound capture failed")
 
+    async def forward(call: dict) -> dict:
+        if socket:
+            return await signal_door.over_socket(socket, call, *((600.0,) if call.get("id") == file_lock.RPC_ID else ()))
+        return (await client.post("/api/v1/rpc", json=call)).json()
+
+    async def of_the_lock(call: dict) -> dict:
+        """What the file lock sends by itself: the question, and the file after the yes."""
+        got = None
+        try:
+            got = await forward(call)
+            return got
+        finally:
+            _capture(json.dumps({**call, "params": {**call.get("params", {}), "attachments": [""] * len(call.get("params", {}).get("attachments", ()))}}).encode(),
+                     json.dumps(got).encode(), None)
+
+    if files is not None:
+        files.forward = of_the_lock
+
     async def through_the_door(request: Request, raw: bytes) -> Response:
         """Asked first, then sent on as it was understood here."""
         assert door is not None
@@ -112,11 +134,11 @@ def build_app(
         else:
             answers = []
             for call in calls:
+                if files is not None and (stopped := await files.stops(call)) is not None:
+                    answers.append(stopped)
+                    continue
                 try:
-                    if socket:
-                        answers.append(await signal_door.over_socket(socket, call))
-                    else:
-                        answers.append((await client.post("/api/v1/rpc", json=call)).json())
+                    answers.append(await forward(call))
                 except (OSError, httpx.HTTPError, ValueError, TimeoutError) as exc:
                     _capture(raw, None, who)
                     return Response(f"signal-cli upstream error: {type(exc).__name__}", status_code=502)
@@ -170,18 +192,24 @@ def build_app(
     return app
 
 
-def _with_calls(calls: signal_door.CallsSocket):
+def _beside(calls: Optional[signal_door.CallsSocket], files: Optional[file_lock.FileLock], socket: str):
+    """What runs as long as the proxy does: the socket for calls, and listening for the owner's yes."""
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
-        for _ in range(60):                    # signal-cli takes a moment
+        listening = [asyncio.create_task(t) for t in (files.listen(socket), files.watch())] if files is not None else []
+        server = None
+        for _ in range(60 if calls is not None else 0):    # signal-cli takes a moment
             with contextlib.suppress(OSError):
                 server = await calls.serve()
                 break
             await asyncio.sleep(1)
-        else:
+        if calls is not None and server is None:
             raise RuntimeError("the socket for calls can't be made")
         yield
-        server.close()
+        if server is not None:
+            server.close()
+        for t in listening:
+            t.cancel()
 
     return lifespan
 
@@ -206,10 +234,23 @@ def main() -> None:
         door = signal_door.Door(mind, signal_door.take_key(), lambda **kw: log.warning("door: %s", json.dumps(kw)))
         if door._key is None:
             log.error("the Signal door has no key: with the wall on, not even the daemon gets a message to anybody else through")
-    app = build_app(upstream, log_path, door=door)
-    if door is not None and (calls := os.environ.get("SIGNAL_DOOR_CALLS")) and upstream.startswith("unix:"):
-        socket_for_calls = signal_door.CallsSocket(door, calls, upstream.removeprefix("unix:"))
-        app.router.lifespan_context = _with_calls(socket_for_calls)
+    files = None
+    if os.environ.get("SIGNAL_FILE_LOCK") == "1":
+        if door is None or not upstream.startswith("unix:"):
+            raise SystemExit("SIGNAL_FILE_LOCK=1 needs SIGNAL_DOOR=1")
+        try:
+            from core import approvals              # the yes in the app; Signal is enough without it
+            box = approvals.at()
+        except Exception as exc:  # noqa: BLE001
+            log.info("no questions in the app: %s", type(exc).__name__)
+            box = None
+        files = file_lock.FileLock(os.environ.get("SIGNAL_FILE_LOCK_OWNER", "").split(","), door.name_of, box=box)
+    app = build_app(upstream, log_path, door=door, files=files)
+    if door is not None and upstream.startswith("unix:"):
+        socket = upstream.removeprefix("unix:")
+        calls = os.environ.get("SIGNAL_DOOR_CALLS")
+        for_calls = signal_door.CallsSocket(door, calls, socket, always=files is not None) if calls else None
+        app.router.lifespan_context = _beside(for_calls, files, socket)
     uvicorn.run(
         app,
         host=host or "0.0.0.0",

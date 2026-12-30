@@ -120,6 +120,12 @@ class Door:
             return "only home admins can be written to from here"
         return ""
 
+    def name_of(self, address: str) -> str:
+        """What somebody is called: in the record of people, else in ``ALLOWED_SENDERS``."""
+        who = self._people.person_of("signal", address)
+        listed = dict(pair.split(":", 1) for pair in os.environ.get("ALLOWED_SENDERS", "").split(",") if ":" in pair)
+        return (who.person.name if who.person else "") or {k.strip(): v.strip() for k, v in listed.items()}.get(address, "")
+
     def _home(self, address: str) -> bool:
         who = self._people.person_of("signal", address)
         return self._people.mode == people.ON and not who.blocked and not who.as_agent and (who.is_owner or people.is_home_admin(who))
@@ -170,8 +176,9 @@ async def over_socket(path: str, call: dict[str, Any], seconds: float = 60.0) ->
 class CallsSocket:
     """The console's socket for calls, in front of signal-cli's: only what is about calls, and calls to home admins only."""
 
-    def __init__(self, door: Door, path: str, upstream: str) -> None:
-        self._door, self._path, self._upstream = door, path, upstream
+    def __init__(self, door: Door, path: str, upstream: str, *, always: bool = False) -> None:
+        """``always``: nothing but calls, whatever the wall is on (the file lock)."""
+        self._door, self._path, self._upstream, self._always = door, path, upstream, always
 
     async def serve(self) -> asyncio.AbstractServer:
         pathlib.Path(self._path).unlink(missing_ok=True)
@@ -180,12 +187,11 @@ class CallsSocket:
         return server
 
     def _refuses(self, call: Any) -> str:
-        if self._door.mode != "on":
-            return ""
+        on = self._door.mode == "on"
         method = call.get("method") if isinstance(call, dict) else None
-        if method not in CALLS:
+        if (on or self._always) and method not in CALLS:
             return "this socket is for calls"
-        if method == "startCall":
+        if on and method == "startCall":
             to = (call.get("params") or {}).get("recipient")
             to = to if isinstance(to, list) else [to]
             if set(call["params"]) - {"recipient", "account"} or not to or not all(isinstance(x, str) and self._door._home(x) for x in to):

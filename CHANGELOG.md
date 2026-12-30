@@ -37,6 +37,7 @@ features, and the first one when an update needs real work from you.
   See `docs/components/subject_agents.md`.
 - **Prepared, and off:** Public Alice. Guests and groups get sessions of their own that know nothing of your home, and the one you talk with can write to nobody but
   home admins. What you ask for in a group is still done, and answered there. See `docs/components/public_alice.md`.
+- **Prepared, and off:** a lock on files. Alice can't send a file over Signal to anybody but you until you have seen it and said yes to it. See `docs/components/file_lock.md`.
 
 ### What's new
 

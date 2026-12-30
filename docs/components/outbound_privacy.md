@@ -23,7 +23,8 @@ context when she writes in a group. Code: `src/alice_speaking/outbound_privacy/`
    three failures in a row the owner hears about it, once.
 
 A file goes to a group only in an owner's turn, if somebody there asked for it, or if it
-was posted there. The model sees a file's name, not what is in it.
+was posted there. The model sees a file's name, not what is in it. With the [lock on files](file_lock.md) on, it also needs the owner's yes
+to exactly that file, whoever sends it.
 
 ## What the owner is told
 

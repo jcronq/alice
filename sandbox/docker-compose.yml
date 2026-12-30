@@ -68,6 +68,10 @@ services:
       # "1" → the Signal door (docs/components/public_alice.md): nothing but that proxy reaches signal-cli,
       # and it asks who may be written to. Needs SIGNAL_OUTBOUND_PROXY=1.
       SIGNAL_DOOR: "${SIGNAL_DOOR:-0}"
+      # "1" → a file for anybody but the owner waits for their yes (docs/components/file_lock.md). Needs SIGNAL_DOOR=1.
+      # The owner: their Signal number and account id, with a comma between.
+      SIGNAL_FILE_LOCK: "${SIGNAL_FILE_LOCK:-0}"
+      SIGNAL_FILE_LOCK_OWNER: "${SIGNAL_FILE_LOCK_OWNER:-}"
       STATE_DIR: "/state/worker"
       TZ: "${ALICE_TZ:-America/New_York}"
       PATH: "/home/alice/alice-tools/bin:/home/alice/alice/bin:/home/alice/.local/bin:/usr/local/bin:/usr/bin:/bin"
