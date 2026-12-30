@@ -37,14 +37,11 @@ from indexer import build_index
 # ---------- fixtures ----------
 
 
-# The tests read the real schema pack from the repo — it lives in the
-# alice-mind vault at ~/alice-mind/config/typed_edges_schema.yaml, which
-# is what the memory worker uses in production. Copying it into a
-# textwrap.dedent string here would require correctly escaping four
-# levels of backslashes (Python source → Python string → YAML → regex),
-# which is more error-prone than reading the source of truth.
-_REPO_SCHEMA = pathlib.Path.home() / "alice-mind" / "config" / "typed_edges_schema.yaml"
-SCHEMA_YAML = _REPO_SCHEMA.read_text(encoding="utf-8") if _REPO_SCHEMA.exists() else ""
+# A file of our own, not the live mind's config: that one changes without the
+# tests, and isn't there at all in CI.
+SCHEMA_YAML = (
+    pathlib.Path(__file__).parent / "fixtures" / "typed_edges_schema.yaml"
+).read_text(encoding="utf-8")
 
 
 @pytest.fixture
@@ -56,8 +53,6 @@ def mind(tmp_path: pathlib.Path) -> pathlib.Path:
     (tmp_path / "cortex-memory" / "dailies").mkdir(parents=True)
     (tmp_path / "inner" / "state").mkdir(parents=True)
     (tmp_path / "config").mkdir(parents=True)
-    if not SCHEMA_YAML:
-        pytest.skip("schema pack not present at ~/alice-mind/config/typed_edges_schema.yaml")
     (tmp_path / "config" / "typed_edges_schema.yaml").write_text(
         SCHEMA_YAML, encoding="utf-8"
     )
@@ -163,11 +158,14 @@ def test_cites_edge_extracted(mind: pathlib.Path) -> None:
         "degradation-api",
         "The migration path was validated by [[graduated-response]] before merge.",
     )
+    # Building the index extracts too, where it finds a pack; the edges are to be
+    # this call's.
+    schema = (mind / "config" / "typed_edges_schema.yaml").rename(mind / "pack.yaml")
     db = _build_db(mind)
     report = pe.extract_all(
         mind / "cortex-memory",
         db,
-        mind / "config" / "typed_edges_schema.yaml",
+        schema,
         mind / "config" / "typed_edges_state.json",
     )
     conn = sqlite3.connect(str(db))
@@ -335,7 +333,8 @@ def test_redos_budget_bounded(mind: pathlib.Path, tmp_path: pathlib.Path) -> Non
     )
     _drop_note(mind, "projects", "cozyhem", "cozyhem project")
     # Body includes a wikilink so extraction finds a mention to process.
-    body = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa mentions [[cozyhem]] here."
+    # 22 letters: 4 million steps, far over the budget of 1 ms. 28 took 18 s.
+    body = "aaaaaaaaaaaaaaaaaaaaaa mentions [[cozyhem]] here."
     _drop_note(mind, "people", "jason", body)
     db = _build_db(mind)
     # Should not raise.

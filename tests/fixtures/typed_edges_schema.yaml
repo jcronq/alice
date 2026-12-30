@@ -1,0 +1,42 @@
+# A typed-edge schema pack for tests/test_predicate_extraction.py: version 3, the one its
+# assertions were written against. A mind has its own in config/, and may change it.
+schema_version: 3
+
+# Declaration order is the conflict resolution mechanism.
+# First regex to match the context window wins.
+# Each regex is anchored to capture [[slug]] from the wikilink syntax.
+
+# Regex ReDoS guard: cumulative budget per note = 50ms.
+# If the budget is exhausted, remaining patterns are skipped.
+regex_budget_ms: 50
+
+# Short entity names (< 4 chars) are ignored unless the slug
+# exists as a real note in the vault. Prevents false positives
+# on tokens like "AI", "YC", "X", "IBM".
+min_name_length: 4
+
+# Tokens that are almost never intentional wikilink targets
+# when they appear in body text. Suppressed at extraction time
+# unless the corresponding slug exists as a vault note.
+ignore_list:
+  - AI
+  - YC
+  - AWS
+  - IBM
+  - GitHub
+
+link_types:
+  - name: cites
+    description: "Note cites another note for a claim or fact"
+    regex: "(?:^|(?<= ))(?:validated by|sourced from|source:|derived from|based on) ?`?\\[\\[([\\w-]+)\\]\\]`?"
+    target_types: []
+
+  - name: contributes_to
+    description: "Note contributes to/extends another note"
+    regex: "(?:^|(?<= ))(?:contribut(?:es|ing)? to|help(?:ed|ing) with|work(?:ed|ing) on|worked with) ?`?\\[\\[([\\w-]+)\\]\\]`?"
+    target_types: []
+
+  - name: connects_to
+    description: "Note connects to/relates to another note"
+    regex: "(?:^|(?<= ))(?:connects? to|talks? to|communicates? with) ?`?\\[\\[([\\w-]+)\\]\\]`?"
+    target_types: []
