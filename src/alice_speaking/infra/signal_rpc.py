@@ -23,6 +23,8 @@ from typing import Any, AsyncIterator, Optional
 
 import httpx
 
+from ..secret_gate import Receipt, SecretGate, blank_line, lock_log
+
 
 log = logging.getLogger(__name__)
 
@@ -132,6 +134,9 @@ class SignalEnvelope:
     # The message is its text and nothing else: no reply to something, no
     # attachment, mention, sticker or anything signal-cli may add one day.
     plain: bool = False
+    # Set when this was a secret for the server: ``body`` then says only that
+    # one came (:mod:`alice_speaking.secret_gate`).
+    secret: Optional[Receipt] = None
 
 
 def _group_target(recipient: str) -> Optional[str]:
@@ -184,6 +189,8 @@ class SignalRPC:
         )
         self.log_path = log_path
         self.offset_path = offset_path
+        # Takes secrets out of the log before anything else sees them.
+        self.secret_gate: Optional[SecretGate] = None
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=3, read=10, write=10, pool=10)
         )
@@ -380,10 +387,9 @@ class SignalRPC:
             return False
         if env.reaction is not None:
             return True  # never answered with a reaction, so it can't loop
-        for sent_at, text in self._sent_texts:
-            if now - sent_at <= _SELF_SENT_TEXT_WINDOW_S and text == env.body:
-                log.info("note-to-self: dropping echo of our own text (ts=%s)", env.timestamp)
-                return False
+        if self._sent_lately(env.body, now):
+            log.info("note-to-self: dropping echo of our own text (ts=%s)", env.timestamp)
+            return False
         if env.timestamp in self._seen_self_ts:
             log.info("note-to-self: dropping duplicate (ts=%s)", env.timestamp)
             return False
@@ -399,6 +405,21 @@ class SignalRPC:
         self._accepted_at.append(now)
         self._seen_self_ts.append(env.timestamp)
         return True
+
+    def _sent_lately(self, body: Any, now: float) -> bool:
+        return any(
+            now - sent_at <= _SELF_SENT_TEXT_WINDOW_S and text == body
+            for sent_at, text in self._sent_texts
+        )
+
+    def _own_note(self, env: dict, sent: dict) -> bool:
+        """Is this copy of a sent message a note the owner wrote to himself?"""
+        return (
+            self.note_to_self
+            and _is_note_to_self(env, sent, self.account)
+            and sent.get("timestamp") not in self._sent_ts
+            and not self._sent_lately(sent.get("message"), time.monotonic())
+        )
 
     async def list_groups(self) -> list[dict]:
         """signal-cli ``listGroups`` (id, name, members, ...). Raises on
@@ -473,6 +494,8 @@ class SignalRPC:
         # If the log isn't there yet, wait patiently — daemon may still be warming up.
         while not self.log_path.exists():
             await asyncio.sleep(0.5)
+        if self.secret_gate is not None:
+            lock_log(self.log_path)
 
         # Reset if saved offset overshoots (log was truncated since last run).
         if current > self.log_path.stat().st_size:
@@ -499,16 +522,54 @@ class SignalRPC:
                 f.seek(current)
                 buf = f.read(size - current)
 
-            current = size
+            whole = _whole_lines(buf)
+            if not whole:
+                await asyncio.sleep(0.2)
+                continue
+            # Before the offset is saved: after a crash the lines come again.
+            lines, at = [], current
+            for raw in whole.split(b"\n"):
+                lines.append(self._screen(raw, at))
+                at += len(raw) + 1
+            current += len(whole)
             self._save_offset(current)
 
-            for line in buf.decode("utf-8", errors="replace").splitlines():
-                line = line.strip()
+            for line in lines:
                 if line:
                     yield line
 
+    def _screen(self, raw: bytes, at: int) -> str:
+        """One line of the log, which begins at byte ``at``. A secret in it is
+        put away, and overwritten in the log, before anybody else sees it."""
+        line = raw.decode("utf-8", errors="replace").strip()
+        gate = self.secret_gate
+        found = gate and gate.screen(
+            line, attachments_dir=DEFAULT_ATTACHMENTS_DIR, note_to_self=self._own_note
+        )
+        if not found:
+            return line
+        if not blank_line(self.log_path, at, raw, _dump(found.data).encode("utf-8", "replace")):
+            if found.receipt is not None:
+                found.receipt["leftover"] = True
+        return _dump(found.data)
+
 
 # -- module-level helpers (testable in isolation) ------------------------------
+
+
+def _dump(data: dict) -> str:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def _whole_lines(buf: bytes) -> bytes:
+    """``buf`` up to the end of its last whole line. signal-cli may be in the
+    middle of writing one; the rest is read next time."""
+    end = buf.rfind(b"\n") + 1
+    if end < len(buf):
+        with contextlib.suppress(ValueError):
+            json.loads(buf[end:])
+            return buf
+    return buf[:end]
 
 
 def _response_timestamp(resp: Any) -> Optional[int]:
@@ -589,6 +650,9 @@ def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[Sig
             return None
         data_msg = {k: data_msg.get(k) for k in ("groupInfo", "groupV2")}
     body = data_msg.get("message") or ""
+    secret = Receipt.read(data_msg.get("secret"))
+    if secret is not None and ts is not None:
+        body = secret.for_alice(int(ts))
     attachments = _parse_attachments(data_msg.get("attachments") or [])
     if not source or ts is None:
         return None
@@ -614,6 +678,7 @@ def _parse_envelope(line: str, *, account: Optional[str] = None) -> Optional[Sig
         group_name=_group_name(data_msg) if group_id else "",
         reaction=reaction,
         plain=bool(body) and not {k for k, v in data_msg.items() if v} - _PLAIN_MESSAGE,
+        secret=secret,
     )
 
 

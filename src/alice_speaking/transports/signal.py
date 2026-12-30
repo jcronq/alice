@@ -823,6 +823,10 @@ class SignalTransport:
                 continue
             ctx.dedup.mark(env.timestamp)
             sender_name = ctx.address_book.display_name_for("signal", env.source)
+            if getattr(env, "secret", None) is not None:
+                task = asyncio.create_task(self._confirm_secret(ctx, env), name="sig-secret")
+                self._ack_tasks.add(task)
+                task.add_done_callback(self._ack_tasks.discard)
             # Sender-based dispatch fork — if a forward rule covers
             # this sender, POST the envelope to a peer Alice via A2A
             # JSON-RPC and skip the local inbox entirely. Forwarding
@@ -880,6 +884,31 @@ class SignalTransport:
                     )
                 continue
             await self._inbox.put(event)
+
+    async def _confirm_secret(self, ctx: DaemonContext, env: SignalEnvelope) -> None:
+        """Tell the owner what became of the secret he sent: a fixed line, no
+        turn needed. The turn that follows only learns that one came."""
+        receipt = env.secret
+        assert receipt is not None
+        told = False
+        for wait in (1.0, 5.0, None):
+            try:
+                await self._signal.send(env.source, receipt.for_owner())
+                told = True
+                break
+            except Exception as exc:  # noqa: BLE001
+                log.warning("secret: he couldn't be told: %s", type(exc).__name__)
+                if wait is not None:
+                    await asyncio.sleep(wait)
+        with contextlib.suppress(Exception):
+            ctx.events.emit(
+                "signal_secret",
+                outcome=receipt.outcome,
+                name=receipt.name,
+                chars=receipt.chars,
+                leftover=receipt.leftover,
+                told=told,
+            )
 
     def _route_group_envelope(
         self, ctx: DaemonContext, env: SignalEnvelope
