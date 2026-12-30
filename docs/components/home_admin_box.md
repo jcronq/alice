@@ -131,6 +131,8 @@ Measured against what such a turn can do without the room.
 | C6 | Jobs of such turns aren't put on the task board by themselves | a line in the code, once it is decided whose board that is |
 | C7 | Without the kernel's box (another kernel, another machine) such a turn has no commands at all | an open shell would be the other way |
 | C8 | A voice of theirs, recognised at the owner's console, gets a room and can't write in his chat; one recognised wrongly gets it too | go by the account there; then whoever sits at his console has his rights |
+| C9 | When a conversation in which both home admins have spoken goes quiet, or one with somebody unknown in it, Alice notes nothing from it by herself; from one of a single person she does | a room for each of them in turn |
+| C10 | An answer of a subject agent for them, and what a restart cut off, come one after the other in the main conversation, not beside it in a copy | keep whose it is with the copy's record |
 
 ## What it doesn't stop
 
