@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from .transports.discord import DiscordTransport
     from .transports.gmail import GmailTransport
 
+from core import people as people_module
 from core.config.auth import ensure_auth_env
 from core.config.model_aliases import CLAUDE_BACKENDS, resolve_model
 from core.kernel import KernelSpec, make_kernel
@@ -341,6 +342,9 @@ class SpeakingDaemon:
             fallback_cli_uid=os.getuid(),
             personae=self._personae,
         )
+        self.address_book.people = people_module.at(cfg.mind_dir)
+        self.address_book.people.on_difference = self._people_differ
+        self._people_version = self.address_book.people.version
         # Signal is opt-in. Without SIGNAL_ACCOUNT in alice.env we skip the
         # transport entirely and let CLI / Discord (if configured) carry
         # conversation. The daemon still runs.
@@ -1356,7 +1360,7 @@ class SpeakingDaemon:
             activity = other_people_module.needed(
                 tool, given, cwd=cwd, mind=self.cfg.mind_dir, files=other.files
             )
-            if not activity or other_people_module.may(other.person, activity):
+            if not activity or other_people_module.may(other, activity, self.address_book.people):
                 return ""
         except Exception:  # noqa: BLE001 — a broken rule is a closed one
             log.exception("the check for other people's turns failed")
@@ -1955,8 +1959,30 @@ class SpeakingDaemon:
         the deferral hook lives there.
         """
         self._maybe_reload_config()
+        self._maybe_people_changed()
         if self.compaction.should_run(event):
             await self.compaction.run(_dispatch_module.DaemonContext(self))
+
+    def _people_differ(self, place: str, old: Any, new: Any) -> None:
+        """The people file is on ``compare`` and says something else than the lists. No words, no addresses."""
+        def plain(x: Any) -> Any:
+            return sorted(x) if isinstance(x, (set, frozenset)) else x
+
+        events = getattr(self, "events", None)
+        if events is not None:
+            events.emit("people_differ", place=place, old=plain(old), by_record=plain(new))
+
+    def _maybe_people_changed(self) -> None:
+        """The console has a list of who may call, and one of who may write by program."""
+        people = getattr(getattr(self, "address_book", None), "people", None)
+        if people is None or people.version == getattr(self, "_people_version", None):
+            return
+        self._people_version = people.version
+        if people.mode == people_module.ON and os.access(people.path, os.W_OK):
+            log.error("people: the file is on and can be written from here. Mount its folder read-only (docs/components/people.md)")
+        for told in (getattr(self, "_calls", None), getattr(self, "_text_talks", None)):
+            if told is not None:
+                told.write_policy()
 
     def _maybe_reload_config(self) -> None:
         """Reload alice.config.json if it has changed on disk.
@@ -2688,6 +2714,8 @@ class SpeakingDaemon:
                 self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
             )
         tool_input, cwd = input_data.get("tool_input"), input_data.get("cwd")
+        if not refusal:
+            refusal = other_people_module.refuse_people_file(self, tool_name, tool_input, cwd)
         if not refusal:
             refusal = private_notes_module.check(self, tool_name, tool_input, cwd)
         # What was said in private may be noted, but not put where others see it.
@@ -3487,8 +3515,10 @@ class SpeakingDaemon:
     # Background-worker steering (mcp__alice__steer_worker / list_workers)
 
     async def _job_pretooluse_hook(self, input_data: dict[str, Any], _tool_use_id: Optional[str], _context: Any) -> dict[str, Any]:
-        """A job may not move a note further out either."""
+        """A job may not move a note further out either, nor change who may do what."""
         why = note_owner_module.refuse_widening(
+            self, input_data.get("tool_name") or "", input_data.get("tool_input"), input_data.get("cwd")
+        ) or other_people_module.refuse_people_file(
             self, input_data.get("tool_name") or "", input_data.get("tool_input"), input_data.get("cwd")
         )
         return {

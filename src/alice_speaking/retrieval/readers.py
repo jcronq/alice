@@ -43,8 +43,16 @@ def with_reader(readers: Readers, *more: str) -> Readers:
 
 def ring_of(person: str, *, speaking: Mapping[str, Any], book: Any, owner: str) -> str:
     """The name of this person's ring, "" for none."""
-    if person == ANYBODY:
-        return ""
+    old = "" if person == ANYBODY else _listed_ring(person, speaking=speaking, book=book, owner=owner)
+    people = getattr(book, "people", None)
+    if people is None or person == ANYBODY:
+        return old
+    outermost = rings()[-1].name                    # the same as none
+    got = people.settle("a ring", old or outermost, lambda: checked_ring(people.by_id(person).ring) or outermost, outermost)
+    return "" if got == outermost else got
+
+
+def _listed_ring(person: str, *, speaking: Mapping[str, Any], book: Any, owner: str) -> str:
     listed = speaking.get("people_rings")
     if isinstance(listed, Mapping) and person in listed:
         if not (ring := checked_ring(listed[person])):
@@ -55,7 +63,7 @@ def ring_of(person: str, *, speaking: Mapping[str, Any], book: Any, owner: str) 
         return checked_ring(HOUSE)
     record = book.lookup_by_id(person) if book is not None else None
     meant = record.acts_on_behalf_of if record is not None else None       # an agent has the ring of whom it acts for
-    return ring_of(meant, speaking=speaking, book=None, owner=owner) if meant else ""
+    return _listed_ring(meant, speaking=speaking, book=None, owner=owner) if meant else ""
 
 
 @dataclass

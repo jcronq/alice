@@ -66,21 +66,7 @@ def register(app: FastAPI, m: ModuleType) -> None:
         return s
 
     async def change(request: Request, s: dict[str, Any], do: Callable[[SecretStore, dict], dict], *, fresh: bool = True) -> dict:
-        if not m._session_transport_ok(request):
-            raise HTTPException(403, f"This needs https. Open {security.HOME_URL}")
-        # The middleware has compared Origin with Host. Here it has to be there.
-        if not request.headers.get("origin") or request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
-            raise HTTPException(403, "cross-origin request refused")
-        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-            raise HTTPException(415, "JSON only")
-        if fresh:
-            security.require_fresh(s)
-        try:
-            body = await request.json()
-        except ValueError:
-            body = None
-        if not isinstance(body, dict):
-            raise HTTPException(400, "bad request")
+        body = await security.from_this_page(m, request, s, fresh=fresh)
         try:
             return await run_in_threadpool(do, SecretStore(secret_store.folder()), body)
         except secret_services.Refused as e:

@@ -62,6 +62,7 @@ class Ring:
     name: str
     who: str = ""
     examples: tuple[str, ...] = ()
+    also: tuple[str, ...] = ()
 
 
 @functools.cache
@@ -70,7 +71,8 @@ def _rings_file() -> tuple[tuple[Ring, ...], str]:
 
     try:
         doc = yaml.safe_load(RINGS_FILE.read_text(encoding="utf-8"))
-        rings = tuple(Ring(str(r["name"]), str(r["who"]), tuple(map(str, r["examples"]))) for r in doc["rings"])
+        rings = tuple(Ring(str(r["name"]), str(r["who"]), tuple(map(str, r["examples"])), tuple(map(str, r.get("also", ()))))
+                      for r in doc["rings"])
         names = [r.name for r in rings]
         if rings and doc["nobody_told"] in names and len(set(names)) == len(names):
             return rings, doc["nobody_told"]
@@ -92,7 +94,7 @@ def _names() -> list[str]:
 def checked_ring(raw: Any) -> str:
     """``raw`` if it is a ring, else "" (the default then holds: :attr:`NoteFields.effective_ring`)."""
     name = raw.strip().lower() if isinstance(raw, str) else ""
-    return name if name in _names() else ""
+    return next((r.name for r in rings() if name == r.name or name in r.also), "")
 
 
 def innermost(*names: str) -> str:
@@ -314,6 +316,7 @@ def owner_names(mind: pathlib.Path) -> frozenset[str]:
     told; the owner is then named like everybody else."""
     import yaml
 
+    from core import people as people_file
     from core.config import personae
 
     try:
@@ -321,13 +324,15 @@ def owner_names(mind: pathlib.Path) -> frozenset[str]:
     except (OSError, ValueError):
         return frozenset()
     names = {name}
+    record = people_file.at(mind)
     try:
         people = (yaml.safe_load((mind / "config" / "principals.yaml").read_text()) or {}).get("principals") or {}
         names |= {str(pid).lower() for pid, who in people.items()
                   if name in (str(pid).lower(), str((who or {}).get("display_name") or "").strip().lower())}
     except (OSError, yaml.YAMLError, AttributeError):
         pass
-    return frozenset(names)
+    owner = record.record.people.get(record.record.owner)
+    return record.settle("who isn't named in notes", frozenset(names), lambda: frozenset({owner.id, owner.name.lower()}), frozenset())
 
 
 _SOMEBODY = "somebody unknown"

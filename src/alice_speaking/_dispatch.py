@@ -451,9 +451,9 @@ def _retire_mid_turn(ctx: DaemonContext) -> None:
 
 def _from_owner(ctx: DaemonContext, transport: str, native_id: str) -> bool:
     """True when ``native_id`` is the owner, going by the address book."""
-    if transport in ("ws", "viewer-chat"):
-        return True  # the owner's own token or socket: nobody else gets in
     try:
+        if transport in ("ws", "viewer-chat"):
+            return cue_query.owners_only(ctx, transport, native_id)  # the owner's own token or socket
         book = ctx.address_book
         owner = signal_group.owner_principal_id(book, ctx._personae.user.name)
         sender = book.lookup_by_native(transport, native_id)
@@ -463,7 +463,8 @@ def _from_owner(ctx: DaemonContext, transport: str, native_id: str) -> bool:
             return True
         # On this machine an agent types for the owner.
         behalf = sender.acts_on_behalf_of if transport == "cli" else None
-        return bool(behalf) and signal_group.owner_principal_id(book, behalf) == owner
+        meant = book.lookup_by_id(behalf) if behalf else None
+        return meant is not None and meant.id == owner
     except Exception:  # noqa: BLE001 — unsure means no
         log.debug("sender check failed", exc_info=True)
         return False

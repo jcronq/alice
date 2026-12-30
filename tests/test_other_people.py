@@ -339,7 +339,7 @@ def test_the_tools_that_give_her_notes_away(world, tool):
 
 def test_one_place_for_permissions(world, monkeypatch):
     w = world(True)
-    monkeypatch.setattr(other_people, "may", lambda person, activity: (person, activity) == ("friend", SERVER))
+    monkeypatch.setattr(other_people, "may", lambda other, activity, people: (other.person, activity) == ("friend", SERVER))
     by_signal(w, FRIEND)
     assert w.got["Bash"] == "" and w.got["Read"]
 

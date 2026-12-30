@@ -91,6 +91,11 @@ ALLOWLIST_FILES: frozenset[str] = frozenset(
         "alice_speaking/outbound_privacy/judge.py",
         "alice_speaking/outbound_privacy/sources.py",
         "eval/outbound_privacy.py",
+        # The record of the people: "owner" is a key of its file and a role in it,
+        # and a word in what its tool prints. The person's name comes from the file.
+        "core/people/edit.py",
+        "core/people/from_lists.py",
+        "core/people/record.py",
     }
 )
 
