@@ -1717,6 +1717,40 @@ table.channels-table select {
 .talk-reveal p { margin: 0.6rem 0 0; }
 .review-box label { display: block; margin: 0.9rem 0 0.3rem; }
 .review-box textarea { width: 100%; min-height: 4.5rem; padding: 0.6rem; font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
+/* Many files, a verdict for each (review.js, each.txt). */
+.each-card { border: 1px solid var(--border); border-radius: 8px; padding: 0.8rem 1rem; scroll-margin-top: 4rem; }
+.each-head, .each-grouphead, .each-steps { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.review-page .each-name { margin: 0; }
+.each-name .dim { font-weight: 400; }
+.each-left { flex: none; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.each-card progress { display: block; width: 100%; height: 6px; margin: 0.5rem 0 0.9rem; appearance: none; border: 0; border-radius: 3px; overflow: hidden; background: var(--bg-elev-2); }
+.each-card progress::-webkit-progress-bar { background: var(--bg-elev-2); }
+.each-card progress::-webkit-progress-value { background: var(--accent); }
+.each-card progress::-moz-progress-bar { background: var(--accent); }
+.each-stage .review-file { margin: 0; }
+.each-stage .review-file img, .each-stage .review-file video { max-height: 50vh; margin: 0 auto; }
+.each-card audio { width: 100%; height: 44px; margin-top: 0.6rem; }
+.each-play { width: 100%; min-height: 68px; font-size: 1.15rem; }
+.each-play.on { background: var(--accent-soft); color: var(--accent); }
+.each-question { margin: 0.8rem 0 0; }
+.each-verdicts { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.8rem 0; }
+.each-verdicts .review-btn { flex: 1 1 5rem; min-height: 60px; padding: 0.5rem; }
+.each-card label { display: block; margin-bottom: 0.3rem; font-size: 0.9rem; color: var(--text-muted); }
+.each-card input { width: 100%; min-height: 44px; padding: 0.4rem 0.6rem; font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
+.each-steps .btn-link, .each-grouphead .btn-link, .each-now .btn-link { min-height: 44px; min-width: 44px; color: var(--accent); }
+.each-steps .btn-link:disabled { opacity: 0.4; cursor: default; }
+.each-last { margin: 0; min-height: 1.6em; text-align: center; }
+.each-all summary { min-height: 44px; display: list-item; padding: 0.6rem 0; color: var(--accent); cursor: pointer; }
+.each-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(5rem, 1fr)); gap: 0.4rem; }
+.each-cell { min-height: 48px; padding: 0.2rem; font: inherit; font-size: 0.9rem; line-height: 1.3; color: var(--text); background: transparent; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.each-cell small { display: block; font-size: 0.75rem; color: var(--text-muted); }
+.each-cell.done, .each-cell[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-dim); }
+.each-cell[aria-pressed="true"] { border-color: var(--accent); font-weight: 600; }
+.each-cell[aria-current="true"], .each-cell.now { outline: 2px solid var(--accent); outline-offset: 1px; }
+.each-grouphead h4 { margin: 0; }
+.each-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1rem; margin-top: 1rem; }
+.each-row .review-btn { min-width: 10rem; }
+.each-now { display: flex; align-items: center; gap: 0.6rem; }
 .review-technical { font-size: 0.8rem; color: var(--text-dim); }
 .review-technical a { color: inherit; text-decoration: underline; }
 .btn-sm { padding: 0.3rem 0.7rem; font-size: 0.82rem; }
