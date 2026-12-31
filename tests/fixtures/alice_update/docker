@@ -8,6 +8,8 @@ to $FAKE_DOCKER/calls. Files in $FAKE_DOCKER switch on failures:
   hang-build       `compose build` waits until the file disappears
   ps-fails         `docker ps` gets no answer
   bad-app          the app's container never answers
+  health           what the health check says, one line for each time it is asked; the last one stays
+  missing          the parts the health check inside the container finds missing
 The app's container (alice-app) is state["app"]; it has the image it was made from.
 """
 import json, os, pathlib, sys, time
@@ -89,8 +91,13 @@ elif args[0] == "inspect":
     if c is None:
         print()  # Docker 29 prints an empty line and then fails
         sys.exit(1)
+    says, health = base / "health", "healthy"
+    if says.exists() and "Health" in flag("-f"):
+        health, *later = says.read_text().split()
+        if later:
+            says.write_text("\n".join(later))
     print({"{{.State.Status}}": c["status"], "{{.Id}}": c["id"],
-           "{{.State.Health.Status}}": "healthy"}[flag("-f")])
+           "{{.State.Health.Status}}": health}[flag("-f")])
 elif args[0] == "stop":
     c["status"] = "exited"
     save()
@@ -102,6 +109,11 @@ elif args[0] == "rm":
     save()
 elif args[0] == "exec":
     cmd = args[2:]
+    if cmd[0].endswith("alice-healthcheck"):
+        if (base / "missing").exists():
+            print("missing:", (base / "missing").read_text().strip())
+            sys.exit(1)
+        sys.exit(0)
     if cmd[0] == "test":
         sys.exit(0 if (base / "has-cozylobe").exists() else 1)
     if state["images"][c["image"]].get("bad"):

@@ -500,15 +500,31 @@ fi
 
 # ---- 4. optional Signal ----------------------------------------------------
 
-step "Signal transport (optional)"
+# Not asked in a plain install: a number typed in here is no use without linking her
+# to it afterwards. docs/QUICKSTART.md, "Add Signal", has all the steps.
+[ "$ALL_OPTIONS" = 0 ] && [ -z "${SIGNAL_ACCOUNT:-}" ] || step "Signal transport (optional)"
 
 if [ -n "${SIGNAL_ACCOUNT:-}" ]; then
     ok "SIGNAL_ACCOUNT already configured ($SIGNAL_ACCOUNT)"
-else
+    if [ "${SIGNAL_OUTBOUND_ONLY:-0}" != 1 ] && [ ! -e "$HOME/.local/share/signal-cli/data/$SIGNAL_ACCOUNT" ] \
+       && ! grep -qsF "\"$SIGNAL_ACCOUNT\"" "$HOME/.local/share/signal-cli/data/accounts.json"; then
+        warn "She isn't linked to that number yet. Everything else works without it."
+        info "How to link her: docs/QUICKSTART.md, \"Add Signal\"."
+    fi
+elif [ "$ALL_OPTIONS" = 1 ]; then
     info "Skip this if you only want CLI / Discord. You can add it later by"
     info "editing $ENV_FILE."
     if confirm "Configure Signal now?" "n"; then
-        signal_account="$(ask "SIGNAL_ACCOUNT (E.164, e.g. +15555550100)")"
+        signal_account="$(ask "SIGNAL_ACCOUNT (E.164, e.g. +15555550100; blank = no Signal)")"
+        signal_account="${signal_account//[ ()-]/}"
+    else
+        signal_account=""
+    fi
+    if [ -n "$signal_account" ] && [[ ! "$signal_account" =~ ^\+[1-9][0-9]{6,14}$ ]]; then
+        warn "That isn't a phone number with + and country code, so Signal stays off."
+        signal_account=""
+    fi
+    if [ -n "$signal_account" ]; then
         allowed_senders="$(ask "ALLOWED_SENDERS (e.g. +15555551212:Alice)")"
         python3 - "$ENV_FILE" "$signal_account" "$allowed_senders" <<'PY'
 import sys, pathlib
@@ -601,7 +617,7 @@ step "Bringing up Alice's sandbox"
 
 info "The first run builds Alice's image. Expect 10-20 minutes on a PC, and much"
 info "longer on a Raspberry Pi."
-"$ALICE_ROOT/bin/alice-up"
+ALICE_UP_WAIT=1 "$ALICE_ROOT/bin/alice-up"
 ok "Alice is up"
 
 # ---- 6. smoke test ---------------------------------------------------------

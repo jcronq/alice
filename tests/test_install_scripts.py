@@ -272,3 +272,101 @@ echo GOES-ON""")
         assert done.returncode == 1 and "GOES-ON" not in done.stdout
         assert "codex login --device-auth" in done.stdout and "install.sh" in done.stdout
         assert env.read_text() == before and not (box.home / "mind").exists()       # next time it asks again
+
+
+# ─── a slow first start ──────────────────────────────────────────────
+
+
+def _calls(box) -> list[str]:
+    file = box.docker / "calls"
+    return file.read_text().splitlines() if file.exists() else []
+
+
+def _app_ups(box) -> int:
+    return sum(c.startswith("compose up") and c.endswith(" app") for c in _calls(box))
+
+
+@pytest.fixture
+def owners(box):
+    """An install with the app, as install.sh leaves it before the start."""
+    env = box.home / ".config/alice/alice.env"
+    env.parent.mkdir(parents=True)
+    env.write_text("ALICE_APP=on\n")
+    return box
+
+
+def test_unhealthy_on_the_way_is_no_reason_to_stop(owners) -> None:
+    """Docker says it after three minutes; an old PC wasn't through then, and the app was left out."""
+    (owners.docker / "health").write_text("starting unhealthy unhealthy healthy")
+    done = owners("ALICE_UP_PAUSE=0 bin/alice-up")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _app_ups(owners) == 1
+
+
+@pytest.mark.parametrize("installer", [True, False])
+def test_giving_up_it_says_what_is_missing_and_what_to_type(owners, installer: bool) -> None:
+    (owners.docker / "health").write_text("unhealthy")
+    (owners.docker / "missing").write_text("speaking thinking")
+    done = owners(f"ALICE_UP_TIMEOUT=1 ALICE_UP_WAIT={int(installer)} bin/alice-up")
+    assert done.returncode == 1 and not _app_ups(owners)
+    assert "Not there yet: speaking thinking." in done.stderr and "Nothing is lost" in done.stderr
+    assert (str(owners.root / "install.sh") in done.stderr) is installer
+
+
+def test_started_again_after_giving_up_the_app_comes(owners) -> None:
+    (owners.docker / "health").write_text("unhealthy")
+    assert owners("ALICE_UP_TIMEOUT=0 bin/alice-up").returncode == 1
+    (owners.docker / "health").write_text("healthy")
+    assert owners("bin/alice-up && bin/alice-app code").returncode == 0 and _app_ups(owners) == 1
+    assert owners("bin/alice-up").returncode == 0 and _app_ups(owners) == 1        # it is there: nothing to do
+
+
+def test_without_the_app_a_second_run_adds_none(box) -> None:
+    assert box("bin/alice-up && bin/alice-up").returncode == 0 and _app_ups(box) == 0
+
+
+def test_the_installer_waits_for_a_running_unhealthy_alice_and_never_replaces_her(owners) -> None:
+    assert owners("bin/alice-up").returncode == 0
+    ups = [c for c in _calls(owners) if c.startswith("compose up") and c.endswith(" alice")]
+    (owners.docker / "health").write_text("unhealthy")
+    by_hand = owners("bin/alice-up")
+    assert by_hand.returncode == 1 and "refusing to recreate" in by_hand.stderr
+    (owners.docker / "health").write_text("unhealthy unhealthy healthy")
+    assert owners("ALICE_UP_WAIT=1 ALICE_UP_PAUSE=0 bin/alice-up").returncode == 0
+    assert [c for c in _calls(owners) if c.startswith("compose up") and c.endswith(" alice")] == ups
+    assert 'ALICE_UP_WAIT=1 "$ALICE_ROOT/bin/alice-up"' in (REPO / "install.sh").read_text()
+
+
+# ─── Signal in the installer ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize("all_options, number, kept", [
+    (0, "+15555550100", ""), (1, "+15555550100", "+15555550100"), (1, "+1 (555) 555-0100", "+15555550100"),
+    (1, "", ""), (1, "no", ""), (1, "5555550100", "")])
+def test_signal_is_asked_only_with_all_options_and_an_odd_number_means_no(box, all_options: int, number: str, kept: str) -> None:
+    text = (REPO / "install.sh").read_text()
+    part = text[text.index("# ---- 4. optional Signal"):text.index("# ---- 4b. optional A2A")]
+    env = box.home / "alice.env"
+    env.write_text("SIGNAL_ACCOUNT=\nALLOWED_SENDERS=\n")
+    done = box(f"""set -euo pipefail; ENV_FILE={env} ALL_OPTIONS={all_options}
+step() {{ echo "$*"; }}; info() {{ :; }}; ok() {{ :; }}; warn() {{ echo "$*"; }}; confirm() {{ echo ASKED; }}
+ask() {{ case "$1" in SIGNAL_ACCOUNT*) echo "{number}" ;; *) echo "+15555550101:Sam" ;; esac; }}
+{part}""")
+    assert done.returncode == 0, done.stderr
+    assert ("ASKED" in done.stdout) is bool(all_options)
+    assert env.read_text() == f"SIGNAL_ACCOUNT={kept}\nALLOWED_SENDERS={'+15555550101:Sam' if kept else ''}\n"
+
+
+@pytest.mark.parametrize("data, linked", [({}, False), ({"accounts.json": '{"accounts":[{"number":"+15555550199"}]}'}, False),
+                                          ({"accounts.json": '{"accounts":[{"number":"+15555550100"}]}'}, True), ({"+15555550100": "{}"}, True)])
+def test_signal_cli_isnt_started_for_a_number_that_was_never_linked(tmp_path: Path, data: dict, linked: bool) -> None:
+    """It ended at once, once a second. The daemon asks the same question in Python."""
+    from alice_speaking.infra.signal_link import never_linked
+    for name, text in data.items():
+        (tmp_path / name).write_text(text)
+    run = (REPO / "sandbox/s6/signal-daemon/run").read_text()
+    [ask] = [line for line in run.splitlines() if line.startswith("linked()")]
+    done = subprocess.run(["bash", "-c", f"{ask}\nlinked"], env={**os.environ, "SIGNAL_DATA": str(tmp_path), "SIGNAL_ACCOUNT": "+15555550100"})
+    assert (done.returncode == 0) is linked
+    assert never_linked("+15555550100", "http://localhost:8080", tmp_path) is not linked
+    assert not never_linked("+15555550100", "http://10.0.0.9:8080", tmp_path)          # somebody else's signal-cli: can't tell

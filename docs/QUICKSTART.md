@@ -28,7 +28,7 @@ The installer:
 1. checks what's missing on your computer;
 2. offers the newest release instead of the development version;
 3. creates Alice's mind, a private git repository in `~/alice/data/alice-mind`;
-4. asks how you pay for the model, and optionally about Signal;
+4. asks how you pay for the model (Signal comes later, see below);
 5. builds and starts Alice, and asks her to say hello.
 
 The build takes 10 to 20 minutes on a PC. On a Raspberry Pi it can take hours,
@@ -77,6 +77,8 @@ works that out and keeps it up herself; see
    Keep `-u alice`: without it the link is stored where Alice can't see it.
 
 3. Restart her: `alice-down --rm && alice-up`.
+
+Until the number is linked she runs without Signal, and the app says so.
 
 If Alice shares your own number, also set `SIGNAL_NOTE_TO_SELF=1` and write to
 her through Note to Self.

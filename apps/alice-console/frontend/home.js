@@ -27,6 +27,16 @@
     return close;
   }
 
+  // Closes the note by itself when that is over.
+  function goneWhen(close, over) {
+    const look = setInterval(async () => {
+      try {
+        if (over(await (await fetch("/api/app", { credentials: "same-origin" })).json())) { clearInterval(look); close.click(); }
+      } catch { /* next time */ }
+    }, 10000);
+    close.addEventListener("click", () => clearInterval(look));
+  }
+
   async function start() {
     hideParts();
     if (!document.body.classList.contains("app-page")) return;
@@ -57,13 +67,20 @@
       const how = el("p", "muted", "On the computer she runs on, type: ");
       how.append(el("code", "", "~/alice/install.sh"), el("br"), "It takes you to the sign-in and leaves the rest as it is. What you write to her meanwhile isn't lost.");
       const close = note("Alice can't answer yet: she has no sign-in for the AI model.", how);
-      const look = setInterval(async () => {
-        try {
-          const now = await (await fetch("/api/app", { credentials: "same-origin" })).json();
-          if (now.sign_in_missing === false) { clearInterval(look); close.click(); }
-        } catch { /* next time */ }
-      }, 10000);
-      close.addEventListener("click", () => clearInterval(look));
+      goneWhen(close, (now) => now.sign_in_missing === false);
+    }
+    // Once, until it changes: she works without Signal too.
+    let told = "";
+    try { told = localStorage.getItem("aliceSignalSeen") || ""; if (!app.signal_missing) localStorage.removeItem("aliceSignalSeen"); } catch { /* fine */ }
+    if (app.signal_missing && told !== app.signal_missing) {
+      const unlinked = app.signal_missing === "not-linked", how = el("p", "muted", unlinked
+        ? "A phone number is filled in, but she was never linked to it. Everything else works. "
+        : "Signal doesn't answer at the moment. Everything else works, and she keeps trying.");
+      if (unlinked) how.append(Object.assign(el("a", "", "How to link her"), { href: "https://github.com/jcronq/alice/blob/master/docs/QUICKSTART.md#add-signal", target: "_blank", rel: "noopener" }));
+      let over = false;
+      const close = note("Alice isn't on Signal.", how);
+      close.addEventListener("click", () => { try { if (!over) localStorage.setItem("aliceSignalSeen", app.signal_missing); } catch { /* fine */ } });
+      goneWhen(close, (now) => (over = !now.signal_missing));
     }
     if (!app.update) return;
     let seen = "";

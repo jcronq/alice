@@ -1,7 +1,7 @@
 # Optional features
 
-`install.sh` gives you Alice in her app and in the terminal, and Signal if you
-want it. Everything below is extra, and you set it up by hand.
+`install.sh` gives you Alice in her app and in the terminal. Everything below is
+extra, and you set it up by hand. So is Signal: [Add Signal](../QUICKSTART.md#add-signal).
 
 After changing `alice.env`, restart her: `alice-down --rm && alice-up`.
 

@@ -191,7 +191,7 @@ Short version:
 git clone https://github.com/jcronq/alice.git ~/alice
 cd ~/alice
 ./install.sh                      # interactive: prereqs → mind scaffold →
-                                  # Claude OAuth → optional Signal → build → smoke test
+                                  # Claude OAuth → build → smoke test
 export PATH="$HOME/alice/bin:$PATH"
 alice -p "ping"                   # one-shot
 alice                             # interactive CLI

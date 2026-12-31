@@ -20,4 +20,4 @@ def test_the_missing_sign_in_is_said_in_a_browser(tmp_path):
     if "Executable doesn't exist" in out or "playwright install" in out:
         pytest.skip("chromium not installed for playwright")
     assert r.returncode == 0, out[-4000:]
-    assert len(list(tmp_path.glob("*.png"))) == 8
+    assert len(list(tmp_path.glob("*.png"))) == 12

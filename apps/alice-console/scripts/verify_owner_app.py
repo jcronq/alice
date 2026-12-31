@@ -76,6 +76,35 @@ async def visit(p, base: str, waiting: Path, out: Path, label: str, phone: bool,
     await note.wait_for(timeout=10000)
     await note.get_by_role("button", name="Close").click()
     bad(await note.count() == 0, "it can't be closed")
+    waiting.unlink()
+
+    # ── a Signal number that was never linked: said once, and gone when it is linked ──
+    unlinked = waiting.with_name("signal-not-connected")
+    signal = page.locator(".home-note", has_text="isn't on Signal")
+    unlinked.write_text("not-linked\n")
+    await page.reload()
+    await signal.wait_for(timeout=10000)
+    said = await signal.inner_text()
+    bad("Everything else works" in said and "How to link her" in said, f"about Signal it says {said!r}")
+    await page.screenshot(path=str(out / f"{label}-no-signal.png"))
+    box, text = await signal.bounding_box(), await page.locator("alice-chat textarea").first.bounding_box()
+    bad(box["x"] >= 0 and box["x"] + box["width"] <= size["width"], f"the note about Signal sticks out: {box}")
+    bad(text["y"] + text["height"] <= size["height"], "the note about Signal pushes the message field away")
+    contrast = await page.evaluate(CONTRAST.replace(".home-note button", ".home-note button, .home-note a"))
+    bad(contrast >= 4.5, f"the note about Signal is hard to read, contrast {contrast:.1f}")
+    unlinked.unlink()
+    try:
+        await signal.wait_for(state="detached", timeout=15000)
+    except Exception:
+        bad(False, "the note about Signal stays after it is connected")
+    unlinked.write_text("no-answer\n")
+    await page.reload()
+    await signal.get_by_role("button", name="Close").click()
+    await page.reload()
+    await page.locator("alice-chat textarea").first.wait_for(timeout=10000)
+    await page.wait_for_timeout(1000)
+    bad(await signal.count() == 0, "closed, the note about Signal comes back")
+    unlinked.unlink()
     await browser.close()
     return fails
 

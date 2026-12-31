@@ -13,8 +13,7 @@ bash -c "$(wget -qO- https://raw.githubusercontent.com/jcronq/alice/master/get-a
 
 **2. Answer its questions.** Where something stands in brackets, `[y]` for example,
 Enter is the right answer. It asks for your computer's password (you don't see it
-while you type), how you pay for the model, about Signal (you can add it later), and
-what Alice should call you.
+while you type), how you pay for the model, and what Alice should call you.
 
 **3. Sign in to Claude** when it says so. A long address appears. Open it on any
 device, sign in, and copy the code it shows you back into the Terminal.

@@ -152,6 +152,11 @@ features, and the first one when an update needs real work from you.
 
 - **On ChatGPT or models of your own (through pi) Alice works again after a new build.** The build took the newest version of a
   package that no longer fits her tools, and then every answer failed. It takes the fitting one now. Updating builds anew, so there is nothing to do.
+- **A Signal number that was never linked, or a Signal that doesn't answer, no longer keeps Alice from starting.** She goes on without it, says so
+  in the app and in her log, and connects by herself when it is there. The installer doesn't ask for a number any more; the steps are in
+  `docs/QUICKSTART.md` under "Add Signal".
+- **An old computer gets ten minutes for the first start**, not three. If it takes longer still, `alice-up` says which part is missing, that
+  nothing is lost and what to type next. Started again, the installer ends with the app and its code, which it left out before.
 - **Installing for ChatGPT without its sign-in stops before the long build** and says how to get the sign-in. It used to build everything and
   then fail at the end.
 - **A long sentence no longer stops the voice.** After some 15 seconds of talking without a pause the console stood still for 3 to 7 seconds

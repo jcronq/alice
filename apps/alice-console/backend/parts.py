@@ -179,6 +179,16 @@ def sign_in_missing() -> bool:
     return (Path(where).expanduser() / "waiting-for-sign-in").exists()
 
 
+def signal_missing() -> str:
+    """She runs without Signal though a number is set: "not-linked", "no-answer", or "" (alice_speaking/infra/signal_link.py)."""
+    where = os.environ.get("ALICE_CONSOLE_WORKER_STATE_DIR") or "~/.local/state/alice/worker"
+    try:
+        why = (Path(where).expanduser() / "signal-not-connected").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return why if why in ("not-linked", "no-answer") else ""
+
+
 # ─── is there a newer release ────────────────────────────────────────
 
 LOOK_EVERY_S = 24 * 3600
@@ -264,5 +274,5 @@ def register(app: Any, m: ModuleType, frontend_dir: Path) -> None:
     async def app_facts(_s: dict[str, Any] = Depends(m.require_session)) -> dict[str, Any]:
         """For the owner's app: its version, a newer one, and its secure address."""
         return {"home": home(), "parts": sorted(PARTS) if PARTS is not None else None,
-                "address": address(), **({"sign_in_missing": sign_in_missing(), **await releases.view()} if home() else {})}
+                "address": address(), **({"sign_in_missing": sign_in_missing(), "signal_missing": signal_missing(), **await releases.view()} if home() else {})}
 
