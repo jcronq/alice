@@ -52,7 +52,7 @@ class LinkTransport:
         try:
             store = Store.load(path)
         except (OSError, ValueError) as exc:
-            log.error("link: %s can't be read (%s); connections with other Alices stay off", path.name, type(exc).__name__)
+            log.error("link: %s can't be read (%s); connections with other households stay off", path.name, type(exc).__name__)
             store, unfit = Store(path), unfit or "The file with the connections can't be read, so nothing is switched on."
         self.links = Links(store, port=port, host=host, take=self._take, changed=self._people, emit=emit, unfit=unfit)
 

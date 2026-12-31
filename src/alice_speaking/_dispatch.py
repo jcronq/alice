@@ -1639,17 +1639,16 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
     only for the duration of the request), the daemon must always
     signal_done so the client's stream closes cleanly."""
     assert ctx.a2a_transport is not None
-    await _agent_turn(ctx, event.message, ctx.a2a_transport)
+    await _agent_turn(ctx, event.message, ctx.a2a_transport, "a2a")
 
 
 async def handle_link(ctx: DaemonContext, event: "LinkEvent") -> None:
     """One turn for a message from another household's Alice (:mod:`.links`)."""
-    await _agent_turn(ctx, event.message, ctx.link_transport)
+    await _agent_turn(ctx, event.message, ctx.link_transport, "link")
 
 
-async def _agent_turn(ctx: DaemonContext, msg: Any, transport: Any) -> None:
+async def _agent_turn(ctx: DaemonContext, msg: Any, transport: Any, kind: str) -> None:
     """A turn another agent's message starts, over ``transport`` (A2A or a link)."""
-    kind = transport.name
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
 

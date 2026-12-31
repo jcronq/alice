@@ -137,11 +137,11 @@ async def test_from_the_code_to_messages_both_ways(two):
     await until(lambda: ben.one["line"])
     # Nothing before both have said yes.
     for a, b in ((ann, ben), (ben, ann)):
-        with pytest.raises(LinkError, match="haven't both confirmed"):
+        with pytest.raises(LinkError, match="isn't confirmed on both sides"):
             await a.links.send(a.one["id"], "hi")
     await ann.links.confirm(ann.one["id"])
     assert ann.one["state"] == "waiting" and ben.one["state"] == "confirm"
-    with pytest.raises(LinkError, match="haven't both confirmed"):
+    with pytest.raises(LinkError, match="isn't confirmed on both sides"):
         await ann.links.send(ann.one["id"], "hi")
     await ben.links.confirm(ben.one["id"])
     await until(lambda: ann.one["state"] == ben.one["state"] == "up")
@@ -362,7 +362,7 @@ async def test_pause_stops_both_ways_and_goes_on_again(two):
     assert ann.one["state"] == "paused"
     with pytest.raises(LinkError, match="they have paused"):
         await ben.links.send(ben.one["id"], "hi")
-    with pytest.raises(LinkError, match="your owner has paused"):
+    with pytest.raises(LinkError, match="you work for has paused"):
         await ann.links.send(ann.one["id"], "hi")
     await ann.links.pause(ann.one["id"], False)
     await until(lambda: ben.one["state"] == "up")

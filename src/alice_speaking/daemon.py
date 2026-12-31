@@ -1308,7 +1308,7 @@ class SpeakingDaemon:
         self._turn_began_with = self._turn_audience = audience
         self._turn_voice = voice_mode
         self._turn_other = other
-        if other_people_module.holds(other, self._others_locked) and not other.partner:      # their prompt says it
+        if other_people_module.holds(other, getattr(self, "_others_locked", False)) and not other.partner:      # their prompt says it
             name = getattr(getattr(getattr(self, "_personae", None), "user", None), "name", "")
             prompt = other_people_module.notice(other, self.cfg.speaking, name) + prompt
         # A fork deals with one thing; what is new goes to the live session.

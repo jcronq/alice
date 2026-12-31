@@ -64,7 +64,7 @@ def checked_cert(raw: bytes) -> bytes:
         raise ValueError("certificate too long")
     cert = x509.load_der_x509_certificate(raw)
     if not isinstance(cert.public_key(), Ed25519PublicKey) or cert.subject != cert.issuer:
-        raise ValueError("not a certificate of an Alice")
+        raise ValueError("not a certificate like ours")
     return cert.public_bytes(serialization.Encoding.DER)
 
 

@@ -78,7 +78,7 @@ PUBLIC = {
     "/login/passkey/verify", "/logout", "/healthz", "/welcome", "/welcome.js", "/api/first-run", "/home.js", "/home.css", "/voice_extra.js",   # the first sign-in: the code is the credential
     "/favicon.ico",
     "/setup", "/setup.js", "/setup/passkey/options", "/setup/passkey/verify",
-    "/style.css", "/app.js", "/in_app.js", "/nav.js", "/review.js", "/read_aloud.js", "/model_notes.js", "/connection.js", "/account.js", "/secrets.js", "/voice_config.js", "/pi_models_form.js",
+    "/style.css", "/app.js", "/in_app.js", "/links.js", "/nav.js", "/review.js", "/read_aloud.js", "/model_notes.js", "/connection.js", "/account.js", "/secrets.js", "/voice_config.js", "/pi_models_form.js",
     "/inference_cache.js", "/inference_cache.css",
     "/manifest.webmanifest", "/apple-touch-icon.png", "/icons/icon-192.png",
     "/icons/icon-512.png", "/icons/icon-maskable-512.png",

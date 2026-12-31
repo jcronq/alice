@@ -58,6 +58,9 @@ ALLOWLIST_FILES: frozenset[str] = frozenset(
         # principals.load() takes 'owner' as the legacy default fallback;
         # personae overrides it when supplied (Phase L).
         "alice_speaking/domain/principals.py",
+        # What the person who set up a connection reads in the app ("Send it
+        # to the other owner"). What the agent reads there names nobody.
+        "alice_speaking/links/lines.py",
         # A2A AgentCard's agent_name kwarg default — the daemon overrides
         # it from personae in production, but the SDK-side default must
         # remain a literal string.

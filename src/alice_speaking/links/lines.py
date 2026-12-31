@@ -48,7 +48,7 @@ BACKOFF_MAX_S = 60.0
 
 _WHY = {
     "paused": "they have paused the connection",
-    "unconfirmed": "their owner hasn't confirmed the connection yet",
+    "unconfirmed": "their side hasn't confirmed the connection yet",
     "limit": "too many messages in the last hour; try again later",
     "busy": "she has too much waiting; try again later",
     "long": "the message is too long",
@@ -520,13 +520,13 @@ class Links:
         if not self.on or p is None or p.ended:
             raise LinkError("not sent: there is no connection with them any more")
         if not p.confirmed:
-            raise LinkError("not sent: the two owners haven't both confirmed the connection yet")
+            raise LinkError("not sent: the connection isn't confirmed on both sides yet")
         if p.paused:
-            raise LinkError("not sent: your owner has paused the connection")
+            raise LinkError("not sent: the person you work for has paused the connection")
         if len(text) > MAX_TEXT:
             raise LinkError(f"not sent: {MAX_TEXT} characters at most")
         if hop > MAX_HOPS:
-            raise LinkError("not sent: enough back and forth without an owner. Leave it here, or ask your owner")
+            raise LinkError("not sent: enough back and forth by yourselves. Leave it here, or ask the person you work for")
         until = time.monotonic() + WAIT_FOR_LINE_S
         while (line := self._lines.get(pid)) is None or not line.up:
             if time.monotonic() > until:
