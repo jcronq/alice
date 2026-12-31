@@ -384,6 +384,29 @@ CHAT_VOICE_NOTE = (
     "as approval for anything consequential; ask him to confirm.)"
 )
 
+# A message left by holding the circle in the phone app (``note`` in the message the console sends), instead of
+# the note above. Same wording in apps/alice-console/backend/main.py.
+CHAT_NOTE_NOTE = (
+    "(Voice note: {name} held the circle in the app, spoke and let go{when}. {name} isn't waiting for an answer and won't "
+    "hear one. Start on whatever there is to do in it. Write back only if there is something to say, short, as text. "
+    "Transcribed from speech, so words may be misheard: don't take a short or garbled one as approval for anything "
+    "consequential; ask {name} to confirm.)"
+)
+#: The app writes "Note: " in front for a console that doesn't know notes, with what is to be known of it, if
+#: anything: "Note (said Tue Dec 30, 14:05, part 1 of 2): ". Here the mark says so, and it is taken off again.
+_NOTE_RE = re.compile(r"^Note(?: \(([^()]{1,80})\))?: ")
+
+
+def chat_note(text: str) -> tuple[str, str]:
+    """(his words, what the app says about them)."""
+    m = _NOTE_RE.match(text)
+    return (text[m.end():], m.group(1) or "") if m else (text, "")
+
+
+def chat_note_note(name: str, about: str) -> str:
+    return CHAT_NOTE_NOTE.format(name=name, when=f" ({about})" if about else "")
+
+
 # On a Signal call (apps/alice-console/backend/calls/) instead of the note above.
 CHAT_CALL_NOTE = (
     "(Phone call: {name} is on a Signal call with you now, and hears silence until you answer. "
@@ -1372,6 +1395,7 @@ def render_chat_surface(
     reactions: list[str] | None = None,
     spoken_over: object = None,
     speaker_new: list[str] | None = None,
+    note: str | None = None,
 ) -> str:
     """Build the ``type: status-chat`` surface document (no thread/item fields).
 
@@ -1384,6 +1408,9 @@ def render_chat_surface(
     :data:`CHAT_VOICE_MODES`), written as frontmatter so Speaking can
     lower the turn's thinking level. Omitted for typed / push-to-talk.
 
+    ``note``: left by holding the circle in the app, and what the app says about it
+    (:func:`chat_note`, "" for nothing special); nobody waits for an answer.
+
     ``message_at`` is the chat-log ``at`` of the message; it lets the
     queue deep-link to ``?p=chat#msg-<at>``. Omitted → plain chat link.
     """
@@ -1395,6 +1422,8 @@ def render_chat_surface(
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
     voice_line = f"{chat_voice_note(_owner.name(), voice_mode, spoken_over)}\n" if voice else ""
+    if note is not None:
+        voice_line = f"{chat_note_note(_owner.name(), note)}\n"
     on_call = voice and voice_mode == "call"
     if on_call:
         quick = _call_quick.part(spoken_over)
@@ -1422,7 +1451,7 @@ def render_chat_surface(
     return f"""---
 priority: action
 type: status-chat
-reply_expected: true
+reply_expected: {"true" if note is None else "false"}
 created: {time.strftime("%Y-%m-%d")}
 source: status-site
 page: chat
@@ -1470,6 +1499,7 @@ def render_thread_chat_surface(
     about_text: str = "",
     spoken_over: object = None,
     speaker_new: list[str] | None = None,
+    note: str | None = None,
 ) -> str:
     """``type: status-chat`` surface for a non-default principal thread.
 
@@ -1486,6 +1516,8 @@ def render_thread_chat_surface(
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
     voice_line = f"{chat_voice_note(name, voice_mode, spoken_over)}\n" if voice else ""
+    if note is not None:
+        voice_line = f"{chat_note_note(name, note)}\n"
     on_call = voice and voice_mode == "call"
     if on_call:
         quick = _call_quick.part(spoken_over)
@@ -1518,7 +1550,7 @@ This is {name}, not Jason. Don't treat it as Jason's approval or sign-off for an
     return f"""---
 priority: action
 type: status-chat
-reply_expected: true
+reply_expected: {"true" if note is None else "false"}
 created: {time.strftime("%Y-%m-%d")}
 source: status-site
 page: chat
@@ -1562,6 +1594,10 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
         if net:  # before anything is written, or goes to the pages that are open
             d = {**d, **{k: _secret_net.clean(d[k]) for k in ("text", "reply_quote", "spoken_over") if k in d}}
         text = str(d.get("text", "")).strip()[:MAX_TEXT]
+        voice = d.get("input") == "voice"
+        note = None
+        if voice and d.get("note") is True:
+            text, note = chat_note(text)
         raw_files = d.get("files") or []
         if not text and not raw_files and not uploads:
             raise ReplyError(400, "empty message")
@@ -1620,10 +1656,11 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
             _chat_status.read_status_rows(cfg.status_dir)
         ):
             record["queued"] = True
-        voice = d.get("input") == "voice"
         speaker = chat_speaker(d.get("speaker")) if voice else None
         if voice:
             record["input"] = "voice"
+        if note is not None:
+            record["note"] = note or True
         if speaker:
             record["speaker"] = speaker
         speaker_new: list[str] = []
@@ -1641,7 +1678,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
                 spoken_over=d.get("spoken_over") if voice else None,
-                speaker_new=speaker_new,
+                speaker_new=speaker_new, note=note,
                 reactions=reaction_context_lines(
                     history, "jason", CHAT_SURFACE_TAIL,
                     reaction_turns_started(cfg.chat_reactions_log),
@@ -1653,7 +1690,7 @@ def handle_chat(cfg: Config, d: dict, uploads: list | None = None) -> dict:
                 voice=voice, speaker=speaker, reply=reply, voice_mode=voice_mode,
                 about=about, about_text=about_text,
                 spoken_over=d.get("spoken_over") if voice else None,
-                speaker_new=speaker_new,
+                speaker_new=speaker_new, note=note,
             )
         if not quick.get("hold"):
             _drop_chat_surface(cfg, doc)

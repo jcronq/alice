@@ -416,6 +416,34 @@ def test_statussite_voice_message_forwards_marker(client, monkeypatch):
     assert client.post("/api/chat", json={"text": "hi", "input": "voice"}).status_code == 200
     assert client.post("/api/chat", json={"text": "typed"}).status_code == 200
     assert sent[0]["input"] == "voice" and "input" not in sent[1]
+    # A note left in the phone app: the status site takes "Note: " off, so that an older one still shows it.
+    assert client.post("/api/chat", json={"text": "Note: hi", "input": "voice", "note": True}).status_code == 200
+    assert client.post("/api/chat", json={"text": "Note: hi", "note": True}).status_code == 200
+    assert (sent[2]["text"], sent[2]["note"]) == ("Note: hi", True) and "note" not in sent[3] and "note" not in sent[0]
+
+
+def test_podman_note(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "CHAT_MODE", "podman-exec")
+    monkeypatch.setattr(main, "CHAT_PODMAN_LOG", tmp_path / "chat.jsonl")
+    prompts: list[str] = []
+    monkeypatch.setattr(main, "_start_podman_turn", lambda p, *a, **k: prompts.append(p))
+    row = client.post("/api/chat", json={"text": "Note (said Tue Dec 30, 14:05): order paint", "input": "voice", "note": True}).json()["user"]
+    assert (row["text"], row["note"]) == ("order paint", "said Tue Dec 30, 14:05")
+    assert "let go (said Tue Dec 30, 14:05). " in prompts[0] and prompts[0].endswith("\norder paint") and main.CHAT_VOICE_NOTE not in prompts[0]
+
+
+def test_a_note_with_several_voices_keeps_the_names(client, monkeypatch):
+    """The names in it are believed because the server wrote them: "Note: " in front isn't an edit."""
+    from backend import speaker
+
+    lines = "Jason: buy milk\nKatie: and bread"
+    tok = speaker.issue_token({"speaker": "multiple", "text": lines})
+    seen = {}
+    monkeypatch.setattr(main, "CHAT_MODE", "podman-exec")
+    monkeypatch.setattr(main, "_chat_podman_append", seen.update)
+    monkeypatch.setattr(main, "_start_podman_turn", lambda *a, **k: None)
+    client.post("/api/chat", json={"text": "Note: " + lines, "input": "voice", "note": True, "voice_token": tok})
+    assert seen["speaker"] == "multiple" and seen["text"] == lines
 
 
 # ─── Parakeet int8 self-test / fp32 fallback ────────────────────────────
