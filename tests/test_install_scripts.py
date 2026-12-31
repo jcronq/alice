@@ -372,6 +372,27 @@ def test_signal_cli_isnt_started_for_a_number_that_was_never_linked(tmp_path: Pa
     assert not never_linked("+15555550100", "http://10.0.0.9:8080", tmp_path)          # somebody else's signal-cli: can't tell
 
 
+def test_the_service_starts_by_itself_once_the_number_is_linked(tmp_path: Path) -> None:
+    """Until then it waits and says so once in its log."""
+    home, stub, log = tmp_path / "home", tmp_path / "bin", tmp_path / "state/daemon/signal-daemon.log"
+    stub.mkdir()
+    for name, does in {"signal-cli": "echo STARTED", "s6-setuidgid": 'shift; exec "$@"', "chown": ":", "sleep": "exec /bin/sleep 0.05"}.items():
+        (stub / name).write_text(f"#!/bin/bash\n{does}\n")
+        (stub / name).chmod(0o755)
+    text = (REPO / "sandbox/s6/signal-daemon/run").read_text().replace("/state/", f"{tmp_path}/state/").replace("/home/alice/", f"{home}/")
+    service = subprocess.Popen(["bash", "-c", text], env={"PATH": f"{stub}:{os.environ['PATH']}", "SIGNAL_ACCOUNT": "+15555550100"})
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            service.wait(1)
+        assert log.read_text().count("never linked") == 1 and "STARTED" not in log.read_text()
+        data = home / ".local/share/signal-cli/data"
+        data.mkdir(parents=True)
+        (data / "accounts.json").write_text('{"accounts":[{"number":"+15555550100"}]}')
+        assert service.wait(20) == 0 and "STARTED" in log.read_text()
+    finally:
+        service.kill()
+
+
 def test_the_long_build_is_announced_only_when_there_is_one(box) -> None:
     text = (REPO / "install.sh").read_text()
     start = text[text.index("# ---- 5. bring up the sandbox"):text.index("# ---- 6. smoke test")]

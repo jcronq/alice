@@ -247,6 +247,9 @@ def test_the_log_is_only_for_alice(tmp_path, script, there):
     for name, does in {"signal-cli": "echo {}", "s6-setuidgid": 'shift; exec "$@"', "chown": ":"}.items():
         (stub / name).write_text(f"#!/bin/bash\n{does}\n")
         (stub / name).chmod(0o755)
+    linked = tmp_path / "home/.local/share/signal-cli/data"
+    linked.mkdir(parents=True)
+    (linked / ACCOUNT).touch()
     text = (ROOT / script).read_text().replace("/state/", f"{tmp_path}/state/").replace("/home/alice/", f"{tmp_path}/home/")
     env = {"PATH": f"{stub}:{os.environ['PATH']}", "SIGNAL_ACCOUNT": ACCOUNT}
     subprocess.run(["bash", "-c", f"umask 022\n{text}"], env=env, check=True)

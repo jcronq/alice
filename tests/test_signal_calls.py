@@ -855,6 +855,9 @@ def test_signal_cli_start_options(tmp_path, calls, built):
         (stub / name).chmod(0o755)
     script = (ROOT / "sandbox/s6/signal-daemon/run").read_text().replace("/state/", f"{state}/")
     script = script.replace("/home/alice/", f"{tmp_path}/home/").replace("signal-cli \"$@\"", f"{stub}/signal-cli \"$@\"")
+    linked = tmp_path / "home/.local/share/signal-cli/data"
+    linked.mkdir(parents=True)
+    (linked / "+15550100000").touch()
     env = {"PATH": f"{stub}:{os.environ['PATH']}", "SIGNAL_ACCOUNT": "+15550100000", "SIGNAL_CALLS": calls}
     subprocess.run(["bash", "-c", script], env=env, check=True)
     said = (state / "daemon" / "signal-daemon.log").read_text().splitlines()
