@@ -19,6 +19,26 @@ if [ -z "${ALICE_ROOT:-}" ]; then
     return 1 2>/dev/null || exit 1
 fi
 
+# Docker came while this person was signed in: every window they open has the
+# right to use it only from the next login on, and until then all commands end in
+# "permission denied". `sg` gives it to this one command, as in install.sh.
+# Only for a script that was started itself, and only once.
+if [ -z "${ALICE_IN_DOCKER_GROUP:-}" ] && [ -n "${BASH_SOURCE[1]:-}" ] && [ "${BASH_SOURCE[1]}" = "$0" ] \
+   && command -v sg >/dev/null 2>&1; then
+    case " $(id -nG) " in
+        *" docker "*) ;;
+        *)
+            case " $(id -nG "$(id -un)" 2>/dev/null) " in
+                *" docker "*)
+                    # Files and containers keep the person's own group.
+                    export ALICE_IN_DOCKER_GROUP=1 GROUP_ID="${GROUP_ID:-$(id -g)}"
+                    exec sg docker -c "$(printf '%q ' "$0" "$@")"
+                    ;;
+            esac
+            ;;
+    esac
+fi
+
 # Container's alice user matches the host invoker. Mounts inherit
 # host permissions, so without this Alice (uid 1000) can't write to
 # bind-mounted host directories.

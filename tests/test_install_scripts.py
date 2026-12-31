@@ -190,3 +190,24 @@ echo "new: $NEW_INSTALL"
     again = box(start + "ask() { echo Robin; }\nwrite_var_to_env() { echo \"$1=$2\"; }\n" + text[app:done])
     assert "new: 1" in again.stdout and "ALICE_APP=on" in again.stdout, again.stderr
     assert "new: 0" in box(start).stdout                          # all done: an update is no new install
+
+
+@pytest.mark.parametrize("command", ["bin/alice-app code", "bin/alice-up", "bin/alice-update --rollback --yes"])
+@pytest.mark.parametrize("now, soon, helped", [("robin sudo", "robin sudo docker", True), ("robin sudo docker", "robin sudo docker", False),
+                                               ("robin sudo", "robin sudo", False)])
+def test_a_window_opened_before_docker_came(box, command: str, now: str, soon: str, helped: bool) -> None:
+    """Its commands ended in "permission denied" until the next login."""
+    programs = box.home / "programs"
+    programs.mkdir()
+    (programs / "id").write_text(f"""#!/bin/sh
+case "$*" in -un) echo robin ;; -nG) echo "{now}" ;; "-nG robin") echo "{soon}" ;; *) exec {shutil.which("id")} "$@" ;; esac
+""")
+    (programs / "sg").write_text('#!/bin/sh\necho "sg: $* / gid=$GROUP_ID"\n')
+    for f in programs.iterdir():
+        f.chmod(0o755)
+    done = box(f"export PATH={programs}:$PATH; {command}")
+    assert ("sg: docker -c" in done.stdout) is helped, done.stdout + done.stderr
+    if helped:
+        assert command.split()[0] in done.stdout and command.split()[-1] in done.stdout and f"gid={os.getgid()}" in done.stdout
+        again = box(f"export PATH={programs}:$PATH ALICE_IN_DOCKER_GROUP=1; {command}")
+        assert "sg:" not in again.stdout                       # never in a circle

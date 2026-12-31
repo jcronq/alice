@@ -986,6 +986,24 @@ def interrupted(signum, frame):
     raise Interrupted("It was interrupted.")
 
 
+def join_docker_group() -> None:
+    """Start again with the right to use Docker, if this window was opened before the login that
+    gives it (bin/_alice-env.sh does the same for the other commands)."""
+    if os.environ.get("ALICE_IN_DOCKER_GROUP") or not shutil.which("sg"):
+        return
+
+    def groups(*who: str) -> list[str]:
+        return subprocess.run(["id", "-nG", *who], capture_output=True, text=True).stdout.split()
+
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    if not me or "docker" in groups() or "docker" not in groups(me):
+        return
+    os.environ.setdefault("GROUP_ID", str(os.getgid()))
+    os.environ["ALICE_IN_DOCKER_GROUP"] = "1"
+    sys.stdout.flush()
+    os.execvp("sg", ["sg", "docker", "-c", shlex.join([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         prog="alice-update", description=__doc__,
@@ -1000,6 +1018,7 @@ def main() -> int:
                     help="with --yes: allow moving a copy that follows a branch")
     ap.add_argument("--root", type=Path, metavar="DIR", help="where Alice's code is")
     args = ap.parse_args()
+    join_docker_group()
 
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
