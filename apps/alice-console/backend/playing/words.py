@@ -22,7 +22,7 @@ _TAIL = (rf"(?: (?:it|on|with|to|of|the|my|our|that|this|{_THING}|reading|playin
 _GO = (r"(?:go on|go ahead|carry on|continue|resume|un ?pause|keep going|keep (?:reading|playing)|keep (?:it|the book|the audio ?book) (?:going|playing|on)|"
        r"read on|play on|play|(?:hit|press) play|(?:start|put|turn)(?= .*\b(?:again|back on|back up)\b)|(?:do not|don t) (?:stop|pause))")
 #: What they say about a stop that nobody wanted, before they say "go on".
-_REMARK = (r"(?:(?:no|nope|nothing|never ?mind|sorry|hey|alice|oh|"
+_REMARK = (r"(?:(?:no|nope|nothing|never ?mind|sorry|hey|alice|oh|though|anyway|"
            r"i (?:did not|didn t|have not|haven t) (?:say|said|speak|spoken|talk|mean|ask|do)(?: (?:anything|a word|it|that|to|you|for that|stop|pause))*|"
            r"i (?:said|did|meant) nothing|"
            r"i (?:was not|wasn t) (?:talking|speaking)(?: to you)?|"

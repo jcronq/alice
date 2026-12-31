@@ -981,12 +981,13 @@ def test_an_echo_is_known_by_its_sound():
 @pytest.mark.parametrize("text", [
     "No, keep going.", "No. I didn't say anything. Go on.", "Did you stop? Keep playing.", "Why did you stop? Go on with the book.",
     "That was just a noise, keep reading.", "It was the dog. Continue, please.", "Don't stop.", "Turn it back on.", "Press play.",
-    "Yeah, go ahead and keep reading.", "Could you start it back up?", "I wasn't talking to you. Keep playing."])
+    "Yeah, go ahead and keep reading.", "Could you start it back up?", "I wasn't talking to you. Keep playing.",
+    "That was the dog, though. Carry on.", "I said nothing, though, so continue."])
 def test_go_on_after_a_stop_nobody_wanted(text):
     assert understand(text, near=True) == Wish("resume")
 
 
-@pytest.mark.parametrize("text", ["Did you stop?", "Why did you stop?", "I didn't say anything.", "That was the dog.", "I don't want to go on.",
+@pytest.mark.parametrize("text", ["Did you stop?", "Why did you stop?", "I didn't say anything.", "That was the dog.", "Though I'd rather talk.", "I don't want to go on.",
                                   "Turn the lights back on", "Start the car again", "Don't stop at the store", "Turn off the light again"])
 def test_that_alone_is_no_go_on(text):
     assert understand(text, near=True) is None
