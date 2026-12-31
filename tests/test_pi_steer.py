@@ -26,6 +26,7 @@ from typing import Any, Optional
 import pytest
 
 from alice_speaking.daemon import SpeakingDaemon
+from alice_speaking.other_people import OtherPerson
 from alice_speaking.internal.mid_turn_store import MidTurnStore, recover
 from alice_speaking.transports.base import ChannelRef, InboundMessage, Principal
 from alice_speaking.transports.cli import CLIEvent, CLITransport
@@ -252,8 +253,8 @@ class _Queue:
     def __init__(self) -> None:
         self.items: list[Any] = []
 
-    def put_nowait(self, x: Any) -> None:
-        self.items.append(x)
+    def put_back(self, events: list[Any]) -> None:
+        self.items.extend(events)
 
 
 class _Cfg:
@@ -276,6 +277,9 @@ class _FakeCLI:
 class _Stub:
     _channel_key = staticmethod(SpeakingDaemon._channel_key)
     divert_to_mid_turn = SpeakingDaemon.divert_to_mid_turn
+    _may_join = SpeakingDaemon._may_join
+    _put_back = SpeakingDaemon._put_back
+    _take_chat_follow_ups = SpeakingDaemon._take_chat_follow_ups
     _format_mid_turn_block = SpeakingDaemon._format_mid_turn_block
     _push_pi_steer = SpeakingDaemon._push_pi_steer
     _open_pi_steer = SpeakingDaemon._open_pi_steer
@@ -296,7 +300,8 @@ class _Stub:
         self.cli_transport = _FakeCLI()
         self._current_reply_channel: Optional[ChannelRef] = None
         self._current_principal_display_name: Optional[str] = "Jason"
-        self._current_turn_replied = False
+        # No address book here, so everybody is "unknown": the same person.
+        self._turn_from, self._turn_other = ("cli", "1000"), OtherPerson("unknown")
 
 
 def _cli_event(conn: str, conv: str, text: str) -> CLIEvent:

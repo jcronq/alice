@@ -36,6 +36,7 @@ from typing import Any, Optional
 import pytest
 
 from alice_speaking.daemon import SpeakingDaemon
+from alice_speaking.other_people import OtherPerson
 from alice_speaking.pipeline.handlers import TurnLifecycleHandler
 from alice_speaking.transports.base import ChannelRef, InboundMessage, Principal
 from alice_speaking.transports.cli import CLIEvent
@@ -409,6 +410,7 @@ class _Cfg:
 class _Stub:
     _channel_key = staticmethod(SpeakingDaemon._channel_key)
     divert_to_mid_turn = SpeakingDaemon.divert_to_mid_turn
+    _may_join = SpeakingDaemon._may_join
     _format_mid_turn_block = SpeakingDaemon._format_mid_turn_block
     _push_pi_steer = SpeakingDaemon._push_pi_steer
     _open_pi_steer = SpeakingDaemon._open_pi_steer
@@ -426,7 +428,8 @@ class _Stub:
         self.cli_transport = _FakeCLI()
         self._current_reply_channel: Optional[ChannelRef] = None
         self._current_principal_display_name = "Jason"
-        self._current_turn_replied = False
+        # No address book here, so everybody is "unknown": the same person.
+        self._turn_from, self._turn_other = ("cli", "1000"), OtherPerson("unknown")
 
 
 def _cli_event(conn: str, text: str, conv: str = "manga-ui-chat") -> CLIEvent:
@@ -447,7 +450,7 @@ async def test_follow_up_after_early_reply_steers_into_running_pi_turn(tmp_path)
         transport="cli", address="conn-1", durable=False, conversation_id="manga-ui-chat"
     )
     inbox = stub._open_pi_steer("turn1")
-    stub._current_turn_replied = True  # early "it's queued" reply already sent
+    stub._turn_did_send = True  # early "it's queued" reply already sent
     ev = _cli_event("conn-2", "status?")
     assert stub.divert_to_mid_turn(ev.message.origin, "status?", ev) is True
     [f] = list(inbox.directory.glob("*.json"))
@@ -455,10 +458,10 @@ async def test_follow_up_after_early_reply_steers_into_running_pi_turn(tmp_path)
     await asyncio.sleep(0)
     # The sender's console hears "queued" right away.
     assert stub.cli_transport.queued == [ev.message.origin]
-    # No steer inbox (Claude turn / pi turn finished) → old behaviour.
+    # No steer inbox (a Claude turn): it waits for the hook, or the turn's end.
     inbox.close()
     ev2 = _cli_event("conn-3", "again")
-    assert stub.divert_to_mid_turn(ev2.message.origin, "again", ev2) is False
+    assert stub.divert_to_mid_turn(ev2.message.origin, "again", ev2) is True
 
 
 @pytest.mark.asyncio

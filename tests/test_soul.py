@@ -471,7 +471,7 @@ def _join(alice, voice_mode):
     got = []
 
     async def join(handlers):
-        d._current_reply_channel, d._current_turn_replied = here, False
+        d._current_reply_channel, d._turn_from = here, ("cli", "1000")
         assert d.divert_to_mid_turn(here, "and this", CLIEvent(message=message))
         out = await d._posttooluse_hook({"tool_name": "Read"}, "t", None)
         got.append(out["hookSpecificOutput"]["additionalContext"])

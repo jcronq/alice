@@ -219,6 +219,8 @@ def _discord_channel():
 def _build_daemon_stub(current_turn_is_status_chat: bool):
     """Return a SimpleNamespace that quacks enough like SpeakingDaemon
     for ``_send_message`` to execute without the whole kitchen sink."""
+    from alice_speaking.daemon import SpeakingDaemon
+
     daemon = SimpleNamespace()
     daemon._current_turn_is_status_chat = current_turn_is_status_chat
     daemon._current_turn_kind = "surface"
@@ -226,7 +228,7 @@ def _build_daemon_stub(current_turn_is_status_chat: bool):
     daemon._current_reply_channel = None
     daemon._turn_did_send = False
     daemon._turn_last_outbound = None
-    daemon._current_turn_replied = False
+    daemon._has_sent = lambda text: SpeakingDaemon._has_sent(daemon, text)
     daemon.events = MagicMock()
     daemon._dispatch_outbound = AsyncMock()
 
@@ -270,7 +272,6 @@ async def test_send_message_suppresses_on_status_chat_focused():
     args, kwargs = daemon.events.emit.call_args
     assert args[0] == "signal_suppressed_presence"
     assert daemon._turn_did_send is True
-    assert daemon._current_turn_replied is True
     assert daemon._turn_last_outbound == "hi"
 
 

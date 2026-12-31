@@ -359,13 +359,13 @@ def test_daemon_posttooluse_dispatches_cron_tools(tmp_path, monkeypatch):
 
     class _Stub:
         _channel_key = staticmethod(SpeakingDaemon._channel_key)
+        _take_chat_follow_ups = SpeakingDaemon._take_chat_follow_ups
 
         def __init__(self):
             self.events = _StubEvents()
             self._mid_turn_inbox = {}
             self._current_reply_channel = None
             self._current_principal_display_name = None
-            self._current_turn_replied = False
 
     stub = _Stub()
     hook = SpeakingDaemon._posttooluse_hook.__get__(stub, _Stub)

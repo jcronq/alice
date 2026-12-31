@@ -265,7 +265,7 @@ class CallMinutes:
         w.wordless = private
         prompt = load_prompt("speaking.turn.minutes", name=spoken_name(who), recipient=who.id, calls=len(entry["calls"]),
                              transcript=what, private=private, unread=SAID in what, again=entry["tries"] > 0, max_chars=MAX_BYTES - 300)
-        before = ctx._current_turn_kind, ctx._current_turn_replied
+        before = ctx._current_turn_kind
         ctx._current_turn_kind = KIND
         turn_id, text, error = uuid.uuid4().hex[:12], "", ""
         note_owner.expect(ctx, turn_id, note_owner.of_person(who.id, "call"))
@@ -278,7 +278,7 @@ class CallMinutes:
             log.exception("calls: writing the minutes failed")
             error = type(e).__name__
         finally:
-            ctx._current_turn_kind, ctx._current_turn_replied = before
+            ctx._current_turn_kind = before
             self.writing = None
         if w.state:
             outcome = w.state
@@ -329,7 +329,7 @@ class CallMinutes:
             w._free.set()
             self._note(w.entry, state=w.state or "waiting")
         daemon._turn_last_outbound = text
-        daemon._turn_did_send = daemon._current_turn_replied = True
+        daemon._turn_did_send = True
 
 
 def _call_turns_left(surface_dir: pathlib.Path) -> bool:

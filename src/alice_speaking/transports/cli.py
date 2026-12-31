@@ -356,6 +356,11 @@ class CLITransport:
                 divert = getattr(ctx, "divert_to_mid_turn", None)
                 if divert is not None and divert(msg.origin, msg.text, event):
                     continue
+                # Another chat's turn is running, or others are in line.
+                lock = getattr(ctx, "_turn_lock", None)
+                if (lock is not None and lock.locked()) or not ctx._queue.empty():
+                    with contextlib.suppress(Exception):
+                        await self.signal_queued(msg.origin)
             await ctx._queue.put(event)
 
     async def handle(self, ctx: DaemonContext, event: CLIEvent) -> None:
@@ -393,9 +398,10 @@ class CLITransport:
         await self._write_event(writer, {"type": "done"})
 
     async def signal_queued(self, channel: ChannelRef) -> None:
-        """Tell a client its message was diverted into the running turn
+        """Tell a client its message waits: diverted into the running turn
         (not terminal: ``steered`` + ``done`` follow on delivery, or the
-        turn-end flush runs it as the next turn on this connection)."""
+        turn-end flush runs it as the next turn on this connection), or
+        behind another chat's turn (``turn_start`` follows)."""
         writer = self._writers.get(channel.address)
         if writer is None:
             return

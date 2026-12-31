@@ -565,12 +565,13 @@ def test_the_owners_job_is_free(world):
     asyncio.run(go())
 
 
-def test_somebody_who_joins_a_turn_closes_it(world):
+def test_nobody_else_joins_the_owners_turn(world):
+    """Also in one e-mail thread. (Were it to happen, ``joined`` closes the turn.)"""
     w = world(True)
     d = w.daemon
 
     async def inside(spec):
-        d.divert_to_mid_turn(ChannelRef("gmail", "a", durable=True, conversation_id="talk"), "hi",
+        w.joined = d.divert_to_mid_turn(ChannelRef("gmail", "a", durable=True, conversation_id="talk"), "hi",
                              SimpleNamespace(message=message("gmail", "friend")))
         w.now = d._turn_other
 
@@ -578,7 +579,7 @@ def test_somebody_who_joins_a_turn_closes_it(world):
     d.address_book._native_index[("gmail", "friend")] = "friend"
     d._current_reply_channel = ChannelRef("gmail", "b", durable=True, conversation_id="talk")
     asyncio.run(d._run_turn("p", turn_id="t", outbound_recipient=None))
-    assert w.other == [None] and w.now.person == "friend"
+    assert w.other == [None] and w.now is None and w.joined is False
     a, b = OtherPerson("a", frozenset({"1"})), OtherPerson("a", frozenset({"2"}))
     assert other_people.joined(a, b).files == {"1", "2"} and other_people.joined(a, None) is a
     assert other_people.joined(a, OtherPerson("b", frozenset({"3"}))) == dataclasses.replace(a, mixed=True)

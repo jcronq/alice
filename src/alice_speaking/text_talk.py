@@ -476,7 +476,7 @@ class TextTalks:
         turn_id = uuid.uuid4().hex[:12]
         calls.expect(turn_id, f"text:{talk.run}:{talk.conversation}:{turn['n']}", speaking_to=("signal", address))
         note_owner.expect(ctx, turn_id, note_owner.of_person(talk.who.id, "alone"))
-        now = {"_current_turn_kind": KIND, "_current_reply_channel": None, "_current_turn_replied": False,
+        now = {"_current_turn_kind": KIND, "_current_reply_channel": None,
                "_activity_origin": None, "_current_principal_display_name": talk.who.display_name}
         before = {k: getattr(ctx, k, None) for k in now}
         for k, v in now.items():

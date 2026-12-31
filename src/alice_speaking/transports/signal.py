@@ -44,6 +44,7 @@ from core import secret_net
 from core.mentions import own_mentions
 
 from .. import signal_group, signal_reactions, silent_ack
+from ..waiting_icons import WaitingIcons
 from ..infra.signal_rpc import SignalEnvelope
 from ..internal.inbound_journal import JournaledQueue
 from ..signal_dispatch import (
@@ -250,6 +251,10 @@ GROUP_NAME_RETRY_S = 300.0
 # received -> replied | abandoned and the transport renders the state as
 # a reaction on the originating message. Cosmetic feedback only — never
 # load-bearing.
+#: So long a message may wait for its turn before it gets the ⏳. Most turns
+#: begin sooner, and then it would only flicker.
+WAITING_AFTER_S = 5.0
+
 _STATE_EMOJI: dict[str, str] = {
     "received": "👀",
     "replied": "✅",
@@ -289,6 +294,7 @@ class SignalTransport:
         inbound_journal=None,
         group_store_dir: Optional[pathlib.Path] = None,
         reaction_log_path: Optional[pathlib.Path] = None,
+        waiting_icons_path: Optional[pathlib.Path] = None,
     ) -> None:
         # Delayed import-style annotation: SignalClient lives in a sibling
         # module and importing it eagerly would create a cycle through
@@ -347,6 +353,8 @@ class SignalTransport:
         # messages, so an exchange collects at most one thumbs up.
         self._group_reacted_at: dict[tuple[str, str], float] = {}
         self._ack_tasks: set[asyncio.Task] = set()
+        # ⏳ on messages that wait: see :mod:`..waiting_icons`.
+        self._icons = WaitingIcons(self._send_icon, waiting_icons_path)
         # Relayed messages on their way to a peer Alice. Each sender's
         # latest one leaves an event that the next one waits for.
         self._forward_tasks: set[asyncio.Task] = set()
@@ -643,6 +651,7 @@ class SignalTransport:
         self._consume_task = asyncio.create_task(
             self._consume(ctx), name="sig-cons-inner"
         )
+        self._icons.settle_old(_STATE_EMOJI["received"])
         try:
             # return_exceptions=True so cancelling _produce_task during
             # drain doesn't propagate cancellation to _consume_task via
@@ -885,19 +894,19 @@ class SignalTransport:
                 # turn instead of starting a new one. Fire a reaction
                 # on the inbound so the sender sees "yes, caught it"
                 # immediately — otherwise there's no signal back to
-                # them until Alice's reply lands. Fire-and-forget;
-                # failure inside ``react`` is logged, never raised.
-                ack_emoji = ""
-                speaking_cfg = getattr(getattr(ctx, "cfg", None), "speaking", None)
-                if isinstance(speaking_cfg, dict):
-                    ack_emoji = speaking_cfg.get("inbound_stitch_ack_emoji", "") or ""
-                if ack_emoji:
-                    asyncio.create_task(
-                        self.react(channel, env.timestamp, ack_emoji),
-                        name="sig-stitch-ack",
-                    )
+                # them until Alice's reply lands.
+                self._shows_it_waits(ctx, channel, env.timestamp)
                 continue
+            # It has its own turn. Usually that begins at once and puts a 👀
+            # on it; behind another chat's turn it may take a while.
+            self._shows_it_waits(ctx, channel, env.timestamp, after=WAITING_AFTER_S)
             await self._inbox.put(event)
+
+    def _shows_it_waits(self, ctx: DaemonContext, channel: ChannelRef, ts: int, *, after: float = 0.0) -> None:
+        speaking_cfg = getattr(getattr(ctx, "cfg", None), "speaking", None)
+        emoji = speaking_cfg.get("inbound_stitch_ack_emoji") if isinstance(speaking_cfg, dict) else None
+        if emoji:
+            self._icons.wait(channel.address, ts, emoji, after=after)
 
     def _route_group_envelope(
         self, ctx: DaemonContext, env: SignalEnvelope
@@ -1296,8 +1305,9 @@ class SignalTransport:
             head = await self._inbox.get()
             batch = [head]
             try:
-                batch = self._drain_batch(head)
                 async with ctx._turn_lock:
+                    # Only now: with what they added while it waited its turn.
+                    batch = self._drain_batch(head)
                     live = self._claim_reactions(batch)
                     if not live:
                         self._inbox.finish(batch)
@@ -1328,6 +1338,13 @@ class SignalTransport:
                 log.exception("signal consume error")
                 with contextlib.suppress(Exception):
                     self._inbox.finish(batch)
+                for ev in batch:
+                    if self._icons.waits(ev.envelope.source, ev.envelope.timestamp):
+                        await self.set_message_state(
+                            ChannelRef(transport="signal", address=ev.envelope.source, durable=True),
+                            ev.envelope.timestamp,
+                            "abandoned",
+                        )
             finally:
                 self._inbox.task_done()
 
@@ -1364,16 +1381,7 @@ class SignalTransport:
         """Put messages a running turn held but never read back in line,
         ahead of whatever arrived after them. Never drops one: these were
         already accepted, so ``maxsize`` doesn't apply."""
-        waiting: list[SignalEvent] = []
-        while not self._inbox.empty():
-            waiting.append(self._inbox.get_nowait())
-            self._inbox.task_done()
-        limit, self._inbox._maxsize = self._inbox._maxsize, 0
-        try:
-            for ev in [*events, *waiting]:
-                self._inbox.put_nowait(ev)
-        finally:
-            self._inbox._maxsize = limit
+        self._inbox.put_back(events)
 
     async def handle(self, ctx: DaemonContext, event: SignalEvent) -> None:
         """Run one turn for one Signal event.
@@ -1509,6 +1517,16 @@ class SignalTransport:
         protocol is still satisfied structurally."""
         return None
 
+    async def _send_icon(self, address: str, ts: int, emoji: str, author: str) -> None:
+        await self._signal.send_reaction(
+            recipient=address, target_author=author, target_timestamp=ts, emoji=emoji
+        )
+
+    def show_read(self, channel: ChannelRef, target_timestamp: int) -> None:
+        """The 👀, without waiting for it. It keeps its place in line: a ✅, a 👍
+        or her own emoji put on the message after this comes after it."""
+        self._icons.put_soon(channel.address, target_timestamp, _STATE_EMOJI["received"])
+
     async def set_message_state(
         self,
         channel: ChannelRef,
@@ -1531,12 +1549,7 @@ class SignalTransport:
             log.warning("unknown signal message state %r; skipping", state)
             return
         try:
-            await self._signal.send_reaction(
-                recipient=channel.address,
-                target_author=channel.address,
-                target_timestamp=target_timestamp,
-                emoji=emoji,
-            )
+            await self._icons.put(channel.address, target_timestamp, emoji)
         except Exception as exc:  # noqa: BLE001
             log.warning(
                 "send_reaction failed (ts=%d state=%s): %s",
@@ -1578,12 +1591,7 @@ class SignalTransport:
             # Recorded up front so a second message can't slip in a second one.
             self._group_reacted_at[(group_id, author)] = time.time()
         try:
-            await self._signal.send_reaction(
-                recipient=channel.address,
-                target_author=author,
-                target_timestamp=target_timestamp,
-                emoji=emoji,
-            )
+            await self._icons.put(channel.address, target_timestamp, emoji, author=author)
         except Exception as exc:  # noqa: BLE001
             log.warning(
                 "send_reaction failed (ts=%d emoji=%s): %s",

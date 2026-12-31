@@ -440,8 +440,15 @@ bubble in place for a normal one, so there's never a second bubble.
   status-chat surface lands while any turn holds the lock. `read_chat` reports `queued`
   until the `read` row for that `message_at` exists (written when its turn starts), and
   never for anything older than 1 h.
+  While one of Jason's own console turns runs, his next typed messages join it after her
+  next tool call without "Send now" (`chat_inject.claim_follow_ups`); until then Edit works.
+  A question she read there and didn't answer (no `status-chat` after it) gets its own turn.
+  Voice conversations and other people's threads don't join; nor does this exist on pi.
 - **Signal:** the mid-turn stitch reacts ⏳ (`inbound_stitch_ack_emoji`), then 👀 once
-  the steer is drained (or the next turn starts, the usual "received").
+  it is read (or the next turn starts, the usual "received"). Behind another chat's turn the
+  ⏳ comes after 5 s. `alice_speaking/waiting_icons.py` sees to it that none stays.
+- A reply doesn't close the running turn to follow-ups, on any transport; whose message may
+  join is decided in `SpeakingDaemon._may_join`, what counts as answered in `follow_ups.py`.
 - Browser pass (both backends, fakes, desktop + phone, full-page screenshots):
   `python3 apps/alice-console/scripts/verify_chat_queued.py --out /tmp/queued-shots`.
 - **Edit on a queued bubble takes it out of the queue** the moment the editor opens:

@@ -59,7 +59,9 @@ __all__ = [
     "REQUEST_GLOB",
     "ChatInject",
     "archive_delivered",
+    "claim_follow_ups",
     "format_block",
+    "format_follow_ups",
     "process_requests",
     "release_claim",
     "request_path",
@@ -75,6 +77,9 @@ class ChatInject:
     message_at: str
     surface: pathlib.Path
     text: str
+    #: What he typed, without the lines the site adds. Only for a follow-up
+    #: that a console turn took in by itself (:func:`claim_follow_ups`).
+    words: str = ""
 
 
 _VOICE_MODE_RE = re.compile(r"^voice_mode:[ \t]*(\S+)", re.M)
@@ -120,6 +125,16 @@ def format_block(texts: list[str]) -> str:
     return "\n".join([head, *body, tail])
 
 
+def format_follow_ups(texts: list[str]) -> str:
+    """The same for what he wrote while his own console turn was running."""
+    head = "--- Jason wrote this on the Chat tab while you were working on this turn ---"
+    tail = (
+        "--- What you have said so far doesn't answer it, you hadn't read it. If it "
+        "needs an answer, give one on the Chat tab (`status-chat \"...\"`), not Signal. ---"
+    )
+    return "\n".join([head, *(f"Jason: {t}" for t in texts), tail])
+
+
 def _claim_module():
     from status_site import chat_claim
 
@@ -156,7 +171,7 @@ def archive_delivered(inj: ChatInject) -> None:
     trailer = (
         "\n\n---\n"
         f"resolved: {now.isoformat(timespec='seconds')}\n"
-        "verdict: delivered mid-turn — Jason tapped Send now\n"
+        f"verdict: delivered mid-turn — {'a follow-up' if inj.words else 'Jason tapped Send now'}\n"
         "action_taken: injected into the running turn by the daemon\n"
     )
     try:
@@ -183,6 +198,47 @@ def _surface_matches(path: pathlib.Path, message_at: str) -> bool:
         return False
     m = _FRONT_MESSAGE_AT.search(head)
     return bool(_FRONT_CHAT.search(head) and m and m.group(1) == message_at)
+
+
+_WAITS_FOR_ITSELF = re.compile(r"^(?:voice_mode|chat_thread):", re.M)
+
+
+def _follow_up(path: pathlib.Path) -> Optional[ChatInject]:
+    """The waiting surface as a follow-up; ``None`` if it isn't a message the
+    owner wrote in his own thread (a voice conversation has its own rules)."""
+    try:
+        body = path.read_text()
+    except (OSError, ValueError):
+        return None
+    front = body.split("\n---", 1)[0]
+    at = _FRONT_MESSAGE_AT.search(front)
+    said = body.partition("\nHis new message:\n")[2].partition("\n\nRecent chat (")[0]
+    if not (_FRONT_CHAT.search(front) and at and said) or _WAITS_FOR_ITSELF.search(front):
+        return None
+    words, _, files = said.partition("\n\nAttachments (")
+    return ChatInject(at.group(1), path, words if files.endswith("\n  none") else said, words)
+
+
+def claim_follow_ups(surface_dir: pathlib.Path) -> list[ChatInject]:
+    """What the owner has written on the Chat tab and nobody has begun with, oldest
+    first. Each is claimed, so Edit can't take it back any more, and stays on
+    disk until the turn that reads it is over: cut off, it gets its own turn."""
+    cc, found = _claim_module(), []
+    try:
+        paths = sorted(p for p in pathlib.Path(surface_dir).glob("*.md") if not p.name.startswith("."))
+    except OSError:
+        return []
+    for path in paths:
+        inj = _follow_up(path)
+        # The running turn's own message is claimed too. Where nothing can be
+        # written ``claim`` says yes to everything, hence the second look.
+        if (
+            inj is not None
+            and cc.claim(path.parent, inj.message_at, cc.DELIVERED)
+            and cc.claimed_as(path.parent, inj.message_at) == cc.DELIVERED
+        ):
+            found.append(inj)
+    return found
 
 
 def _parse(req: pathlib.Path, surface_dir: pathlib.Path) -> Optional[ChatInject]:
