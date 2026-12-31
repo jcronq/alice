@@ -88,7 +88,8 @@ Text frames are JSON, binary frames are sound. Unknown `type`s are ignored, by b
 The words, his and hers, are ordinary chat messages as well and come over `GET /api/chat/stream` as always. What was said in private stands there only
 for the signed-in person whose conversation it was ([how](signal_calls.md#you-see-the-whole-private-call)).
 **The order is the server's**: show them in the order the server lists them and never sort by time. The engine writes his
-messages, so a client has no pending copy; one that shows its own first replaces it by the row with the same `client_id`, at that row's place. A turn in which
+messages, so a client has no pending copy; one that shows its own first replaces it by the row with the same `client_id`, at that row's place. A message
+of his is stored only when she has been heard answering it for about a second, so her words are on the screen before it: it goes above them, where his `heard` text stood. A turn in which
 she stays silent is the message "…": show it faintly, it has no sound.
 A client without a chat needs neither. Don't read messages aloud that come while a conversation is on.
 
@@ -103,6 +104,8 @@ gone (signed out everywhere, person removed, other role) it ends, a socket with 
    (`"echo":"none"`): she then can't be interrupted by voice, only by tapping. The server takes her own
    words out of what it hears, too, but that alone isn't enough.
 2. **The microphone stays open while she speaks.** Otherwise she can't be interrupted.
+   To get from the device's rate to 16 kHz, filter off what lies above 8 kHz and carry the filter over from one piece to the next
+   (`Resampler` in `chat-helpers.js`): else an "s" comes back as another sound.
 3. **`stop` at once**, from the socket's own thread, not after the queue has been worked through.
 4. **Playing:** begin when 100 ms are there (200 on a mobile network). If it runs dry, wait for 100 ms
    again; never speed up, never skip.

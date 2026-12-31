@@ -202,6 +202,7 @@ import {
   STT_UPLOAD_RATE,
   trimPreroll,
   concatF32,
+  Resampler,
   resampleTo,
   encodeWav16,
   hasSignal,
@@ -308,7 +309,7 @@ import {
   tmStreamOpen,
   parseContinuation,
 } from "./turn-machine.js";
-import { lineIsOn, talkOnLine } from "./conversation-line.js";
+import { LINE_SENT, lineIsOn, talkOnLine } from "./conversation-line.js";
 import { AsSaid, parseWords, visible } from "./as-said.js";
 import { MediaViewer, guardAppNavigation, wireShareSave } from "./lightbox.js";
 
@@ -2752,6 +2753,7 @@ export class AliceChatElement extends HTMLElement {
     const at = parseAt(row.at);
     if (at && this._cutoff && at < this._cutoff) return;
 
+    const place = this._placeOnLine(row);
     const el = this._makeRowElement(row);
     el._row = row;
       this._convDecorateRow(el, row);
@@ -2763,7 +2765,7 @@ export class AliceChatElement extends HTMLElement {
     } else {
       // Said before she began the answer that is being written now, and only here after its first words.
       const late = at && !row._pending && [...this._drafts.values()].find(d => at * 1000 < d.since && d.el.parentNode === this._log);
-      this._log.insertBefore(el, late ? late.el : null);
+      this._log.insertBefore(el, place !== undefined ? place : late ? late.el : null);
       // Our own sends never count as "new" (and _doSend jumps first).
       this._afterAppend({count: !row._pending && !row._local && !el.classList.contains("silent")});
     }
@@ -5846,6 +5848,17 @@ export class AliceChatElement extends HTMLElement {
     }
   }
 
+  // Where a message of his from the line goes: before which element (null: at the end; undefined: as any other). It is
+  // stored only when she has been heard answering it for a second (Duo._really_said), and he may have gone on by then.
+  // So it goes where his bubble stands, or, if that is gone, above her answer.
+  _placeOnLine(row) {
+    if (row.from !== "jason" || row._pending || !this._conv || !this._conv.line || !this._saidOnLine(row)) return undefined;
+    const b = this._liveBubbles && this._liveBubbles.get(LINE_SENT);
+    const d = [...this._drafts.values()].find(d => d.before && d.el.parentNode === this._log);
+    if (d) d.before = false;
+    return b && b.parentNode === this._log ? b.nextSibling : d ? d.el : undefined;
+  }
+
   _saidOnLine(row) {
     const yes = !!this._byLine && String(row.client_id).startsWith("call-");
     if (yes) this._byLine.add(String(row.at));
@@ -5900,7 +5913,8 @@ export class AliceChatElement extends HTMLElement {
   _convStreamSend(c, s, chunk, rate) {
     s.chunks.push(chunk);                      // kept for the HTTP fallback
     if (!c.ws || !c.wsOpen) return;
-    try { c.ws.send(pcm16(resampleTo(chunk, rate))); } catch {}
+    if (!s.down) s.down = new Resampler(rate);
+    try { c.ws.send(pcm16(s.down.add(chunk))); } catch {}
   }
 
   _convStreamMsg(c, data) {
@@ -6277,7 +6291,7 @@ export class AliceChatElement extends HTMLElement {
         queueMicrotask(() => { this._contPass = false; this._hideContinued(); });
       }
       const c = this._conv;
-      if (this._saidOnLine(row) && c && c.line) c.line.onHeard("");
+      if (this._saidOnLine(row) && c && c.line) this._removeLiveBubble(LINE_SENT);
       if (!c || !row.client_id) return;
       const turn = c.clientTurn.get(row.client_id);
       if (turn && !row._pending && !row.queued) this._convDispatch({type: "turn_ingested", turn});
@@ -6349,7 +6363,7 @@ export class AliceChatElement extends HTMLElement {
     let t = this._told && [...this._told.all.values()].find(t => t.row === id || t.key === k || t.held && !t.row && head && t.text.trim().startsWith(head));
     if (t) return t;
     if ([...this._log.querySelectorAll(".chat-bubble.alice")].some(el => el._row && String(el._row.id) === id)) return null;
-    if (!this._drafts.has(k)) this._newDraft(k, k, true);
+    if (!this._drafts.has(k)) this._newDraft(k, k, true).before = !!(this._liveBubbles && this._liveBubbles.get(LINE_SENT));
     t = this._asSaid(k, text);
     t.next = from;
     t.upto = Math.max(from, this._drafts.get(k).text.length);      // after End and Undo: what stood there stays
@@ -6914,6 +6928,16 @@ export class AliceChatElement extends HTMLElement {
     }
     el.firstChild.textContent = text;
     if (state) el.dataset.state = state;
+  }
+
+  // It goes on under another key, where it stands. One that was there already is gone.
+  _renameLiveBubble(key, to) {
+    const el = this._liveBubbles && this._liveBubbles.get(key);
+    if (!el) return;
+    this._removeLiveBubble(to);
+    this._liveBubbles.delete(key);
+    this._liveBubbles.set(to, el);
+    el.dataset.utter = to;
   }
 
   _removeLiveBubble(key = null) {

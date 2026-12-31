@@ -214,7 +214,7 @@ def test_words_as_spoken_in_browser(tmp_path, runs):
     assert r.returncode == 0, out[-4000:]
 
 
-LINE = ["offset", "first", "over", "after-all", "tap", "fails", "stuck", "unsaid", "dropped", "calm", "greeting", "draft", "undo"]
+LINE = ["offset", "first", "over", "after-all", "tap", "fails", "stuck", "unsaid", "dropped", "calm", "greeting", "draft", "undo", "order"]
 LINE_RUNS = [c + x for x in ("", "-phone") for c in LINE]
 
 

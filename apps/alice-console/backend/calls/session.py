@@ -261,6 +261,7 @@ class Call:
         self._late = 0.0               # what they said has waited for this process, at most (s)
         self._samples = 0              # so many have come in
         self._stream_from = 0          # …and this one was the first of the stream
+        self._rest = np.zeros(0, "<i2")        # fewer than three, for the next to_stt
         self._file_until = 0           # …and up to this one a file may be heard in them
         self._waiting_since = 0.0      # the end of the first turn of theirs that got no answer yet
         self._heard_until = 0.0        # the caller's voice
@@ -703,7 +704,12 @@ class Call:
         self._pausing = now
 
     def _feed(self, x: np.ndarray) -> None:
-        self._stream.add(to_stt(x).tobytes())
+        # Always the same three together, counted from the first sample of all, however long the pieces are:
+        # a console page has 16 kHz, and there the three are one sample. Mixed with the next it sounds dull.
+        x = np.concatenate([self._rest, x])
+        n = len(x) // 3 * 3
+        self._rest = x[n:]
+        self._stream.add(to_stt(x[:n]).tobytes())
         self._look(self._stream)
 
     def _look(self, s: stream_stt.StreamSession) -> None:
@@ -815,6 +821,7 @@ class Call:
                 elif not self._heard_some and not self._finals:
                     self._begun_private = False
                 x = np.concatenate(self._ring)[-e["samples"]:]
+                x, self._rest = x[(len(x) - self._samples) % 3:], np.zeros(0, "<i2")
                 self._stream = stream_stt.StreamSession(e["id"], voice.engines()[0], vad.vad())
                 self._stream.keep = self._keep.from_here()
                 self._stream_from = self._samples - len(x)

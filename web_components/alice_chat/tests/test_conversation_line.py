@@ -106,7 +106,8 @@ def test_the_microphone_goes_out_only_when_it_may():
       line.mute(true); line.sound(loud(), 48000); line.mute(false); out.muted = n(s);
       line.interrupted(true); line.sound(loud(), 48000); line.interrupted(false); out.taken = n(s);
       s.bufferedAmount = 10 ** 6; line.sound(loud(), 48000); out.stuck = [s.closed, line.ready];""")
-    assert r == {"before": 0, "one": 682 * 2, "muted": 1, "taken": 1, "stuck": [True, False]}
+    assert 670 * 2 <= r.pop("one") <= 683 * 2                  # 2048 samples of 48 kHz; the filter still waits for a few
+    assert r == {"before": 0, "muted": 1, "taken": 1, "stuck": [True, False]}
 
 
 def test_an_empty_room_is_one_word_a_second_and_nothing_he_says_is_lost():
