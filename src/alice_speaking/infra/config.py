@@ -349,7 +349,7 @@ class Config:
     # Where partners dial in (:mod:`alice_speaking.links`), while the owner has that on:
     # ``ALICE_LINK_PORT``, else the A2A port, which the container publishes anyway and
     # which is free while A2A is off. None: A2A has it.
-    link_port: Optional[int] = 7878
+    link_port: int | None = 7878
     a2a_host: str = "0.0.0.0"
     # Single shared principal for all A2A traffic in v1. Operator points
     # an upstream proxy (oauth2-proxy / Caddy / etc.) at the worker port
