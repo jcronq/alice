@@ -1536,6 +1536,14 @@ table.channels-table select {
   text-transform: uppercase; letter-spacing: 0.08em; margin-top: 0.3rem;
 }
 .account-form button, .account-actions { margin-top: 0.6rem; }
+.account-form[hidden] { display: none; }
+#nameSection { display: flex; flex-direction: column; gap: 1.4rem; }
+#nameSection[hidden], #signNamePw[hidden] { display: none; }
+#nameSection h2, #nameSection h3, #nameSection p { margin: 0; }
+#nameSection h3 { font-size: 0.98rem; }
+#signNamePw { display: flex; flex-direction: column; gap: 0.4rem; }
+.name-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; }
+.account-msg { overflow-wrap: anywhere; }
 .account-msg.ok { color: var(--accent); }
 .account-msg.err { color: var(--err); }
 .passkey-list { list-style: none; padding: 0; margin: 0.4rem 0; }

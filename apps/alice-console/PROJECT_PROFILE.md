@@ -75,6 +75,10 @@ elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
 
 ## People & sign-in (multi-user, passkeys)
 
+- Keep what is a person's under their principal **id** (`_session_principal(s).id`), never under
+  `s["u"]`: that is the sign-in name, which the owner can change (Profile & sign-in → Your name,
+  `backend/own_name.py`). Without principals.yaml the id is `id` in `auth.json`. Test that fills
+  everything first: `tests/test_alice_console_own_name.py`; in a browser: `scripts/verify_own_name.py`.
 - `~/.config/alice-console/principals.yaml` (host-only; template
   `config/principals.yaml.example`): `jason` = primary owner (the original
   `auth.json`/`passkeys.json`), `katie` = household (chat in her own

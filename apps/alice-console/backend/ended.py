@@ -28,8 +28,10 @@ def path(auth_file: Path) -> Path:
 
 
 def _id(session: dict[str, Any]) -> str:
-    """Whose it is and its nonce, which a renewed cookie of the same session keeps."""
-    return hashlib.sha256(f"{session.get('u')}\0{session.get('nonce')}".encode()).hexdigest()[:32]
+    """Whose it is and its nonce, which a renewed cookie of the same session keeps. By the first name
+    they signed in with: a session goes on when they change it, and ends as one."""
+    first = (session.get("names") or [session.get("u")])[0]
+    return hashlib.sha256(f"{first}\0{session.get('nonce')}".encode()).hexdigest()[:32]
 
 
 def _read(f: Path) -> "tuple[dict[str, float] | None, float]":

@@ -705,6 +705,13 @@
     if (name === "about") loadAbout();
   });
 
+  // The sign-in name, where the header and the menu show it; account.js calls this after a change.
+  function showName(name) {
+    for (const id of ["#avatarInitial", "#avatarInitialLg", "#avatarInitialXl"]) { const el = $(id); if (el) el.textContent = name.slice(0, 1).toUpperCase(); }
+    $("#menuName").textContent = name.charAt(0).toUpperCase() + name.slice(1);
+  }
+  window.consoleShowName = showName;
+
   // Profile picture (backend/avatar.py): image over the initial when set,
   // ?v=<content hash> so a new upload is a new URL. account.js calls this
   // after upload / remove.
@@ -767,10 +774,8 @@
     try {
       const me = await getJSON("/api/me");
       owner = me.role === "owner";
-      const init = (me.username || "?").slice(0, 1).toUpperCase();
-      for (const id of ["#avatarInitial", "#avatarInitialLg", "#avatarInitialXl"]) { const el = $(id); if (el) el.textContent = init; }
+      showName(me.username || "?");
       setAvatar(me.avatar_version);
-      $("#menuName").textContent = me.username.charAt(0).toUpperCase() + me.username.slice(1);
       $("#menuInstance").textContent = `${me.instance} instance`;
     } catch { /* app.js handles 401 */ }
     if (!owner) {

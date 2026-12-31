@@ -46,6 +46,11 @@ def main() -> int:
     if out.exists() and not args.force:
         print(f"refuse: {out} exists (use --force to overwrite)", file=sys.stderr)
         return 2
+    try:                                  # what is theirs is kept under their id (backend/principals.py)
+        before = json.loads(out.read_text())
+        owner = before.get("id") or before.get("username")
+    except (OSError, ValueError, AttributeError):
+        owner = None
     out.parent.mkdir(parents=True, exist_ok=True)
 
     password = args.password or _gen_password()
@@ -67,6 +72,8 @@ def main() -> int:
         "session_key": base64.urlsafe_b64encode(session_key).rstrip(b"=").decode(),
         "params": {"n": SCRYPT_N, "r": SCRYPT_R, "p": SCRYPT_P, "dklen": SCRYPT_KEY_LEN},
     }
+    if owner:
+        doc["id"] = owner
     out.write_text(json.dumps(doc, indent=2) + "\n")
     out.chmod(0o600)
 

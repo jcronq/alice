@@ -378,6 +378,36 @@
         </div>
         <p id="avatarMsg" class="account-msg" hidden></p>
       </section>
+      <section id="nameSection" hidden>
+        <h2>Your name</h2>
+        <form id="signNameForm" class="account-form" method="post" action="/api/account/sign-in-name">
+          <h3>To sign in</h3>
+          <p class="muted">What you type on the sign-in page. Now: <strong id="signNameNow"></strong></p>
+          <label for="signName">New sign-in name</label>
+          <input type="text" id="signName" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32" required>
+          <div id="signNamePw">
+            <label for="signNameCurrent">Your password</label>
+            <input type="password" id="signNameCurrent" name="current-password" autocomplete="current-password">
+          </div>
+          <p class="muted">All your devices stay signed in, and your password, passkeys, chat and settings stay as they are. From then on only the new name works on the sign-in page.</p>
+          <div class="name-buttons">
+            <button type="submit" class="btn-primary" id="signNameBtn">Change sign-in name</button>
+            <button type="button" class="btn-link" id="signNamePasskeyBtn" hidden>Use a passkey instead</button>
+          </div>
+          <p id="signNameMsg" class="account-msg" role="status" hidden></p>
+        </form>
+        <form id="calledForm" class="account-form" method="post" action="/api/account/called" hidden>
+          <h3>What Alice calls you</h3>
+          <p class="muted">Only how she speaks to you. It has nothing to do with signing in.</p>
+          <label for="calledName">Alice calls you</label>
+          <input type="text" id="calledName" name="nickname" autocomplete="off" autocapitalize="words" autocorrect="off" spellcheck="false" maxlength="40" required>
+          <div class="name-buttons">
+            <button type="submit" class="btn-primary">Save</button>
+            <button type="button" class="btn-link" id="calledRestartBtn" hidden>Restart Alice now</button>
+          </div>
+          <p id="calledMsg" class="account-msg" role="status" hidden></p>
+        </form>
+      </section>
       <section id="passwordSection">
         <h2>Change password</h2>
         <p class="muted">Signs out every other browser and device.</p>

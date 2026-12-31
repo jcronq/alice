@@ -33,7 +33,7 @@ import time
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from core import secret_net
-from core.config.personae import placeholder
+from core.config.personae import goes_by, placeholder
 
 from . import private_notes
 from .call_answer import SAID  # noqa: F401 — it belongs here for whoever looks for it
@@ -334,7 +334,7 @@ def secret_note(ctx: Any, real: dict[str, Any], thread: Optional[str]) -> str:
     status site says it with every other message, and of this one it has only the marker."""
     if not any(secret_net.MARK in str(x) for x in (real.get("text"), *(real.get("before") or ()))):
         return ""
-    owner = (getattr(ctx, "_personae", None) or placeholder()).user.name
+    owner = goes_by(getattr(ctx, "_personae", None) or placeholder())
     if not thread:
         return secret_net.note(owner)
     who = ctx.address_book.lookup_by_id(thread)

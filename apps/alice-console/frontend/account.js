@@ -37,12 +37,107 @@
     }
   });
 
+  // ---- your name: to sign in, and what Alice calls you (backend/own_name.py) ----
+  const signForm = $("#signNameForm"), signMsg = $("#signNameMsg"), calledForm = $("#calledForm"), calledMsg = $("#calledMsg");
+  let passkeysOnly = false, hasPasskey = false;
+
+  function showSignIn(name) {
+    $("#signNameNow").textContent = name;
+    $("#pwUsername").value = name;
+  }
+
+  function showProof() {
+    $("#signNamePw").hidden = passkeysOnly;
+    $("#signNameCurrent").required = !passkeysOnly;
+    $("#signNameBtn").hidden = passkeysOnly;
+    $("#signNamePasskeyBtn").hidden = !hasPasskey;
+    $("#signNamePasskeyBtn").textContent = passkeysOnly ? "Change it with your passkey" : "Use a passkey instead";
+    $("#signNamePasskeyBtn").className = passkeysOnly ? "btn-primary" : "btn-link";
+  }
+
+  async function loadNames() {
+    try {
+      const r = await fetch("/api/account/name", { credentials: "same-origin" });
+      if (!r.ok) return;                       // only the owner has these two
+      const j = await r.json();
+      passkeysOnly = j.passkey_only;
+      showSignIn(j.sign_in);
+      showProof();
+      calledForm.hidden = j.called === null;
+      if (document.activeElement !== $("#calledName")) $("#calledName").value = j.called || "";
+      $("#nameSection").hidden = false;
+    } catch { /* the rest of the page works without */ }
+  }
+
+  async function send(url, body, msg) {
+    const r = await fetch(url, {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401 && !body.passkey) { location.href = "/login"; return null; }
+    if (r.ok) return j;
+    say(msg, false, r.status === 429 ? "Too many attempts. Wait a few minutes." : (j.detail || `failed (${r.status})`));
+    return null;
+  }
+
+  async function changeSignIn(proof) {
+    signMsg.hidden = true;
+    const buttons = signForm.querySelectorAll("button");
+    if (!$("#signName").reportValidity()) return;
+    buttons.forEach((b) => { b.disabled = true; });
+    try {
+      const j = await send("/api/account/sign-in-name", { name: $("#signName").value, ...(await proof()) }, signMsg);
+      if (!j) return;
+      signForm.reset();
+      showSignIn(j.sign_in);
+      window.consoleShowName?.(j.sign_in);
+      say(signMsg, true, `Done. From now on you sign in as "${j.sign_in}". If your browser saved the old name with your password, let it save the new one.${hasPasskey ? " Your passkey goes on working, also where your device still shows the old name beside it." : ""}`);
+    } catch (ex) {
+      say(signMsg, false, ex.name === "NotAllowedError" ? "The passkey wasn't used, so nothing was changed." : (ex.message || "It didn't work. Nothing was changed."));
+    } finally { buttons.forEach((b) => { b.disabled = false; }); }
+  }
+
+  signForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (passkeysOnly) return;                  // Enter in the field: the passkey has its button
+    changeSignIn(async () => ({ current: $("#signNameCurrent").value }));
+  });
+  $("#signNamePasskeyBtn")?.addEventListener("click", () => changeSignIn(async () => ({ passkey: await window.alicePasskey.answer() })));
+
+  calledForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    calledMsg.hidden = true;
+    try {
+      const j = await send("/api/account/called", { name: $("#calledName").value }, calledMsg);
+      if (!j) return;
+      $("#calledName").value = j.called;
+      const canRestart = !(document.documentElement.dataset.off || "").split(" ").includes("credentials");
+      $("#calledRestartBtn").hidden = !canRestart;
+      say(calledMsg, true, `Saved. Your messages here reach her under the name ${j.called} from now on. Everywhere else she uses it after her next restart.`);
+    } catch (ex) { say(calledMsg, false, "Network error: " + ex.message); }
+  });
+  $("#calledRestartBtn")?.addEventListener("click", async (e) => {
+    if (!confirm("Restart Alice now? What she is doing at the moment is broken off.")) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    say(calledMsg, true, "Restarting her…");
+    try {
+      const r = await fetch("/api/alice/restart", { method: "POST", credentials: "same-origin" });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.ok) { btn.hidden = true; say(calledMsg, true, "Restarted. She knows your name now."); }
+      else say(calledMsg, false, "The restart didn't work. The name is saved all the same.");
+    } catch { say(calledMsg, false, "The restart didn't work. The name is saved all the same."); }
+    btn.disabled = false;
+  });
+
   // ---- passkeys ----
   const list = $("#passkeyList");
   const addBtn = $("#passkeyAddBtn");
   const pkMsg = $("#passkeyMsg");
 
   async function loadPasskeys() {
+    loadNames();
     let data;
     try {
       const r = await fetch("/api/account/passkeys", { credentials: "same-origin" });
@@ -84,6 +179,8 @@
       list.append(li);
     }
     addBtn.hidden = !(data.rp_id && window.alicePasskey && window.alicePasskey.supported());
+    hasPasskey = !addBtn.hidden && (data.passkeys || []).some((p) => p.rp_id === data.rp_id);
+    showProof();
   }
 
   addBtn?.addEventListener("click", async () => {

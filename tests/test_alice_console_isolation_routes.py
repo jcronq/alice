@@ -73,6 +73,7 @@ CONSOLE = {
         GET /api/parts  POST /api/parts/{part}
         GET /api/secrets  POST /api/secrets/save  POST /api/secrets/delete
         POST /api/secrets/service/save  POST /api/secrets/service/test  POST /api/secrets/service/delete  POST /api/secrets/service/old
+        GET /api/account/name  POST /api/account/sign-in-name  POST /api/account/called
         POST /api/account/fresh/options  POST /api/account/fresh/verify  POST /api/account/fresh/password
         GET /api/services  POST /api/services/{name}/{action}  POST /api/alice/restart
         GET /api/inference/state  GET /api/inference/history  GET /api/inference/cache

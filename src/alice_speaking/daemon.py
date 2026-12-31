@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 
 from core.config.auth import ensure_auth_env
 from core.config.model_aliases import CLAUDE_BACKENDS, resolve_model
+from core.config.personae import goes_by
 from core.kernel import KernelSpec, make_kernel
 from core.note_fields import NoteFields
 from claude_agent_sdk import HookMatcher
@@ -1273,7 +1274,7 @@ class SpeakingDaemon:
         self._turn_voice = voice_mode
         self._turn_other = other
         if other is not None and other.held and self._others_locked:
-            name = getattr(getattr(getattr(self, "_personae", None), "user", None), "name", "")
+            name = goes_by(getattr(self, "_personae", None))
             prompt = other_people_module.notice(other, self.cfg.speaking, name) + prompt
         # A fork deals with one thing; what is new goes to the live session.
         forks = getattr(self, "forks", None) if getattr(self, "_fork", None) is None else None
@@ -4186,7 +4187,7 @@ class _MediaPort:
 
     def name(self, person: str) -> str:
         if not person:
-            return self._d._personae.user.name
+            return goes_by(self._d._personae)
         record = self._d.address_book.lookup_by_id(person)
         return record.display_name if record is not None else "Somebody"
 

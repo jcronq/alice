@@ -94,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         doc = yaml.safe_load(pfile.read_text()) or {}
         pr.parse(pfile.read_text(), primary_user)  # refuse to build on a broken file
     else:
-        pid = primary_user if pr.ID_RE.match(primary_user) else "owner"
+        pid = pr.primary_id(auth_file)
         doc = {"principals": {pid: {"role": "owner", "primary": True, "display_name": primary_user.capitalize()}}}
     people = doc.setdefault("principals", {})
     existing = people.get(args.id)

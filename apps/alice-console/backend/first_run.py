@@ -3,7 +3,8 @@
 ``python -m backend.first_run code`` (run at the computer, by ``bin/alice-app code``) prints a code
 such as ``K7QM-4XWP`` and keeps its hash in ``first-code.json`` beside ``auth.json``. ``/welcome``
 takes it, once, within MINUTES. With ``--reset`` the code also works when there is an owner already:
-a new password, every session ended, all passkeys gone, everything else as it was.
+a new password, every session ended, all passkeys gone, everything else as it was, also under another
+name: what is the owner's hangs on their id, which stays.
 
 Without a live code none of this does anything, so a host whose ``auth.json`` came from
 ``scripts/init_auth.py`` has no first sign-in. Five wrong tries end a code: 40 random bits can't be
@@ -108,6 +109,7 @@ def login_name(name: Any) -> str:
 
 
 def register(app: Any, m: ModuleType, frontend_dir: Path) -> None:
+    from . import own_name
     from . import security as sec
 
     @app.get("/welcome", include_in_schema=False)
@@ -139,12 +141,19 @@ def register(app: Any, m: ModuleType, frontend_dir: Path) -> None:
             raise HTTPException(status_code=400, detail=f"The password needs at least {sec.MIN_PASSWORD_LEN} characters.")
         if len(password) > 1024:
             raise HTTPException(status_code=400, detail="That password is too long.")
+        old = m._principals.primary_auth(m.AUTH_FILE)            # {}: nobody yet, or not readable
+        if why := own_name.taken(m, name):
+            raise HTTPException(status_code=409, detail=why)
         if not take(m.AUTH_FILE, body.get("code")):
             sec.LIMITER.fail(ip, global_cap=False)
             raise HTTPException(status_code=401, detail="That code isn't right. Look at it again; after five wrong tries you need a new one.")
         salt = secrets.token_bytes(m.SCRYPT_SALT_LEN)
+        owner = name
+        if old:
+            own_name.settle(m)
+            owner = m._principals.primary(m._principals_map()).id
         auth = {
-            "username": name, "hash": m._b64e(m._scrypt(password, salt)), "salt": m._b64e(salt),
+            "username": name, "id": owner, **own_name.earlier(old, name), "hash": m._b64e(m._scrypt(password, salt)), "salt": m._b64e(salt),
             "session_key": m._b64e(secrets.token_bytes(32)),
             "params": {"n": m.SCRYPT_N, "r": m.SCRYPT_R, "p": m.SCRYPT_P, "dklen": m.SCRYPT_KEY_LEN},
             "password_changed": sec._now_iso(),
@@ -152,6 +161,7 @@ def register(app: Any, m: ModuleType, frontend_dir: Path) -> None:
         m.AUTH_FILE.with_name("passkeys.json").unlink(missing_ok=True)
         sec.write_private_json(m.AUTH_FILE, auth)
         m._principals.REGISTRY.clear()
+        m.app.state.push.store.keep_only(owner, "")          # signed-out devices get no alerts
         sec.LIMITER.success(ip)
         m.log.warning("first sign-in: the owner's sign-in was set from %s", ip)
         resp = JSONResponse({"ok": True, "username": name, "redirect": "/"})

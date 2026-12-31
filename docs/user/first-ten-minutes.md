@@ -60,6 +60,10 @@ for personal use. Nobody else can open the address.
 
 Use `serve`, never `tailscale funnel`: that would put the app on the public internet.
 
+**Another name.** Your initial → Profile & sign-in → Your name. There are two, and they have
+nothing to do with each other: the one you sign in with, and what Alice calls you. For the first
+it asks for your password or a passkey. Your devices stay signed in, and everything stays where it is.
+
 ## What works where
 
 | | `http://192.168…` at home | On the computer, `http://localhost:8089` | `https://…ts.net` |
@@ -78,7 +82,7 @@ along, your password included. In a Wi-Fi you share with strangers, use Tailscal
 |---|---|
 | The page doesn't open on the phone | Same Wi-Fi? A guest Wi-Fi often doesn't reach other devices. On the computer: `alice-app` |
 | "No code waiting", or the code expired | `alice-app code` |
-| Forgot the password | `alice-app code --reset`. It signs out every device |
+| Forgot the password or the name | `alice-app code --reset`. It signs out every device |
 | `alice-app: command not found` | Close the Terminal and open it again |
 | "My sign-in for the AI model isn't accepted" | The app: your initial → Credentials. Put a new key or token in, then Restart. A new token: `claude setup-token` on any computer with Claude Code |
 | She doesn't answer | `docker logs --tail 50 alice`, and send what it says to whoever helps you |

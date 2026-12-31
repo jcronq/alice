@@ -507,7 +507,9 @@ def test_api_subscribe_list_test_unsubscribe(api):
     assert c.post("/api/push/test", json={"endpoint": APPLE}).json() == {"ok": True}
     assert sender.sent and sender.sent[-1][0] == APPLE
     # Another user can't see, test or delete it.
-    who["u"] = "mallory"
+    (tmp / "principals.yaml").write_text(
+        "principals:\n  jason: {role: owner, primary: true}\n  mallory: {role: household}\n")
+    who.update(u="mallory", p="mallory")
     assert c.get("/api/push/subscriptions").json()["subscriptions"] == []
     assert c.post("/api/push/test", json={"endpoint": APPLE}).status_code == 404
     assert c.post(f"/api/push/subscriptions/{lst[0]['id']}/delete").status_code == 404
@@ -515,7 +517,7 @@ def test_api_subscribe_list_test_unsubscribe(api):
         c.post("/api/push/unsubscribe", json={"endpoint": APPLE}).json()["removed"]
         is False
     )
-    who["u"] = "jason"
+    who.update(u="jason", p="jason")
     assert (
         c.post("/api/push/unsubscribe", json={"endpoint": APPLE}).json()["removed"]
         is True
