@@ -791,7 +791,7 @@ table.channels-table select {
 .svc-state.unused { background: transparent; color: var(--text-muted); }
 .svc-unused td:first-child { opacity: 0.6; }
 .svc-state .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.svc-actions { display: flex; gap: 0.3rem; }
+.svc-actions { display: flex; flex-wrap: wrap; gap: 0.3rem; }
 .svc-actions button {
   font-size: 0.75rem;
   padding: 0.28rem 0.6rem;
@@ -802,6 +802,24 @@ table.channels-table select {
 }
 .svc-actions button:hover { color: var(--text); border-color: var(--accent-dim); }
 .svc-actions button.danger:hover { color: var(--err); border-color: var(--err); }
+
+.signal-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.8rem 1.1rem;
+  margin-bottom: 0.8rem;
+}
+.signal-card summary { cursor: pointer; list-style: none; display: flex; flex-direction: column; gap: 0.35rem; }
+.signal-card summary::-webkit-details-marker { display: none; }
+.signal-head { display: flex; align-items: center; gap: 0.6rem; }
+.signal-head .svc-state { white-space: nowrap; }
+.signal-card summary .signal-head::after { content: "▾"; margin-left: auto; color: var(--text-muted); }
+.signal-card[open] summary .signal-head::after { content: "▴"; }
+.signal-card.plain summary { cursor: default; }
+.signal-card.plain summary .signal-head::after { content: none; }
+.signal-part { margin: 0.7rem 0 0; padding-top: 0.7rem; border-top: 1px solid var(--border-soft); }
+.signal-part p { margin: 0.25rem 0 0; }
 
 /* ─── models ─── */
 .models-shell {

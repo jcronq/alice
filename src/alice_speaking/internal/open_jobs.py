@@ -22,6 +22,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
+from core.turn_failure import OUTAGES
+
 from .background_task import BackgroundTaskCompleteEvent, job_from_json, job_to_json
 
 log = logging.getLogger(__name__)
@@ -31,6 +33,11 @@ CUT_OFF = "cut_off"
 #: If the turn with the news broke off, she gets it again after this.
 AGAIN_S = 600.0
 _KEEP_BRIEFS_S = 7 * 86400
+#: So many turns with the news failed, and it is set aside: maybe the news itself is the reason.
+FAILURES = 2
+#: Where to, within the folder, and how long it stays there.
+ASIDE = "set-aside"
+KEEP_ASIDE_S = 14 * 86400
 
 
 @dataclass
@@ -44,6 +51,8 @@ class Job:
     added: list[str] = field(default_factory=list)
     #: Where its output went, if it is a command.
     output: str = ""
+    #: Turns with the news of it that failed.
+    failed: int = 0
 
 
 class OpenJobs:
@@ -58,6 +67,8 @@ class OpenJobs:
     def _save(self, job: Job) -> None:
         doc = {**{f.name: getattr(job, f.name) for f in dataclasses.fields(job) if f.name != "event"},
                "job": job_to_json(job.event)}
+        if not job.failed:
+            del doc["failed"]           # an older version can read it, too
         _write(self._path(job.event.handle), json.dumps(doc, ensure_ascii=False))
 
     def began(self, event: BackgroundTaskCompleteEvent, brief: Optional[str], *, output: str = "") -> None:
@@ -84,6 +95,24 @@ class OpenJobs:
             except OSError:
                 log.exception("job file of %s can't be deleted", handle)
 
+    def turn_failed(self, handles: Iterable[str]) -> bool:
+        """A turn with the news of these failed. ``True``: it was one too many, and they are set aside:
+        the files are kept, but she isn't told again by herself."""
+        jobs = [job for h in handles if (job := self._read(self._path(h))) is not None]
+        for job in jobs:
+            job.failed += 1
+            self._save(job)
+        if not any(job.failed >= FAILURES for job in jobs):
+            return False
+        aside = self._folder / ASIDE
+        aside.mkdir(mode=0o700, exist_ok=True)
+        for job in jobs:
+            for file in (self._path(job.event.handle), self._folder / f"{job.event.handle}.md"):
+                if file.exists():
+                    os.replace(file, aside / file.name)
+                    os.utime(aside / file.name)         # its age counts from now
+        return True
+
     def _read(self, path: pathlib.Path) -> Optional[Job]:
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
@@ -96,9 +125,10 @@ class OpenJobs:
 
     def left(self) -> list[Job]:
         """At startup: the jobs that were running when the last daemon ended."""
-        for old in self._folder.glob("*.md"):
+        for old, keep in [*((f, _KEEP_BRIEFS_S) for f in self._folder.glob("*.md")),
+                          *((f, KEEP_ASIDE_S) for f in (self._folder / ASIDE).glob("*.*"))]:
             try:
-                if time.time() - old.stat().st_mtime > _KEEP_BRIEFS_S:
+                if time.time() - old.stat().st_mtime > keep:
                     old.unlink()
             except OSError:
                 pass
@@ -162,8 +192,18 @@ def _write(path: pathlib.Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def again(daemon: Any, event: Any) -> None:
-    """The turn with the news broke off. (If the daemon ends meanwhile, the next one finds the files.)"""
+def again(daemon: Any, event: Any, why: Optional[str] = None) -> None:
+    """The turn with the news broke off: once more later, but not for ever. ``why``: it failed
+    (:mod:`core.turn_failure`). While the model can't be reached at all, that says nothing about the news.
+    (If the daemon ends meanwhile, the next one finds the files.)"""
+    if why is not None and why not in OUTAGES:
+        try:
+            handles = event.handle.split(", ")
+            if daemon._open_jobs.turn_failed(handles):
+                daemon.events.emit("background_jobs_set_aside", handles=handles, reason=why)
+                return
+        except OSError:
+            log.exception("the news of cut-off jobs can't be set aside")
     asyncio.get_running_loop().call_later(AGAIN_S, daemon._queue.put_nowait, event)
 
 

@@ -24,6 +24,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any, Iterator, Optional
 
+from core import turn_failure
 from core.mentions import own_mentions
 from core.note_fields import NoteFields
 from core.sdk_compat import _short
@@ -238,6 +239,7 @@ async def _fire_missed_reply_guardrail(
     sender_name: str,
     turn_id: str,
     turn_start_ms: int,
+    why: Optional[str] = None,
 ) -> bool:
     """Send the missed-reply fallback + drop a fault surface + (grand-alice)
     A2A-notify main-alice.
@@ -344,9 +346,10 @@ async def _fire_missed_reply_guardrail(
             recovery.source,
             recovery.detail,
         )
+        ctx._turn_did_send = True
         return True
 
-    fallback_text = missed_reply_module.pick_fallback_text(principal_id)
+    fallback_text = missed_reply_module.pick_fallback_text(principal_id, why)
 
     # 1. Fallback send on the originating Signal channel. Bypasses the
     #    quiet-hours queue — this is a reply to an inbound, same rule
@@ -664,6 +667,10 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         )
 
     error: Optional[str] = None
+    # For the status of Signal: why they got no answer; "": it all went well; None: nothing to be learnt from it.
+    failure: Optional[str] = None
+    health = getattr(ctx, "signal_health", None)
+    unsent_before = health.unsent if health is not None else 0
     prev_kind = ctx._current_turn_kind
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
@@ -784,11 +791,15 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 )
             ),
         )
+        runner = getattr(ctx, "turn_runner", None)
+        why = getattr(runner, "failure", None)
+        if why and not getattr(runner, "failed_after_reply", False):
+            failure = why
+        elif not why:
+            failure = ""
         if ctx._turn_did_send or getattr(ctx, "_answered_by_ringing", bool)():
             terminal_state = "replied"
-        elif getattr(
-            getattr(ctx, "turn_runner", None), "last_silence_deliberate", False
-        ):
+        elif getattr(runner, "last_silence_deliberate", False):
             # Nothing to say, on purpose: not a missed reply. The sender
             # gets a 👍 below unless she picked her own reaction.
             terminal_state = "silent"
@@ -828,6 +839,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
             #
             # Design: cortex-memory/research/2026-05-18-missed-reply-fallback-design.md
             # Jason directive 2026-11-24: "there should always be a response"
+            failure = failure or turn_failure.NO_ANSWER
             if await _fire_missed_reply_guardrail(
                 ctx,
                 channel=channel,
@@ -835,11 +847,16 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 sender_name=sender_name,
                 turn_id=turn_id,
                 turn_start_ms=turn_start_ms,
+                why=why,
             ):
                 terminal_state = "replied"
+                if ctx._turn_did_send:
+                    failure = ""        # by another way than usual
     except Exception as exc:  # noqa: BLE001
         log.exception("turn failed for %s", sender_name)
         error = f"{type(exc).__name__}: {exc}"
+        why = turn_failure.reason_of(exc)
+        failure = None if ctx._turn_did_send else why
         # In a group, only the owner's turns get an error notice (in the
         # group). Members never see internals.
         notify_error = not is_group or (group_acl is not None and group_acl.actionable)
@@ -850,7 +867,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 await ctx.signal_transport.send(
                     OutboundMessage(
                         destination=channel,
-                        text=f"Hit an error ({type(exc).__name__}). Session preserved — reply to retry.",
+                        text=turn_failure.to_sender(why, began=ctx._turn_did_send),
                     )
                 )
     finally:
@@ -929,12 +946,20 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                     channel="group" if ev.envelope.group_id else "direct",
                 )
             )
+        if health is not None and failure is not None:
+            if not failure and health.unsent > unsent_before:
+                failure = turn_failure.NOT_SENT
+            if failure:
+                health.not_answered(failure)
+            else:
+                health.answered()
         ctx.events.emit(
             "signal_turn_end",
             turn_id=turn_id,
             sender_name=sender_name,
             message_count=len(batch),
             error=error,
+            failure=failure or None,
             duration_ms=int((time.time() - started) * 1000),
         )
 
@@ -2474,7 +2499,7 @@ async def handle_background_task_complete(
         if cut_off and getattr(ctx.turn_runner, "clean_end", True) is not False:
             ctx._open_jobs.over(event.handle.split(", "))
         elif cut_off:
-            open_jobs.again(ctx, event)
+            open_jobs.again(ctx, event, getattr(ctx.turn_runner, "failure", None))
     except Exception as exc:  # noqa: BLE001
         log.exception(
             "background_task completion turn failed for handle %s",
@@ -2482,7 +2507,7 @@ async def handle_background_task_complete(
         )
         error = f"{type(exc).__name__}: {exc}"
         if cut_off:
-            open_jobs.again(ctx, event)
+            open_jobs.again(ctx, event, turn_failure.reason_of(exc))
     finally:
         ctx._activity_origin = prev_origin
         ctx.events.emit(

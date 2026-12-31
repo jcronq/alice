@@ -84,6 +84,7 @@ from . import principals as _principals
 from . import control_link as _control
 from . import first_run as _first_run
 from . import parts as _parts
+from . import signal_health as _signal_health
 from .still_here import StillHere, while_here
 
 # ─────────────────────────────────────────────────────────────────────
@@ -6508,6 +6509,12 @@ async def services_list(
         except subprocess.TimeoutExpired:
             out.append({"name": name, "state": "timeout"})
     return {"container": ALICE_CONTAINER, "supervisor": "s6", "services": out}
+
+
+@app.get("/api/services/signal")
+async def services_signal(_s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:
+    """Does Signal work from end to end (backend/signal_health.py)? Reads one small file."""
+    return _signal_health.view(WORKER_STATE_DIR, no_sign_in=_parts.sign_in_missing())
 
 
 @app.post("/api/services/{name}/{action}")

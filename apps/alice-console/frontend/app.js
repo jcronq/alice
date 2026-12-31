@@ -1317,7 +1317,37 @@
   // ─── services tab ───
   const servicesBody = $("#servicesBody");
 
+  // "at 2:21 PM", "yesterday at 2:21 PM", "on Dec 30 at 2:21 PM"; after "since" without the first word.
+  function clockTime(at, since = false) {
+    const d = new Date(at * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+    const time = `at ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "\u00a0")}`;
+    const said = days === 0 ? time : days === 1 ? `yesterday ${time}` : `on ${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
+    return since ? said.replace(/^(at|on) /, "") : said;
+  }
+
+  // Signal from end to end (backend/signal_health.py): one sentence, the three parts on tapping.
+  async function loadSignal() {
+    const card = $("#signalCard"), head = $("#signalState");
+    const cls = { green: "up", yellow: "missing", red: "down" }, word = { green: "works", yellow: "partly", red: "doesn't work", unknown: "not known" };
+    const pill = (node, state, text) => { node.className = "svc-state " + (cls[state] || "unused"); node.replaceChildren(el("span", { class: "dot" }), text); return node; };
+    const say = x => x.line.replace(/(since )?\{at\}/, (_, since) => (since || "") + (x.at ? clockTime(x.at, !!since) : "a while ago"));
+    let s;
+    try { s = await api("/api/services/signal"); } catch (e) { s = { state: "unknown", line: `Couldn't ask: ${e.message}`, parts: [] }; }
+    pill(head, s.state, word[s.state] || s.state);
+    $("#signalLine").textContent = say(s);
+    const rows = s.parts.map(p => el("div", { class: "signal-part" }, [
+      el("div", { class: "signal-head" }, [el("b", { text: p.title }), pill(el("span"), p.state, { green: "OK", yellow: "watch", red: "fault" }[p.state] || "?")]),
+      el("p", { text: say(p) }),
+      p.state !== "green" ? el("p", { class: "muted", text: p.last_good ? `All was well ${clockTime(p.last_good)}.` : "No good time is known yet." }) : "",
+    ]));
+    if (s.aside) rows.push(el("p", { class: "signal-part muted", text: say(s.aside) }));
+    $("#signalParts").replaceChildren(...rows);
+    card.classList.toggle("plain", !rows.length);
+    card.hidden = false;
+  }
+
   async function loadServices() {
+    loadSignal();
     try {
       const data = await api("/api/services");
       const noS6 = data.supervisor === "none";

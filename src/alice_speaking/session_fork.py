@@ -51,6 +51,7 @@ from claude_agent_sdk import HookMatcher
 from core import send_log
 from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent
 from core.note_fields import NoteFields
+from core.turn_failure import OUTAGES
 from prompts import load as load_prompt
 
 from . import context_rewind, note_owner, only_informs, other_people, soul, text_talk
@@ -89,6 +90,11 @@ AGAIN_S = 60.0
 AGAIN_MOST_S = 3600.0
 #: In a conversation by voice a record waits until nobody has spoken for so long.
 PAUSE_S = 10.0
+#: A record that was in so many turns that failed is set aside: maybe it is the reason.
+FAILURES = 2
+#: Where to, within the folder, and how long it stays there.
+ASIDE = "set-aside"
+KEEP_ASIDE_S = 14 * 86400
 #: Something urgent, or a record that has waited for ``PATIENCE_S``, takes a shorter pause.
 SHORT_PAUSE_S = 2.0
 PATIENCE_S = 180.0
@@ -171,6 +177,8 @@ class Fork:
     tell: list[Tell] = field(default_factory=list)
     #: So often its record was in a turn of the main session that broke off,
     given: int = 0
+    #: turns with it that failed (an outage of the model doesn't count),
+    failed: int = 0
     #: and what that had told whom by then.
     told: list[tuple[str, str]] = field(default_factory=list)
     jobs: list[str] = field(default_factory=list)
@@ -206,6 +214,8 @@ class Fork:
     def to_json(self) -> dict[str, Any]:
         doc = {f.name: getattr(self, f.name) for f in dataclasses.fields(self) if f.name != "event"}
         doc["tell"] = [dataclasses.asdict(t) for t in self.tell]
+        if not self.failed:
+            del doc["failed"]           # an older version can read it, too
         if isinstance(self.event, SurfaceEvent):
             return doc | {"surface": str(self.event.path)}
         job = job_to_json(self.event)
@@ -550,11 +560,14 @@ class Forks:
         """…and one of which nothing is noted?"""
         return any(map(is_unnoted, self._taken))
 
-    def turn_over(self, ok: bool) -> None:
-        """The main turn is over. ``ok``: its prompt is in the session now."""
+    def turn_over(self, ok: bool, why: Optional[str] = None) -> None:
+        """The main turn is over. ``ok``: its prompt is in the session now. ``why``: it failed
+        (:mod:`core.turn_failure`); ``None`` if it was only broken off."""
         self._mark = None
         taken, self._taken = self._taken, []
         if not ok:
+            if why is not None and why not in OUTAGES:
+                taken = [fork for fork in taken if not self._too_often(fork, why)]
             self._records = taken + self._records
             if taken:
                 self._look_later(min(AGAIN_S * 2 ** (max(f.given for f in taken) - 1), AGAIN_MOST_S))
@@ -562,6 +575,35 @@ class Forks:
         for fork in taken:
             self._d.events.emit("session_fork_record", handle=fork.handle, waited_s=round(time.time() - fork.ended, 1))
             self._forget(fork)
+
+    def _too_often(self, fork: Fork, why: str) -> bool:
+        """One more turn with this record failed. After ``FAILURES`` it is set aside, so that the next message
+        goes through without it: the file is kept, but nobody gets it by itself any more. So are its
+        copies of the session if they alone have the words (:meth:`Fork.to_json`)."""
+        fork.failed += 1
+        if fork.failed < FAILURES:
+            self._save(fork)
+            return False
+        try:
+            if fork.event is not None and not is_private(fork):
+                fork.copies = [sid for sid in fork.copies if not self._delete_copy(sid)]
+            self._save(fork)
+            aside = self.folder / ASIDE
+            aside.mkdir(mode=0o700, exist_ok=True)
+            os.replace(self._file(fork), aside / self._file(fork).name)
+            (self.folder / f"{fork.handle}.session").unlink(missing_ok=True)
+        except OSError:
+            log.exception("record of %s can't be moved; it is left out until the next start", fork.handle)
+        self._d.events.emit("session_fork_set_aside", handle=fork.handle, failed=fork.failed, reason=why)
+        return True
+
+    def _clear_aside(self) -> None:
+        for path in (self.folder / ASIDE).glob("*.json"):
+            with contextlib.suppress(OSError, ValueError):
+                if time.time() - path.stat().st_mtime > KEEP_ASIDE_S and all(
+                    [self._delete_copy(sid) for sid in json.loads(path.read_text(encoding="utf-8")).get("copies", ())]
+                ):
+                    path.unlink()
 
     def main_told(self, to: str, text: str) -> None:
         """The main session has told somebody something, in a turn that has records in its prompt. Should
@@ -685,6 +727,7 @@ class Forks:
 
     def recover(self) -> None:
         """Startup: what the last process left. Never blocks it."""
+        self._clear_aside()
         for path in sorted([*self.folder.glob("fork-*.json"), *self.folder.glob("talk-*.json")]):
             try:
                 doc = json.loads(path.read_text(encoding="utf-8"))

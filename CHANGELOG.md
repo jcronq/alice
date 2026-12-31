@@ -7,6 +7,16 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
+## Unreleased
+
+- **The app says whether Signal works**, under Services: whether messages arrive, whether hers go out, and whether they
+  get an answer, in one sentence, with the details on tapping. If two answers in a row don't come about, she says so in
+  the app's chat, with the reason, and once more when it works again.
+- **Instead of a general error she names the reason** when a message on Signal gets no answer: the usage limit, a safety
+  filter, an expired sign-in, or that it took too long.
+- **A waiting note can no longer block every answer.** What she noted about a finished or cut-off job is set aside after two
+  failed turns, and kept for two weeks.
+
 ## 0.44.0 - 2026-12-30
 
 ### The app

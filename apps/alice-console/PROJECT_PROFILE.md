@@ -209,6 +209,14 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   `python3 apps/alice-console/scripts/verify_nav_redesign.py --out /tmp/nav-shots`; real
   data (read-only) — add `--live-status http://10.20.30.177:8095`.
 
+## Signal, from end to end
+
+System → **Services** opens with a card about Signal (`GET /api/services/signal`, owner only): one sentence, and on
+tapping Receiving, Sending and Answering, each with the last time it worked. The daemon writes the facts to
+`signal-health.json` in its state folder (`ALICE_CONSOLE_WORKER_STATE_DIR`); `backend/signal_health.py` turns them into
+colours and sentences. How it works: `docs/components/signal_health.md`. Test:
+`python3 apps/alice-console/scripts/verify_signal_health.py --out /tmp/signal-shots`.
+
 ## Secrets
 
 Avatar menu → **Secrets** (`/#secrets`, owner only): keys and passwords for the server, one locked file

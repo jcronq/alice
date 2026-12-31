@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from .transports.discord import DiscordTransport
     from .transports.gmail import GmailTransport
 
+from core import turn_failure
 from core.config.auth import ensure_auth_env
 from core.config.model_aliases import CLAUDE_BACKENDS, resolve_model
 from core.kernel import KernelSpec, make_kernel
@@ -74,6 +75,7 @@ from . import said as said_module
 from . import session_fork as session_fork_module
 from . import talk_session as talk_session_module
 from . import signal_group as signal_group_module
+from . import signal_health as signal_health_module
 from . import signal_outbound as signal_outbound_module
 from . import silent_ack as silent_ack_module
 from . import stage_run_client as stage_run_client_module
@@ -91,7 +93,7 @@ from .infra.config import Config
 from .infra.events import EventLogger
 from .infra.face_presence import FacePresence
 from .infra.sign_in import wait_for_sign_in
-from .infra.signal_link import NOTE_FILE as SIGNAL_NOTE_FILE, SignalLink
+from .infra.signal_link import NOTE_FILE as SIGNAL_NOTE_FILE, SignalLink, never_linked
 from .infra.signal_rpc import SignalRPC as SignalClient
 from .internal import (
     BackgroundTaskCompleteEvent,
@@ -421,6 +423,22 @@ class SpeakingDaemon:
         self.quiet_queue = QuietQueue(
             cfg.mind_dir / "inner" / "state" / "quiet-queue.jsonl"
         )
+
+        self.signal_health = signal_health_module.SignalHealth(
+            cfg.state_dir / signal_health_module.FILE_NAME,
+            enabled=self.signal is not None,
+            receives=not cfg.signal_outbound_only,
+            account=cfg.signal_account or "",
+            ask=getattr(self.signal, "version", None),
+            linked=lambda: cfg.signal_outbound_only or not never_linked(cfg.signal_account, cfg.signal_api),
+            held=self.quiet_queue.size,
+            quiet=lambda: is_quiet_hours(self.cfg.speaking),
+            aside=(cfg.state_dir / "session-forks" / session_fork_module.ASIDE, cfg.state_dir / "open-jobs" / open_jobs_module.ASIDE),
+            tell=lambda text: signal_health_module.in_chat(self.turn_runner.chat_status_dir, text),
+            emit=self.events.emit,
+        )
+        if self.signal is not None:
+            self.signal.health = self.signal_health
 
         # State directory — used for session.json and context-summary.md.
         self._state_dir = cfg.mind_dir / "inner" / "state"
@@ -1329,7 +1347,7 @@ class SpeakingDaemon:
                     self, silent=silent, voice_mode=voice_mode, prompt=prompt
                 ),
             )
-        went_through = False
+        went_through, why = False, None
         try:
             text = await self.turn_runner.run_turn(
                 prompt,
@@ -1343,10 +1361,14 @@ class SpeakingDaemon:
             )
             # Broken off, or no answer from the model: nobody has dealt with what stood in it.
             went_through = getattr(self.turn_runner, "clean_end", True) is not False
+            why = getattr(self.turn_runner, "failure", None)
             return text
+        except Exception as exc:
+            why = turn_failure.reason_of(exc)
+            raise
         finally:
             if forks is not None:
-                forks.turn_over(went_through)
+                forks.turn_over(went_through, why)
                 forks.lock.release(one_at_a_time_module.MAIN)
             self._turn_may_look_up = self._turn_may_search = False
             self._turn_began_with = self._turn_audience = None
@@ -1580,6 +1602,7 @@ class SpeakingDaemon:
             if not self._drain.is_set():
                 log.info("signal received; entering drain mode")
                 self._drain.set()
+                self.signal_health.restarting()
             else:
                 log.warning(
                     "second signal received; force-stopping (hard kill in %.1fs)",
@@ -1606,6 +1629,7 @@ class SpeakingDaemon:
             compaction_threshold=self.cfg.speaking.get("context_compaction_threshold"),
             bootstrap_turns=self.cfg.speaking.get("context_bootstrap_turns"),
         )
+        self.signal_health.start()
         try:
             if self.signal is not None and self.signal_transport is not None:
                 log.info("waiting for signal-cli at %s", self.cfg.signal_api)
@@ -1912,6 +1936,7 @@ class SpeakingDaemon:
                 )
             if self._signal_link is not None:
                 await _stop_with_timeout("signal_link", self._signal_link.stop)
+            await _stop_with_timeout("signal_health", self.signal_health.stop)
             if self.signal is not None:
                 await _stop_with_timeout("signal", self.signal.aclose)
             if self.cli_transport is not None:

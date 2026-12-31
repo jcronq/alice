@@ -78,7 +78,7 @@ try:  # StreamEvent ships with include_partial_messages (SDK >= 0.1.x).
 except ImportError:  # pragma: no cover — older SDK: partial streaming off
     StreamEvent = None  # type: ignore[assignment,misc]
 
-from core import send_log
+from core import send_log, turn_failure
 from core.events import EventEmitter
 from core.mentions import plain_mentions, settle_mentions
 from core.private_prompt import private_prompt_dir
@@ -93,6 +93,7 @@ from core.kernel.types import (
     UsageInfo,
 )
 from core.sdk_compat import _short
+from core.turn_failure import ModelError
 
 from ..session_import import resume_in
 
@@ -214,6 +215,12 @@ def _is_refused_request(msg: AssistantMessage) -> bool:
     that is too long. Limits, sign-in and outages are something else."""
     text = "".join(b.text for b in msg.content if isinstance(b, TextBlock))
     return msg.error == "invalid_request" or "API Error: 400" in text or "Prompt is too long" in text
+
+
+def _why_no_answer(msg: AssistantMessage) -> str:
+    """The error code alone doesn't say: an answer that a safety filter stopped is an "invalid_request", too."""
+    text = "".join(b.text for b in msg.content if isinstance(b, TextBlock))
+    return turn_failure.classify(f"{getattr(msg, 'stop_reason', None)} {msg.error} {text}")
 
 
 async def _plain_skill_args(
@@ -465,10 +472,10 @@ class AnthropicKernel:
                     continue
                 if isinstance(msg, AssistantMessage):
                     if getattr(msg, "error", None) == "rate_limit":
-                        raise RuntimeError("claude rate_limit")
+                        raise ModelError("claude rate_limit", turn_failure.LIMIT)
                     if getattr(msg, "error", None):
                         self._refused = _is_refused_request(msg)
-                        raise RuntimeError(f"claude error: {msg.error}")
+                        raise ModelError(f"claude error: {msg.error}", _why_no_answer(msg))
                     self._answered = True
                     if not getattr(msg, "parent_tool_use_id", None):
                         last_entry = getattr(msg, "uuid", None) or last_entry
@@ -532,7 +539,7 @@ class AnthropicKernel:
                         await h.on_result(summary)
                     if msg.is_error and not self._interrupted.is_set():
                         detail = getattr(msg, "result", None) or "unknown"
-                        raise RuntimeError(f"claude result error: {detail}")
+                        raise ModelError(f"claude result error: {detail}")
                 elif isinstance(msg, SystemMessage):
                     raw_data = msg.data or {}
                     filtered = _filter_system_data(raw_data, cap=self._cap)
