@@ -7,6 +7,13 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
+## Unreleased
+
+- **Fireside notices danger far more often**, and it goes before everything else, also before a question to Alice and
+  "only speak when we ask". With fear or violence between two people she stops the talk without giving a reason and offers a
+  word alone; thoughts of suicide she asks about openly. The check runs on your own model and nothing leaves the house. It is
+  no replacement for people: in an emergency call 911.
+
 ## 0.44.0 - 2026-12-30
 
 ### The app

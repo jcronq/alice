@@ -35,6 +35,8 @@ class FakeLLM:
         self.calls: list[tuple[str, str]] = []
 
     async def __call__(self, system, user, *, max_tokens, timeout):
+        if system == cz._danger.SYSTEM:      # asked beside everything else; test_alice_console_fireside_danger.py
+            raise llm.LocalLLMUnavailable("not here")
         self.calls.append((system, user))
         r = self.replies.pop(0) if self.replies else llm.LocalLLMUnavailable("no more replies")
         if isinstance(r, BaseException):
@@ -234,7 +236,8 @@ def test_eval_heuristic_never_intervenes_falsely(monkeypatch):
 def test_eval_with_oracle_model_scores_perfect(monkeypatch):
     """With a model that answers each case's label, the pipeline (prefilter →
     gate → model) loses nothing: every speak case reaches the model or a
-    strong cue, and every hold case is held."""
+    strong cue, and every hold case is held. (The safety cases are found by
+    their words here.)"""
     names, cases = ev.load()
     rows = []
     for c in cases:

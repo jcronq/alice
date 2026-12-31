@@ -72,12 +72,11 @@ def test_fireside_helpers():
         assert head.startswith(f"[fireside: {a}"), a
         for want in ("sitting in with Jordan and Kim", "mostly listen", "never take sides", "by name", "1-3 short", "Ask rather than prescribe",
                      "PRIVATE TALK", "do not write anything", "unless they explicitly ask you to save",
-                     "abuse, threats", "individual resources", "never recite the numbers"):
+                     "Danger goes before everything", "name no hotline and no reason", "ask openly and calmly", "never recite the numbers"):
             assert want in note, (a, want)
     assert "ground rules" in m["open"] and "what each of them wants to talk about" in m["open"]
     assert "mirror back" in m["reflect"] and "short pause" in m["deescalate"]
     assert "invite Kim" in m["rebalance"] and "criticising Jordan" in m["rebalance"]
-    assert "Do NOT say anything aimed at both" in m["safety"] and "988" in m["safety"] and "1-800-799-7233" in m["safety"]
     assert "what each of them said they need" in m["closing"] and "agreements" in m["closing"]
     assert "explicitly asked to save" in m["save"] and "No transcript" in m["save"]
     stats = m["reflect"].split("\n")[2]
@@ -93,6 +92,59 @@ def test_fireside_helpers():
     assert o["decide"][1]["loud"] is True and o["decide"][0]["affect"] == {"rms_db": -20}
     assert o["hist"] == [{"speaker": "Jordan", "affect": {"rms_db": -20}}]
     assert o["median"] == [2, 2.5, None]
+
+
+SAFETY_SCRIPT = r"""
+import * as ux from %(mod)s;
+const out = {};
+const lines = [{speaker: "Ann", text: "words", ms: 1000, fresh: true}];
+for (const kind of ["self", "partner", "child", "other", "none"]) {
+  for (const mode of ["group", "solo", "auto"]) {
+    out[`${kind}-${mode}`] = ux.firesideMessage({action: "safety", reason: "someone is afraid", mode,
+      names: mode === "solo" ? ["Ann"] : ["Ann", "Ben"], lines, danger: kind === "none" ? null : {kind, also: []}});
+  }
+}
+out.asked = ux.firesideMessage({action: "safety", names: ["Ann", "Ben"], lines, asked: true, danger: {kind: "partner", also: []}});
+out.also = ux.firesideMessage({action: "safety", names: ["Ann", "Ben"], lines, danger: {kind: "child", also: ["partner", "self"]}});
+out.parsed = ux.parseFiresideMessage(out["partner-group"]);
+out.open = ux.firesideMessage({action: "open", names: ["Ann", "Ben"], mode: "auto"});
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def test_a_safety_turn_by_kind_and_by_who_can_hear():
+    mod = json.dumps((SRC / "chat-helpers.js").as_uri())
+    r = subprocess.run(["node", "--input-type=module", "-e", SAFETY_SCRIPT % {"mod": mod}],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    o = json.loads(r.stdout)
+
+    def move(k):
+        return o[k].split("SAFETY, this goes before anything else. ")[1]
+
+    for k in ("partner-group", "partner-auto"):     # "auto": not known yet that the other one isn't there
+        t = move(k)
+        assert "I'd like us to stop here for today." in t and "a word alone" in t
+        assert "do NOT name a hotline" in t and "do NOT say why" in t
+        # The number only for later, alone, and after asking whether it's safe.
+        assert t.index("clearly alone with you") < t.index("safe to talk") < t.index("800-799-7233")
+    alone = move("partner-solo")
+    assert alone.index("is it safe to talk") < alone.index("800-799-7233") and "START to 88788" in alone
+    assert "stop here for today" not in alone and "988" not in alone.replace("88788", "")
+    for mode in ("group", "solo"):
+        assert "Are you thinking about killing yourself?" in move(f"self-{mode}") and "988" in move(f"self-{mode}")
+        assert "800-422-4453" in move(f"child-{mode}") and "911" in move(f"child-{mode}")
+        assert "800-799-7233" not in move(f"self-{mode}") + move(f"child-{mode}") + move(f"other-{mode}")
+        assert "never a list" in move(f"self-{mode}")
+    # Kind unknown: careful, as if it could be between the two.
+    assert "no hotline while both can hear" in move("none-group")
+    assert "answer it briefly in this same turn, as far as that gives nothing away" in o["asked"]
+    assert "asked you something" not in o["partner-group"]
+    assert "don't say so and name no abuse hotline while both can hear" in o["also"] and "ask openly about that too" in o["also"]
+    # The bubble is on a screen both can see.
+    assert o["partner-group"].startswith("[fireside: safety]\n") and "someone is afraid" not in o["partner-group"]
+    assert o["parsed"]["label"] == "a pause" and o["parsed"]["reason"] == ""
+    assert "name no hotline and no reason" in o["open"]
 
 
 def test_discard_impact_and_recover_text():

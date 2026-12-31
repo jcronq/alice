@@ -32,6 +32,7 @@ _UNASSIGNED_AREA_CODES = {"555", "999"}
 #: Digit strings that are public or aren't phone numbers.
 _ALLOWED = {
     "8007997233",  # National Domestic Violence Hotline
+    "8004224453",  # Childhelp National Child Abuse Hotline
     "2147483647",  # 2**31 - 1
 }
 _SKIP_NAMES = {"uv.lock", "package-lock.json"}
