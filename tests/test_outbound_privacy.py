@@ -998,6 +998,12 @@ def test_only_a_whole_ssh_public_key_is_one():
     assert rules.find(f"access key: ssh-ed25519 {body[:20]}{'x9Y8' * 12}") == rules.CREDENTIALS
 
 
+def test_only_the_example_of_the_docs_is_no_address():
+    assert rules.find("Open http://192.168.1.20:8089 on your phone.") is None
+    for other in ("192.168.1.21", "192.168.1.200", "192.168.1.2", "10.0.0.20"):
+        assert rules.find(f"Open http://{other}:8089 on your phone.") == rules.HOME
+
+
 def test_the_user_docs_and_the_installer_may_be_quoted():
     for path in (SRC.parent / "docs/user").glob("*.md"):
         for part in path.read_text().split("\n\n"):

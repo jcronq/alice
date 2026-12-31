@@ -102,8 +102,13 @@ _PUBLIC: tuple[tuple[re.Pattern[str], Callable[[str], bool]], ...] = (
 )
 
 
+#: The made-up address in docs/user, for what the installer prints. Exactly this one, not its neighbours.
+_EXAMPLE = re.compile(r"(?<![\w.])192\.168\.1\.20(?![\w.]*\d)")
+
+
 def _without_public(text: str) -> str:
-    """Public keys are there to be given away: dots in their place, so every position stays."""
+    """Public keys are there to be given away, and so is the example in our own docs: dots in their place, so every position stays."""
+    text = _EXAMPLE.sub(lambda m: "·" * len(m[0]), text)
     for pattern, check in _PUBLIC:
         text = pattern.sub(lambda m: m[0].replace(m["s"], "·" * len(m["s"])) if check(m["key"]) else m[0], text)
     return text

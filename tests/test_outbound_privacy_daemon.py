@@ -10,6 +10,7 @@ import pytest
 from alice_speaking import _dispatch as dispatch
 from alice_speaking.infra.signal_rpc import SignalEnvelope
 from alice_speaking.outbound_privacy import OutboundStopped, judge
+from alice_speaking.pipeline import outbox as outbox_module
 from alice_speaking.transports.base import ChannelRef
 from alice_speaking.transports.signal import SignalEvent
 from kernels.anthropic.kernel import AnthropicKernel
@@ -24,6 +25,7 @@ def d(cfg, monkeypatch):
         return '{"verdict":"stop","category":"health","whose":"owner","secrets":[]}'
 
     monkeypatch.setattr(judge, "_ask", stop)
+    monkeypatch.setattr(outbox_module, "is_quiet_hours", lambda *_a, **_k: False)      # these tests run at night, too
     d = _daemon(cfg, monkeypatch)
     d.privately = []
 
