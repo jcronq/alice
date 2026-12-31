@@ -424,7 +424,8 @@ def main() -> int:
     ap.add_argument("--item", type=Path)
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="review-pages-") as t:
+    # The status site runs in this process and may write one more file while the folder is taken away.
+    with tempfile.TemporaryDirectory(prefix="review-pages-", ignore_cleanup_errors=True) as t:
         tmp = Path(t)
         cfg, status_port = seed(tmp, args.item)
         llama = free_port()
