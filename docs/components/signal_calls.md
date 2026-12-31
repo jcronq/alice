@@ -73,6 +73,9 @@ they have finished, says why she calls, and then answers. Said over her first wo
 noise or another "Hello?" only holds her up. If they really cut her off, she knows how
 much of it was heard.
 
+**You call while she is calling you.** Yours is taken and hers dropped. After the hellos she
+says what she was calling for. Anybody else is told "busy" meanwhile.
+
 ## A call that doesn't connect
 
 Sound goes through Signal's relay servers, and signal-cli asks for their

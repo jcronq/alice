@@ -177,6 +177,7 @@ features, and the first one when an update needs real work from you.
 - **Noises no longer interrupt her or a book.** A cough, a sneeze or a door stopped an audiobook for good and made her quieter or
   silent for a moment. Now it takes a word. So it takes a good third of a second longer until your voice stops her or it. If a book does stop and nothing was said, it goes on by itself
   after two seconds, and "No, keep playing" works at once. A television that can be understood still stops it.
+- **Call her while she is calling you, and you get through.** You used to get "busy" from her own call.
 - **One answer to what you say, not two.** In conversation mode a message could be answered a second time after a cough or an "okay",
   or when you went on talking for more than 15 seconds.
 

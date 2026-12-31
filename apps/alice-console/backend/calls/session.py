@@ -194,6 +194,8 @@ class Call:
         self._accepted = False
         self._path_allowed: asyncio.Future = asyncio.get_running_loop().create_future()
         self.ring_back = False         # she calls because their own call didn't connect
+        self.page = ""                 # she calls to read this to them
+        self.instead: Call | None = None       # they called while their phone was to ring, and that call was taken
         self._socket: Path | None = None
         self._turns: Turns | None = None
         self._audio: CallAudio | None = None
@@ -371,6 +373,8 @@ class Call:
                 return
             log.info("calls: connected with %s", self.who.id)
             self._active_at = self._began_at = time.monotonic()
+            if self._first is not None and not self.outgoing:      # after her own hello she waits once, and doesn't ask
+                self._there = self._began_at, self._speech[0]
             if self._texts.use(self.who.id):
                 self.go_private()
             if self.private and self._opening:
@@ -402,6 +406,12 @@ class Call:
             self._first = self._make(Speech(self._opening or self._phrases.hello(self.who.id), "answer"))
         else:
             self.say(self._phrases.hello(self.who.id), "greeting")
+            if self._opening:                  # she was calling them just then: that comes after their hello
+                self._first = self._make(Speech(self._opening, "answer"))
+
+    @property
+    def opening(self) -> str:
+        return self._opening
 
     async def _start_turns(self) -> None:
         self._turns = await Turns.start(self._interrupt, self._wait_ms, self._listening_sounds())

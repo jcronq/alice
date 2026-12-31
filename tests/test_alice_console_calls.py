@@ -1974,6 +1974,49 @@ def test_a_second_call_is_busy_and_the_first_goes_on(house):
     run(go())
 
 
+@pytest.mark.parametrize("says", ["hello", "", "somebody else"])
+def test_who_calls_while_she_is_calling_them_gets_through(house, hears, no_fillers, spoken, says):
+    """Hers is dropped, and what she wanted to say comes after the hellos. Anybody else is busy as ever."""
+    async def go():
+        async with house as h:
+            h.reply, h.signal.answers = "", False
+            first, r = await h.request(op="call", to="robin", opening=OPENING)
+            assert first["ok"]
+            line = await h.signal.ring(7, number=SAM if says == "somebody else" else ROBIN)
+            if says == "somebody else":
+                await until(lambda: h.signal.did("rejectCall") == [{"callId": 7}])
+                assert h.bridge.call.outgoing and h.signal.did("hangupCall") == []
+                return
+            await until(lambda: h.signal.did("acceptCall") == [{"callId": 7}])
+            assert h.signal.did("rejectCall") == []
+            await until(lambda: h.signal.did("hangupCall") == [{"callId": 900}])
+            assert json.loads(await r.readline()) == {"status": "answered"}      # so she writes nothing instead
+            await h.answered(line)
+            if says:
+                hears(says)
+                line.say(words(says))
+            await until(lambda: len(spoken) == 2)
+            assert [k for _, k, _ in spoken] == ["greeting", "answer"] and spoken[1][2] == OPENING
+            assert h.bridge.call.call_id == 7
+
+    run(go())
+
+
+def test_who_calls_before_her_call_has_rung_gets_through(house, spoken, monkeypatch):
+    monkeypatch.setattr(bridge, "LINE_CHECK_S", (0.4,))
+
+    async def go():
+        async with house as h:
+            asked = asyncio.create_task(h.request(op="call", to="robin", opening=OPENING))
+            await until(lambda: h.bridge.call is not None)
+            await h.signal.ring(7, number=ROBIN)
+            first, r = await asked
+            assert first["ok"] and json.loads(await r.readline()) == {"status": "answered"}
+            assert h.signal.did("startCall") == [] and h.bridge.call.call_id == 7
+
+    run(go())
+
+
 @pytest.mark.parametrize("policy", [None, "not json", {"enabled": False, "people": POLICY["people"]},
                                     {"enabled": "yes", "people": []}, {"enabled": True, "people": [{"id": "x"}]}])
 def test_off_means_signal_is_not_even_asked(house, policy, monkeypatch):
