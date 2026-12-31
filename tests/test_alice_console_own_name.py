@@ -307,6 +307,7 @@ def test_a_reset_under_another_name_keeps_what_is_theirs(app, monkeypatch) -> No
         return new, new.post("/api/first-run", json={"code": code, "name": name, "password": "another four words"})
 
     code = first_run.mint(app / "auth.json", reset=True)
+    assert client().post("/api/first-run", json={"code": "AAAA-AAAA", "name": "Kim", "password": "another four words"}).status_code == 401
     _, r = reset("Kim")
     assert r.status_code == 409                                       # it would have locked Kim out; the code still works
     new, r = reset("Max")
@@ -316,6 +317,10 @@ def test_a_reset_under_another_name_keeps_what_is_theirs(app, monkeypatch) -> No
     assert main._KEPT.calls(me["principal"])
     assert new.get("/api/push/subscriptions").json()["subscriptions"] == []       # signed-out devices get no alerts
     assert "kim" in main._principals_map()
+
+    (app / "principals.yaml").write_text("principals: [")            # broken: the owner still gets in again
+    code = first_run.mint(app / "auth.json", reset=True)
+    assert reset("Max")[1].status_code == 200
 
 
 def test_a_reset_mends_a_sign_in_file_that_cant_be_read(app) -> None:
