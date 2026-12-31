@@ -370,3 +370,12 @@ def test_signal_cli_isnt_started_for_a_number_that_was_never_linked(tmp_path: Pa
     assert (done.returncode == 0) is linked
     assert never_linked("+15555550100", "http://localhost:8080", tmp_path) is not linked
     assert not never_linked("+15555550100", "http://10.0.0.9:8080", tmp_path)          # somebody else's signal-cli: can't tell
+
+
+def test_the_long_build_is_announced_only_when_there_is_one(box) -> None:
+    text = (REPO / "install.sh").read_text()
+    start = text[text.index("# ---- 5. bring up the sandbox"):text.index("# ---- 6. smoke test")]
+    script = f"set -euo pipefail; ALICE_ROOT=$PWD; step() {{ :; }}; ok() {{ :; }}; info() {{ echo \"$*\"; }}\n{start}"
+    first, again = box(script), box(script)
+    assert "10-20 minutes" in first.stdout and "already here" not in first.stdout, first.stderr
+    assert "already here" in again.stdout and "10-20 minutes" not in again.stdout, again.stderr

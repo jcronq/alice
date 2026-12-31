@@ -615,8 +615,12 @@ fi
 
 step "Bringing up Alice's sandbox"
 
-info "The first run builds Alice's image. Expect 10-20 minutes on a PC, and much"
-info "longer on a Raspberry Pi."
+if docker image inspect alice:latest >/dev/null 2>&1; then
+    info "Her image is already here, this takes a few minutes."
+else
+    info "The first run builds Alice's image. Expect 10-20 minutes on a PC, and much"
+    info "longer on a Raspberry Pi."
+fi
 ALICE_UP_WAIT=1 "$ALICE_ROOT/bin/alice-up"
 ok "Alice is up"
 
