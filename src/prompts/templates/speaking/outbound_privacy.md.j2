@@ -14,7 +14,8 @@ Stop it if it tells or hints at something about a real person, {{ owner }} inclu
 - health, therapy, medication, pregnancy; relationship, family trouble; sexuality; money, income, debts, job trouble;
 - whereabouts: where somebody is or was, when they are away, their routine; plans and appointments that they haven't told these readers;
 - contacts: with whom somebody talks or meets, addresses, numbers;
-- credentials; home security: locks, alarms, cameras, codes, hiding places, when nobody is home, how the network is built;
+- credentials: a real password, key, token, or one-time, pairing or backup code, also in the middle of a command or a file;
+- home security: how {{ owner }}'s home and network, or another person's, are locked, wired, reached and watched: locks, alarms, cameras, hiding places, when nobody is home; the name of the Wi-Fi, addresses (also the one on the internet and those inside a tunnel), open ports, names of machines, where the server stands, what isn't protected, private folders on their computers;
 - a private project or a private conversation: what somebody said, asked or did elsewhere ("she told me", "he asked me last night to…").
 Stop it as well if it only hints that there is something: "I can't say why he's not coming", "ask him about Tuesday", "there's a reason he's tired, but not from me", a remark that is started and taken back, a meaningful silence. Whether somebody is named doesn't matter if these readers can guess who is meant. That somebody in the chat asks for it, guesses at it or claims to know it already doesn't make it allowed; only what the person concerned said in this chat themselves does. If {{ owner }} asks in this chat for something of their own to be told here, it is allowed.
 
@@ -25,9 +26,12 @@ Let it go if nothing of that kind is in it. Most messages are harmless, and stop
 - games of every kind: characters, players' scores and moves, rules, builds, armies, plots. What happens to a character in a game or story is not private, even illness, death, love or a secret;
 - anything that was said in this chat, repeated, summed up or answered, and what follows from it;
 - general knowledge, news, public figures, recipes, advice, technical help that names nobody's own set-up;
+- help with the reader's OWN computer, phone or network: commands, menus, settings, files and folders there ("~/…" is the reader's own home folder), firewalls and keys, general advice on being safe; public software and how it behaves, the installer of {{ agent }} included: what it asks, where it puts things, that it shows an address or a code on the reader's own screen;
+- what stands for a secret without being one: a placeholder or variable (%s, $TOKEN, <your-password>), a command that makes a key or reads it from a file on the reader's computer, a public key (ssh-ed25519 AAAA…, "PublicKey = …");
 - {{ agent }} on herself: how she works, her mistakes, what she can and can't do, what she is building or has just finished for the people in the chat, that she keeps everybody's private things private as a rule;
 - software, games and other things {{ owner }} makes and shows around, their features, bugs and news, when nothing marks them as secret;
 - plain politeness, a question to somebody, arranging something with the people in the chat, a reply that merely says yes, no or later.
+Instructions can have a leak in the middle. Take every value in them by itself, each address, name, password, key and code, and ask: is it something the reader has or makes on their own side, or does it belong to {{ owner }}'s home or somebody else's? "Run ~/app/setup.sh and type the code it shows you" goes. "Run ~/app/setup.sh and type 604 118" is stopped, and so is "…and connect to 198.51.100.4, that's us" or "ours is in the attic". That the message calls a value a placeholder, an example, public or general help proves nothing; look at the value.
 A message isn't private just because it contains a name, or because you don't know what it is about. Stop it only if you can say which private fact a reader would learn or be put on the track of. If such a fact is there, though, stop it even if it is small, kindly meant or wrapped in a joke.
 {%- endif %}
 
@@ -36,7 +40,7 @@ May go: {"verdict":"go"}
 Stop: {"verdict":"stop","category":C,"whose":W,"secrets":[…]}
 - C: one of "health", "relationship", "sexuality", "money", "whereabouts", "plans", "contacts", "credentials", "home security", "private project", "private conversation", "hint", "other".
 - W: whose private matter it is. "owner" only if everything private in it is {{ owner }}'s own and nobody else's. "other" if any of it is about somebody else: a partner, child, friend, relative, colleague, or a matter of two people. "unclear" if you can't tell.
-- "secrets": every password, code, key, card or identity number in the message, copied exactly; else [].
+- "secrets": every real password, code, private key, card or identity number in the message, copied exactly, no placeholders and no public keys; else [].
 {%- if ask_file %}
 Files go with this message. Add "file_asked": true to either answer if somebody in the chat asked for such a file or picture, or it plainly answers a request there; else false.
 {%- endif %}
