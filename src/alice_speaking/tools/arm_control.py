@@ -53,7 +53,7 @@ def _base_url() -> str:
     """Read the daemon URL from env at call time so tests can override it."""
     url = env_setting("ALICE_ARM_DAEMON_URL", DEFAULT_ARM_DAEMON_URL).rstrip("/")
     if not url:
-        raise httpx.UnsupportedProtocol("this Alice has no arm (ALICE_ARM_DAEMON_URL isn't set)")
+        raise httpx.UnsupportedProtocol("there is no arm here (ALICE_ARM_DAEMON_URL isn't set)")
     return url
 
 
