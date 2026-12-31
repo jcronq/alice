@@ -207,7 +207,8 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
     # it if it gives something private away. Each ``on``, ``watch`` (send it,
     # but tell the owner what would have been stopped) or ``off``: ``groups``;
     # ``direct``: everybody but the owner and the ``private_principals`` above;
-    # ``household``: those, unless it answers their own message. Hot-reloadable.
+    # ``household``: those, unless it answers their own message; ``partners``:
+    # other households' Alices (alice_speaking.links), ``on`` if it isn't set. Hot-reloadable.
     # See alice_speaking.outbound_privacy.
     "privacy_check": {
         "groups": "on",
@@ -345,6 +346,10 @@ class Config:
     # this tenant just sends through the same signal-cli RPC).
     signal_outbound_only: bool = False
     a2a_port: int = 7878
+    # Where partners dial in (:mod:`alice_speaking.links`), while the owner has that on:
+    # ``ALICE_LINK_PORT``, else the A2A port, which the container publishes anyway and
+    # which is free while A2A is off. None: A2A has it.
+    link_port: Optional[int] = 7878
     a2a_host: str = "0.0.0.0"
     # Single shared principal for all A2A traffic in v1. Operator points
     # an upstream proxy (oauth2-proxy / Caddy / etc.) at the worker port
@@ -623,6 +628,9 @@ def load() -> Config:
         a2a_port = int(from_any("ALICE_A2A_PORT", "7878") or "7878")
     except ValueError:
         a2a_port = 7878
+    link_port = a2a_port if not a2a_enabled else None
+    if (raw := (from_any("ALICE_LINK_PORT", "") or "").strip()).isdigit() and 0 < int(raw) < 65536:
+        link_port = int(raw)
     a2a_host = (from_any("ALICE_A2A_HOST", "0.0.0.0") or "0.0.0.0").strip()
     a2a_principal = (from_any("ALICE_A2A_PRINCIPAL", "a2a") or "a2a").strip()
     a2a_external_url = (from_any("ALICE_A2A_EXTERNAL_URL", "") or "").strip()
@@ -697,6 +705,7 @@ def load() -> Config:
         signal_note_to_self=signal_note_to_self,
         signal_outbound_only=signal_outbound_only,
         a2a_port=a2a_port,
+        link_port=link_port,
         a2a_host=a2a_host,
         a2a_principal=a2a_principal,
         a2a_external_url=a2a_external_url,

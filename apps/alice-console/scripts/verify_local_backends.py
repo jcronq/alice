@@ -240,7 +240,6 @@ def start_console(root: Path, mode: str, ports: dict, bindir: Path,
     }
     if "hostinfo" in ports:
         env["ALICE_CONSOLE_HOSTINFO_PORT"] = str(ports["hostinfo"])
-    env |= extra_env or {}
     if mode == "podman-exec":
         env |= {"ALICE_CONSOLE_INSTANCE": "experimental", "ALICE_CONSOLE_CONTAINER": "experimental-alice",
                 "ALICE_CONSOLE_CONTAINER_RUNTIME": "podman"}
@@ -248,6 +247,7 @@ def start_console(root: Path, mode: str, ports: dict, bindir: Path,
         # Services tab shells `sudo -n docker`; point the runtime at a
         # missing binary so it fails fast and harmlessly.
         env |= {"ALICE_CONSOLE_INSTANCE": "production", "ALICE_CONSOLE_CONTAINER_RUNTIME": "no-such-runtime"}
+    env |= extra_env or {}
     proc = subprocess.Popen(
         [sys.executable, "-m", "backend.serve"],
         cwd=APP_DIR, env=env, stdout=open(root / "console.log", "w"), stderr=subprocess.STDOUT,

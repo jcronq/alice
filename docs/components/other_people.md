@@ -29,6 +29,8 @@ owner. Then the rule does nothing and says so in the log.
 **Another Alice** (A2A) whose token is known and who is in the address book isn't held; what peers may do is settled
 in `a2a-peers.yaml`. A caller without a token is held like anybody else.
 
+**Another household's Alice**, connected in the app, is always held, also while the lock is off, and to less: see [`links.md`](links.md).
+
 Who it is comes from the way in: the number, the sign-in, the token. Nothing in a message or a file changes it.
 
 ## What works while the lock is on

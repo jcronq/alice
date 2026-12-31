@@ -27,7 +27,9 @@ from .notices import RELEASE_S, Notice, Notices
 
 log = logging.getLogger(__name__)
 
-GROUPS, DIRECT, HOUSEHOLD = "groups", "direct", "household"
+GROUPS, DIRECT, HOUSEHOLD, PARTNERS = "groups", "direct", "household", "partners"
+#: Another program at the other end, not a person.
+_AGENTS = ("a2a", "link")
 #: After this many stops in a turn nothing more goes to that chat.
 MAX_STOPS = 2
 #: This many checks in a row without an answer: the checker is down.
@@ -134,7 +136,7 @@ class PrivacyGuard:
 
     def mode(self, scope: str) -> str:
         """``on``, ``watch`` or ``off``. A typo doesn't switch it off."""
-        value = self._cfg.get(scope, "on" if scope == GROUPS else "off")
+        value = self._cfg.get(scope, "on" if scope in (GROUPS, PARTNERS) else "off")
         if value is False:
             return "off"
         return value if value in ("off", "watch") else "on"
@@ -209,6 +211,9 @@ class PrivacyGuard:
             answers = channel == getattr(self._d, "_current_reply_channel", None)
             label = name if name and answers else f"{channel.transport}:{channel.address}"
             return _Reader(DIRECT, label, "one person outside the household")
+        if channel.transport == "link":
+            who = f"{record.display_name}, the assistant of another household, which tells its owner"
+            return _Reader(PARTNERS, record.display_name, who, record.id, record.display_name)
         scope = HOUSEHOLD if record.id in self._owners() else DIRECT
         return _Reader(scope, record.display_name, record.display_name, record.id, record.display_name)
 
@@ -295,7 +300,7 @@ class PrivacyGuard:
         owner, peer = {self._owner_id()} - {""}, False
         if channel is not None:
             record = self._record(channel)
-            peer = channel.transport == "a2a" and (record is None or record.id not in owner)
+            peer = channel.transport in _AGENTS and (record is None or record.id not in owner)
             if not peer:
                 people.add(record.id if record is not None else "somebody unknown")
             elif record is not None:
@@ -313,7 +318,7 @@ class PrivacyGuard:
             names = {self._agent_name(), self._owner_name()}
             book, agents = self._d.address_book.all_principals(), {str(getattr(self._d.cfg, "a2a_principal", None) or "a2a")}
             for person in book:
-                if person.channels and all(c.transport == "a2a" for c in person.channels) and not person.acts_on_behalf_of:
+                if person.channels and all(c.transport in _AGENTS for c in person.channels) and not person.acts_on_behalf_of:
                     agents |= {person.id, *(c.address for c in person.channels)}
                 own = bool(owner) and owner in (person.id, person.acts_on_behalf_of)
                 names |= {person.id, person.display_name}

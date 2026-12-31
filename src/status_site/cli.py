@@ -313,7 +313,7 @@ def _react(args: list[str]) -> int:
 
 
 def post_in_thread(d: Path, thread: str, text: str, *, reply: bool, record: dict | None = None) -> None:
-    """Alice's words in a console principal's own thread. Speaking's chat-status
+    """Alice's words in a console principal's own thread; ``""`` is the owner's. Speaking's chat-status
     sidecar tracks Jason's thread only, so it isn't consulted."""
     record = {"id": uuid.uuid4().hex, "from": "alice", "at": now_iso(), "text": text, **(record or {}),
               "kind": "reply" if reply else "status"}
@@ -325,7 +325,7 @@ def post_in_thread(d: Path, thread: str, text: str, *, reply: bool, record: dict
         if cs.thread_by_voice(d, thread):
             record |= WRITTEN
     d.mkdir(parents=True, exist_ok=True)
-    with open(d / f".chat-{thread}.jsonl", "a") as f:
+    with open(d / (f".chat-{thread}.jsonl" if thread else ".chat.jsonl"), "a") as f:
         f.write(json.dumps(record) + "\n")
 
 

@@ -202,6 +202,7 @@ source = { editable = "." }
 dependencies = [
     { name = "a2a-sdk", extra = ["http-server"] },
     { name = "claude-agent-sdk" },
+    { name = "cryptography" },
     { name = "discord-py" },
     { name = "fastapi" },
     { name = "google-adk" },
@@ -232,6 +233,7 @@ dev = [
 requires-dist = [
     { name = "a2a-sdk", extras = ["http-server"], specifier = ">=1.0.2" },
     { name = "claude-agent-sdk", specifier = ">=0.1.66" },
+    { name = "cryptography", specifier = ">=42" },
     { name = "discord-py", specifier = ">=2.4" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "google-adk", specifier = ">=1.32" },

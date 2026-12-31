@@ -13,7 +13,8 @@ After changing `alice.env`, restart her: `alice-down --rm && alice-up`.
 | **ChatGPT subscription instead of Claude** | Sign in first, on the computer she runs on: install OpenAI's [Codex](https://github.com/openai/codex), then `codex login --device-auth`. Then choose option 3 in `install.sh`; without that sign-in it stops before the build and says so |
 | **Models on your own hardware** | List them in `sandbox/litellm/config.yaml`; there is a commented example in it. Then point `config/model.yml` at them |
 | **Your own app talking to her** | Set a long random `ALICE_WS_GATEWAY_TOKEN`; she then listens on port 8765 |
-| **Another Alice or agent talking to her** | `ALICE_A2A_ENABLED=true` and `config/a2a-peers.yaml` |
+| **Messages with a friend's Alice** | A switch in the app, and a forwarded port in one of the two homes: [Connect with another Alice](another-alice.md) |
+| **Another agent of your own talking to her** | `ALICE_A2A_ENABLED=true` and `config/a2a-peers.yaml` |
 | **Thinking by herself** | One switch. See below |
 | **Soul pages: how she is with whom** | See below |
 | **The app, on an install from before 0.44.0** | `alice-app on`; see below |

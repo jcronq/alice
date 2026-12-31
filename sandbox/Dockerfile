@@ -131,6 +131,7 @@ RUN python3 -m venv /opt/alice-venv \
         'pyyaml>=6.0' \
         'discord.py>=2.4' \
         'a2a-sdk[http-server]>=1.0.2' \
+        'cryptography>=42' \
         'jinja2>=3.1' \
         'fastapi>=0.115' \
         'uvicorn[standard]>=0.30' \

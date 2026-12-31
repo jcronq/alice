@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+#: What ``send_message`` takes for the one she is answering.
+_TAKEN_NAMES = frozenset({"self", "reply", "user", "sender"})
+
 
 @dataclass(frozen=True)
 class PrincipalChannel:
@@ -114,6 +117,21 @@ class AddressBook:
                     f"both {prior!r} and {record.id!r}"
                 )
             self._native_index[key] = record.id
+
+    def set_partners(self, transport: str, people: Iterable[tuple[str, str]]) -> None:
+        """Those reached over ``transport`` alone, who come and go while she runs: other
+        households' Alices (:mod:`..links`). ``people``: id and name, in place of the
+        ones before. They chose their names, so nobody else is ever found by one."""
+        for pid in [p.id for p in self._by_id.values() if p.channels and all(c.transport == transport for c in p.channels)]:
+            for ch in self._by_id.pop(pid).channels:
+                self._native_index.pop((ch.transport, ch.address), None)
+        for pid, name in people:
+            if pid in self._by_id:
+                log.warning("address book: %s is somebody else already; that partner can't be written to", pid)
+                continue
+            if self.lookup_by_id(name) is not None or name.lower() in _TAKEN_NAMES:
+                name = f"{name} ({pid})"
+            self._add(PrincipalRecord(pid, name, [PrincipalChannel(transport, pid, durable=True, preferred=True)]))
 
     # ------------------------------------------------------------------
     # Lookup

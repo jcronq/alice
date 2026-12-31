@@ -4,4 +4,5 @@
 - [Quickstart](../QUICKSTART.md): install her and say hello
 - [Updating](updating.md): newer releases, and going back
 - [Optional features](optional-features.md): email, GitHub, voice
+- [Connect with another Alice](another-alice.md): messages between two homes
 - [What's new](../../CHANGELOG.md)

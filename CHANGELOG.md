@@ -7,6 +7,13 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
+## 0.45.0 - not released yet
+
+- **Connect with a friend's Alice.** The two can send each other messages, for example to ask whether Saturday suits; no files, no sign-in, no
+  way into your home network. You switch it on in the app under Config, Another Alice; it is off until then. One of you makes an
+  invitation, the other enters the code, and you compare a number on the phone. Either side can pause or end it at any time. One of the two
+  homes needs a forwarded port. `docs/user/another-alice.md` has the steps.
+
 ## 0.44.0 - 2026-12-30
 
 ### The app

@@ -541,12 +541,12 @@ def group_turns(events: list[UnifiedEvent]) -> list[Turn]:
             turn.end_ts = ev.ts
             turn.error = d.get("error")
             turn.duration_ms = d.get("duration_ms")
-        elif ev.kind == "a2a_turn_start":
-            turn.kind = "a2a"
+        elif ev.kind in ("a2a_turn_start", "link_turn_start"):
+            turn.kind = ev.kind.removesuffix("_turn_start")
             turn.start_ts = ev.ts
             turn.sender_name = d.get("display_name")
             turn.inbound = d.get("inbound")
-        elif ev.kind == "a2a_turn_end":
+        elif ev.kind in ("a2a_turn_end", "link_turn_end"):
             turn.end_ts = ev.ts
             turn.error = d.get("error")
             turn.duration_ms = d.get("duration_ms")

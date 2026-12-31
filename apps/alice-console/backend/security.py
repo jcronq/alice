@@ -264,6 +264,7 @@ PUBLIC_PATHS = frozenset(
         "/style.css",
         "/app.js",
         "/in_app.js",
+        "/links.js",   # the code only; everything else is behind /api/links
         "/nav.js",
         "/review.js",
         "/read_aloud.js",

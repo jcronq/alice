@@ -39,7 +39,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "activity": ("/api/nav/activity",),
     "pages": ("/api/nav/pages", "/api/nav/page/", "/api/nav/asset/"),
     "about": ("/api/nav/about-me",),
-    "config": ("/api/config", "/api/model-options"),
+    "config": ("/api/config", "/api/model-options", "/api/links"),
     "services": ("/api/services",),
     "credentials": ("/api/credentials", "/api/alice/restart"),
     "models": ("/api/models",),
