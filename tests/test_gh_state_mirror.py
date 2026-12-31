@@ -561,3 +561,45 @@ def test_write_note_atomic_pr_merged_false_when_mergedAt_none(
     text = note.read_text()
     assert "merged: false\n" in text
     assert "Merged: false." in text
+
+
+# ─── a whole run ──────────────────────────────────────────────────────
+
+
+def _github(monkeypatch: pytest.MonkeyPatch, issues: dict[str, list[int]]) -> None:
+    import json
+
+    def gh(*args: str) -> str:
+        repo = args[args.index("--repo") + 1]
+        rows = issues.get(repo, []) if args[0] == "issue" else []
+        return json.dumps([{"number": n, "title": f"Issue {n}", "state": "OPEN"} for n in rows])
+
+    monkeypatch.setattr(gh_state_mirror, "gh", gh)
+    monkeypatch.setattr(gh_state_mirror, "REPOS", list(issues))
+
+
+def test_a_run_keeps_a_hold_on_an_open_issue(gh_state_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh_state_mirror.write_deferred("o/r", 7, "needs a decision", "speaking")
+    _github(monkeypatch, {"o/r": [7, 8]})
+    gh_state_mirror.main()
+    assert gh_state_mirror.is_deferred("o/r", 7)
+    assert gh_state_mirror.read_state("o/r", 8)["type"] == "issue"
+
+
+def test_a_run_keeps_a_fresh_in_flight_note(gh_state_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh_state_mirror.write_dispatched_inflight("o/r", 7, "bg-1")
+    _github(monkeypatch, {"o/r": [7]})
+    gh_state_mirror.main()
+    assert gh_state_mirror.is_dispatched_inflight("o/r", 7)
+
+
+def test_an_expired_in_flight_note_does_not_break_the_next_repo(
+    gh_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = gh_state_mirror.write_dispatched_inflight("o/a", 7, "bg-1")
+    old = (datetime.now(timezone.utc) - timedelta(hours=9)).isoformat()
+    path.write_text("\n".join(f'created: "{old}"' if x.startswith("created:") else x for x in path.read_text().split("\n")))
+    _github(monkeypatch, {"o/a": [7], "o/b": [1]})
+    gh_state_mirror.main()
+    assert not path.exists()
+    assert gh_state_mirror.read_state("o/b", 1)["type"] == "issue"

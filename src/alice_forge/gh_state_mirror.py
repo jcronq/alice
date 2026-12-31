@@ -324,6 +324,11 @@ def main() -> None:
 
         for issue in issues:
             number = issue["number"]
+            # A hold, or a worker already on it, says more than "open": writing
+            # over it would hand the issue to the dispatcher again. A pull
+            # request below may still replace an in-flight note.
+            if is_deferred(repo, number) or is_dispatched_inflight(repo, number):
+                continue
             note_path = GH_STATE_DIR / f"{repo}-{number}.md"
             if note_path.exists():
                 updated += 1
@@ -382,7 +387,7 @@ def main() -> None:
                     if line.strip().startswith("created:"):
                         created_str = line.partition(":")[2].strip().strip('"')
                         try:
-                            created = datetime.fromisoformat(created_str)
+                            written = datetime.fromisoformat(created_str)
                         except ValueError:
                             # Malformed timestamp — treat as expired so the
                             # record doesn't wedge the dispatcher forever.
@@ -393,7 +398,7 @@ def main() -> None:
                             note_path.unlink()
                             removed += 1
                             break
-                        if created < cutoff:
+                        if written < cutoff:
                             _log(
                                 f"[{_ts()}] Removing stale dispatched-inflight: "
                                 f"{note_path} (created {created_str}, "
