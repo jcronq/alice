@@ -20,6 +20,8 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Awaitable, Callable, Optional
 
+from .sources import covers
+
 log = logging.getLogger(__name__)
 
 #: How long he can let a stopped message go out as it is.
@@ -40,15 +42,19 @@ class Notice:
     #: Signal timestamps, once delivered: what a reaction or a reply refers to.
     delivered: list[int] = field(default_factory=list)
     delivered_at: float = 0.0
-    #: The stopped message, if he may let it go out: chat address, text, files.
+    #: The chat it was for, and the turn it was written in.
     transport: str = ""
     address: str = ""
+    turn: str = ""
+    #: The stopped message, if he may let it go out: text, files.
     message: str = ""
     files: list[str] = field(default_factory=list)
     #: He can answer this one at all (it is about a stopped message).
     stop: bool = False
     #: He has let it go out, or it can't any more.
     closed: bool = False
+    #: Withdrawn, because the message was written anew; that one was "stopped" or "sent".
+    replaced: str = ""
 
     @property
     def releasable(self) -> bool:
@@ -171,6 +177,20 @@ class Notices:
     def close(self, notice: Notice) -> None:
         notice.closed = True
         self._save()
+
+    def replace(self, transport: str, address: str, text: str, *, turn: str, began: float, by: str) -> bool:
+        """``text`` was stopped or sent (``by``): withdraw the notices about older versions of
+        it. That is what was stopped in the same chat and in the same turn, or says much the
+        same. Not what was stopped after ``began``: she didn't know of that when she wrote this."""
+        now, old = time.time(), []
+        for n in self._all:
+            if (n.stop and not n.closed and not n.expired(now) and (n.transport, n.address) == (transport, address)
+                    and n.made_at <= began and (n.turn == turn or covers(text, n.message))):
+                n.closed, n.replaced = True, by
+                old.append(n)
+        if old:
+            self._save()
+        return bool(old)
 
     @property
     def lock(self) -> asyncio.Lock:

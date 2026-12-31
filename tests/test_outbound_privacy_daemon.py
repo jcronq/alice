@@ -64,6 +64,19 @@ def test_only_he_in_his_own_chat_can_release_it(d):
     assert d.signal.sent == [(GROUP, SECRET)]
 
 
+def test_what_she_sent_after_all_withdraws_the_notice(d, monkeypatch):
+    _stopped(d)
+
+    async def go(model, question):
+        return '{"verdict":"go"}'
+
+    monkeypatch.setattr(judge, "_ask", go)
+    asyncio.run(d._send_message(ChannelRef("signal", GROUP, durable=True), "He can't make it."))
+    assert _receive(d, _react(OWNER, NOW + 15, NOW + 6)) == []
+    assert d.signal.sent == [(GROUP, "He can't make it.")]
+    assert "There's a newer one" in d.privately[-1][1]
+
+
 def test_send_it_starts_no_turn(d):
     _stopped(d)
     assert _receive(d, _line(OWNER, NOW + 20, message="Send it")) == []

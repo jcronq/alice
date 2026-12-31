@@ -965,6 +965,7 @@ class SpeakingDaemon:
             quiet_queue=self.quiet_queue,
             speaking_cfg=cfg.speaking,
             check=self.privacy.check,
+            sent=self.privacy.sent,
         )
         # Phase 2a of plan 01 introduced a second consumer (Signal's
         # per-transport batch loop runs alongside the main consumer).

@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable, Iterable, Optional
@@ -51,6 +52,8 @@ _WHY = {
     "hint": "it hints that there is something private",
     "a file nobody asked for": "there is a file with it that nobody there has asked for",
 }
+#: Of the message that a stopped one answers, this much is in the notice.
+_QUOTED = 90
 #: Notes read in earlier turns that are still in her head.
 _NOTES_KEPT = 200
 
@@ -106,6 +109,7 @@ class PrivacyGuard:
         self.notices = Notices(path, send_notice)
         self._stops: dict[str, int] = {}
         self._refused_this_turn = False
+        self._turn_id = uuid.uuid4().hex
         self._failures = 0
         self._told_down = False
         self._news: list[str] = []
@@ -347,7 +351,7 @@ class PrivacyGuard:
 
     def new_turn(self) -> None:
         self._notes.extend(self._notes_read())
-        self._stops, self._refused_this_turn = {}, False
+        self._stops, self._refused_this_turn, self._turn_id = {}, False, uuid.uuid4().hex
 
     def closed(self, channel: ChannelRef) -> bool:
         """Two stops in this turn: nothing goes there any more, no apology either."""
@@ -367,7 +371,7 @@ class PrivacyGuard:
         key = f"{channel.transport}:{channel.address}"
         if mode == "on" and self.closed(channel):
             raise self._closed(channel)
-        turn, chat = self._turn(), self._chat(channel)
+        began, turn, chat = time.time(), self._turn(), self._chat(channel)
         question = self._question(reader, chat, text, files or [])
         if mode == "watch":
             self._spawn(self._watch(channel, reader, question, turn))
@@ -389,17 +393,22 @@ class PrivacyGuard:
         self._stops[key] = self._stops.get(key, 0) + 1
         self._refused_this_turn = True
         self._log("privacy_stopped", key, category)
-        told = await self._tell(channel, reader, question, category, verdict, files or [], turn)
+        told = await self._tell(channel, reader, question, category, verdict, files or [], turn, began=began)
         last = self._stops[key] >= MAX_STOPS
         raise OutboundStopped(
             f"stopped: {category}",
             f"Stopped, nothing was sent to {reader.label}. Category: {category}.\n{told}\n"
             + ("That was the second time in this turn: nothing more goes to that chat until the next one. "
                "Say nothing about it there." if last else
-               "You may write it anew without that, and without hinting that there is something. If there is "
-               "nothing left to say, leave it. Don't mention there that something was stopped, and don't send "
+               "You may write it anew without that, and without hinting that there is something. Whatever you "
+               "send there next in this turn counts as the new version, and this one can't be let go out any more. "
+               "If there is nothing left to say, leave it. Don't mention there that something was stopped, and don't send "
                "it any other way."),
         )
+
+    def sent(self, channel: ChannelRef, text: str, began: float) -> None:
+        """``text`` has gone out, and she began sending it at ``began``: what it replaces can't any more."""
+        self.notices.replace(channel.transport, channel.address, text, turn=self._turn_id, began=began, by="sent")
 
     def _closed(self, channel: ChannelRef) -> OutboundStopped:
         self._log("privacy_closed", f"{channel.transport}:{channel.address}", "")
@@ -486,8 +495,24 @@ class PrivacyGuard:
 
     # -- telling him -----------------------------------------------------------
 
+    def _what_for(self, channel: ChannelRef, reader: _Reader, q: Question, verdict: Verdict) -> str:
+        """"my answer to …": whom, and in a group to what. What somebody wrote her alone isn't quoted."""
+        plainly = f"my message to {reader.label}"
+        here = getattr(self._d, "_current_reply_channel", None)
+        said = [t.strip() for t in getattr(self._d, "_turn_inbound", ()) if t and t.strip()]
+        if here is None or (here.transport, here.address) != (channel.transport, channel.address) or not said:
+            return plainly
+        if reader.scope != GROUPS:
+            return f"my answer to what {reader.label} just wrote me"
+        line = next((x for x in reversed(q.chat) if not x.from_alice and x.text.strip() in said), None)
+        if line is None:
+            return plainly
+        text = " ".join(rules.mask(line.text, {*verdict.secrets, *rules.credentials(q.message)})[0].split())
+        text = text if len(text) <= _QUOTED else text[:_QUOTED].rstrip() + "…"
+        return f"my answer in {reader.label} to {'you' if line.is_owner else line.sender}, about “{text}”"
+
     async def _tell(self, channel: ChannelRef, reader: _Reader, q: Question, category: str, verdict: Verdict,
-                    files: list[str], turn: sources.Turn, *, watch: bool = False) -> str:
+                    files: list[str], turn: sources.Turn, *, watch: bool = False, began: float = 0.0) -> str:
         """Notify the owner, as far as it is his to know. Returns what Alice is told."""
         names = f"\nWith: {', '.join(q.files)}" if q.files else ""
         text, masked = rules.mask(q.message + names, verdict.secrets)
@@ -496,13 +521,16 @@ class PrivacyGuard:
             return (f"It was for {reader.label}, and it seems to be somebody else's confidence. Only you know "
                     f"that it was {'noticed' if watch else 'stopped'}; {reader.label} got no notice.\nThe text: {text}")
         source = await self._source(turn, reader, q, category, verdict)
-        head = f"{'Would have stopped' if watch else 'Stopped'}: my message to {reader.label}."
-        named = f"{head} Category: {category}."
-        notice = Notice(f"{named}\nWhy: {_WHY.get(category, 'it says something that may be private')}.", stop=not watch)
+        newer = not watch and self.notices.replace(
+            channel.transport, channel.address, q.message, turn=self._turn_id, began=began, by="stopped")
+        did, again = "Would have stopped" if watch else "Stopped", " This replaces the earlier one." if newer else ""
+        named = f"{did}: {self._what_for(channel, reader, q, verdict)}.{again}\nCategory: {category}."
+        notice = Notice(f"{named}\nWhy: {_WHY.get(category, 'it says something that may be private')}.", stop=not watch,
+                        transport=channel.transport, address=channel.address, turn=self._turn_id)
         aside = ""
         if source == sources.CONFIDENCE:
-            # Not even the category: that could tell him who it was.
-            notice.text = f"{head} It holds something I was told in confidence, so the text stays with me."
+            # Not even the category, or what it answers: that could tell him who it was.
+            notice.text = f"{did}: my message to {reader.label}.{again} It holds something I was told in confidence, so the text stays with me."
             aside = f"\nDon't tell {self._owner_name() or 'the owner'} what it was, or who told you."
         elif source == sources.UNKNOWN:
             # How often this happens: count these events, next to privacy_stopped.
@@ -517,7 +545,7 @@ class PrivacyGuard:
             if not watch and secret:
                 notice.text += "\n\nIt stays unsent: with a credential in it, a 👍 can't release it."
             elif not watch:
-                notice.transport, notice.address, notice.message = channel.transport, channel.address, q.message
+                notice.message = q.message
                 try:
                     notice.files = self.notices.keep_files(files)
                     notice.text += (f"\n\n👍 this or answer “send it” within {RELEASE_S // 60} minutes and it goes "
@@ -569,6 +597,9 @@ class PrivacyGuard:
 
     async def _release(self, notice: Notice) -> None:
         async with self.notices.lock:
+            if notice.replaced:
+                return await self._say("There's a newer one, so that one stays unsent." + (
+                    " The newer one has gone out." if notice.replaced == "sent" else ""))
             if notice.closed:
                 return await self._say("That one is already settled.")
             if notice.expired(time.time()):
