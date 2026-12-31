@@ -6,7 +6,9 @@
   At least 4 GB of memory and 20 GB of free disk space.
 - [Docker](https://docs.docker.com/engine/install/) with Compose, usable by
   your own user, plus `git`, `curl` and `python3`.
-- A Claude subscription, an Anthropic API key, or a ChatGPT subscription.
+- A Claude subscription, an Anthropic API key, or a ChatGPT subscription. For
+  ChatGPT, sign in with OpenAI's Codex on that computer first; see
+  [Optional features](user/optional-features.md).
 - For Signal: the Signal app on your phone.
 
 ## Install

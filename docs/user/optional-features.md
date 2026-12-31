@@ -10,7 +10,7 @@ After changing `alice.env`, restart her: `alice-down --rm && alice-up`.
 | **Email (Gmail)** | An app password. Set `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD` in `alice.env`, then add your address in the mind's `config/principals.yaml` |
 | **Discord** | A bot of your own. Set `DISCORD_BOT_TOKEN`; the steps are in the comments of `alice.env` |
 | **GitHub issues to draft pull requests** | Log in with `gh auth login` on the host or set `GH_TOKEN`; set `ALICE_FORGE_REPOS` and `ALICE_TRUSTED_AUTHORS`. Read [alice_forge](../components/alice_forge.md) first: she will write code in those repositories |
-| **ChatGPT subscription instead of Claude** | Choose option 3 in `install.sh`, after `codex login --device-auth` on the host |
+| **ChatGPT subscription instead of Claude** | Sign in first, on the computer she runs on: install OpenAI's [Codex](https://github.com/openai/codex), then `codex login --device-auth`. Then choose option 3 in `install.sh`; without that sign-in it stops before the build and says so |
 | **Models on your own hardware** | List them in `sandbox/litellm/config.yaml`; there is a commented example in it. Then point `config/model.yml` at them |
 | **Your own app talking to her** | Set a long random `ALICE_WS_GATEWAY_TOKEN`; she then listens on port 8765 |
 | **Another Alice or agent talking to her** | `ALICE_A2A_ENABLED=true` and `config/a2a-peers.yaml` |

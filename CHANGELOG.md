@@ -150,6 +150,10 @@ features, and the first one when an update needs real work from you.
 
 ### Fixed
 
+- **On ChatGPT or models of your own (through pi) Alice works again after a new build.** The build took the newest version of a
+  package that no longer fits her tools, and then every answer failed. It takes the fitting one now. Updating builds anew, so there is nothing to do.
+- **Installing for ChatGPT without its sign-in stops before the long build** and says how to get the sign-in. It used to build everything and
+  then fail at the end.
 - **A long sentence no longer stops the voice.** After some 15 seconds of talking without a pause the console stood still for 3 to 7 seconds
   while it found out who had spoken. What was said next came late, or never in the phone app. It goes on now meanwhile.
 - **A page of the console that is open while you talk with Alice in the phone app stays quiet.** It read her answers out as

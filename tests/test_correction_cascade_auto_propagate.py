@@ -135,6 +135,14 @@ class TestDryRunGate:
         assert len(events) == 1
         assert events[0]["mode"] == "dry-run"
 
+    def test_one_dry_run_does_not_make_the_next_run_dry(self, tmp_path):
+        """It did, for as long as the program ran; in the test suite it depended on the order."""
+        mind = _mk_mind(tmp_path)
+        auto_propagate(mind, _mk_report(), dry_run=True)
+        assert "[[correction-note" not in (mind / "cortex-memory/ref-note.md").read_text()
+        auto_propagate(mind, _mk_report())
+        assert "[[correction-note" in (mind / "cortex-memory/ref-note.md").read_text()
+
     def test_explicit_production_writes_backlink(self, tmp_path, monkeypatch):
         monkeypatch.setattr(acp, "_DRY_RUN", True)
         mind = _mk_mind(tmp_path)

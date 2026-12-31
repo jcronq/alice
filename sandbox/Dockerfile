@@ -118,10 +118,14 @@ RUN for i in 1 2 3 4; do npm install -g @earendil-works/pi-coding-agent@1.11.0 &
 # uvicorn / sse-starlette. claude-agent-sdk + httpx + jinja2 are shared and
 # listed once. ~30 MB extra over the worker-only image — accepted, single
 # venv. Debian marks system pip as externally-managed; a venv isolates cleanly.
+# mcp stays below 2: the newer one has no `request_handlers`, which the tools of
+# every turn on pi go through (src/kernels/tool_bridge.py), and claude-agent-sdk
+# would take it. The same limit is in pyproject.toml.
 RUN python3 -m venv /opt/alice-venv \
     && /opt/alice-venv/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/alice-venv/bin/pip install --no-cache-dir \
         'claude-agent-sdk>=0.1.66' \
+        'mcp>=1.23,<2' \
         'httpx>=0.28.1' \
         'mistune>=3.0' \
         'pyyaml>=6.0' \

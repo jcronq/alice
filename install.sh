@@ -98,8 +98,11 @@ if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1 && [ "$(un
     fi
     command -v sg >/dev/null 2>&1 \
         || fail "You may use Docker from your next login on. Restart this computer, then run this again: $ALICE_ROOT/install.sh"
+    # In single quotes, which every shell reads alike. %q writes $'...' for a line
+    # break, a tab or an accent, and sg hands the line to a plain sh.
+    for_sh() { local a q="'\\''"; for a in "$@"; do printf "'%s' " "${a//\'/$q}"; done; }
     export ALICE_INSTALL_IN_GROUP=1
-    exec sg docker -c "$(printf '%q ' "$ALICE_ROOT/install.sh" "$@")"
+    exec sg docker -c "$(for_sh "$ALICE_ROOT/install.sh" "$@")"
 fi
 
 missing=()
@@ -384,20 +387,28 @@ auth_api() {
     unset api_base api_key api_auth
 }
 
+codex_login_or_stop() {
+    # Without it the long build would end with an Alice who can't answer.
+    if [ -s "$HOME/.codex/auth.json" ]; then
+        ok "ChatGPT sign-in found (~/.codex/auth.json)"
+        return 0
+    fi
+    warn "The ChatGPT sign-in is missing on this computer. Without it Alice can't answer,"
+    info "so nothing is built yet. It is made with Codex, a program from OpenAI:"
+    info "  1. Install it:       curl -fsSL https://chatgpt.com/codex/install.sh | sh"
+    info "  2. Open a new Terminal window and sign in there:   codex login --device-auth"
+    info "  3. Then start this again:   $ALICE_ROOT/install.sh"
+    info "More about it: https://github.com/openai/codex"
+    fail "Stopped: no ChatGPT sign-in yet. To use Claude instead, start this again and choose 1."
+}
+
 auth_pi() {
     # pi-mono: pi-coding-agent routes LLM calls to codex using the
     # user's ChatGPT subscription. Codex owns the auth (minted via
     # `codex login --device-auth` on this host); nothing goes into
     # alice.env. We just confirm the codex creds are in place and
     # point the user at config/model.yml for the harness selection.
-    if [ -f "$HOME/.codex/auth.json" ]; then
-        ok "Codex auth found at ~/.codex/auth.json"
-    else
-        warn "~/.codex/auth.json not found."
-        info "Run 'codex login --device-auth' before starting Alice, or"
-        info "the pi harness will fail on first turn. See:"
-        info "    https://github.com/openai/codex#authentication"
-    fi
+    codex_login_or_stop
     info "No Anthropic auth written — pi-mono uses your ChatGPT subscription."
     info "The models are listed in your mind's config/model.yml."
     # Marker so re-runs short-circuit instead of re-prompting the
@@ -413,6 +424,8 @@ elif [ -n "$api_base_in_env" ] || [ -n "$api_key_in_env" ]; then
     ok "API auth already configured (ANTHROPIC_* in alice.env)"
 elif [ "$pi_mode_in_env" = "pi" ]; then
     ok "Pi-mono auth already configured (ALICE_AUTH_MODE=pi in alice.env)"
+    # Chosen before, but never got through: the sign-in may still be missing.
+    [ "$NEW_INSTALL" = 0 ] || codex_login_or_stop
 else
     cat <<EOF
 

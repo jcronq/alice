@@ -211,3 +211,64 @@ case "$*" in -un) echo robin ;; -nG) echo "{now}" ;; "-nG robin") echo "{soon}" 
         assert command.split()[0] in done.stdout and command.split()[-1] in done.stdout and f"gid={os.getgid()}" in done.stdout
         again = box(f"export PATH={programs}:$PATH ALICE_IN_DOCKER_GROUP=1; {command}")
         assert "sg:" not in again.stdout                       # never in a circle
+
+
+ODD = ["two\nlines", "it's", "caf\u00e9", "", "a\tb", "$HOME `x` \\ \"q\" & *"]
+
+
+@pytest.mark.parametrize("arguments", [ODD, []])
+@pytest.mark.parametrize("locale", ["C", "C.UTF-8"])
+def test_what_was_typed_arrives_as_it_was(box, arguments: list[str], locale: str) -> None:
+    """Ubuntu 24.04's ``sg`` hands the line to a plain sh, which doesn't know the $'...' of bash's %q."""
+    programs = box.home / "programs"
+    programs.mkdir()
+    (programs / "id").write_text('#!/bin/sh\ncase "$*" in -un) echo robin ;; -nG) echo robin ;; "-nG robin") echo robin docker ;; *) echo 1000 ;; esac\n')
+    (programs / "sg").write_text(f'#!/bin/sh\nexec {shutil.which("dash") or "/bin/sh"} -c "$3"\n')
+    script = box.root / "bin/it's a caf\u00e9"
+    script.write_text("""#!/bin/bash
+ALICE_ROOT="$PWD"; . bin/_alice-env.sh
+printf "%s\\0" "$ALICE_IN_DOCKER_GROUP" "$@"
+""")
+    for f in (*programs.iterdir(), script):
+        f.chmod(0o755)
+    done = subprocess.run([str(script), *arguments], cwd=box.root, capture_output=True, timeout=30,
+                          env={"HOME": str(box.home), "PATH": f"{programs}:{FAKE_DOCKER}:{os.environ['PATH']}",
+                               "FAKE_DOCKER": str(box.docker), "LC_ALL": locale})
+    assert done.stdout.decode().split("\0")[:-1] == ["1", *arguments], done.stderr
+
+
+def test_the_installer_hands_its_line_over_the_same_way() -> None:
+    def quoting(name: str) -> list[str]:
+        return [line.strip() for line in (REPO / name).read_text().splitlines() if line.strip().startswith("for_sh()")]
+    assert len(quoting("install.sh")) == 1 and quoting("install.sh") == quoting("bin/_alice-env.sh")
+    for name in ("install.sh", "bin/_alice-env.sh"):
+        assert 'exec sg docker -c "$(for_sh ' in (REPO / name).read_text()
+
+
+@pytest.mark.parametrize("before", ["", "ALICE_AUTH_MODE=pi\n"])       # chosen now, or in a run that broke off
+@pytest.mark.parametrize("signed_in", [False, True])
+def test_chatgpt_without_its_sign_in_stops_before_the_build(box, signed_in: bool, before: str) -> None:
+    """It built for 20 minutes, and then she couldn't answer."""
+    text = (REPO / "install.sh").read_text()
+    says = text[text.index("info()   {"):text.index("ask()    {")]
+    signing_in = text[text.index("# ---- 3. Claude authentication"):text.index("# ---- 4. optional Signal")]
+    env = box.home / "alice.env"
+    env.write_text(before)
+    if signed_in:
+        (box.home / ".codex").mkdir()
+        (box.home / ".codex/auth.json").write_text("{}")
+    done = box(f"""set -euo pipefail; ALICE_ROOT=$PWD ENV_FILE={env} NEW_INSTALL=1 ALICE_MIND_DIR={box.home}/mind; . "$ENV_FILE"
+GREEN= YELLOW= RED= RESET=
+{says}
+step() {{ :; }}; ask() {{ echo 3; }}
+{signing_in}
+echo GOES-ON""")
+    built = (box.docker / "calls").read_text() if (box.docker / "calls").exists() else ""
+    assert "build" not in built
+    if signed_in:
+        assert done.returncode == 0 and "GOES-ON" in done.stdout, done.stdout + done.stderr
+        assert "ALICE_AUTH_MODE=pi" in env.read_text() and "backend: pi" in (box.home / "mind/config/model.yml").read_text()
+    else:
+        assert done.returncode == 1 and "GOES-ON" not in done.stdout
+        assert "codex login --device-auth" in done.stdout and "install.sh" in done.stdout
+        assert env.read_text() == before and not (box.home / "mind").exists()       # next time it asks again

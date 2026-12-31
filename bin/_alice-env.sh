@@ -30,9 +30,12 @@ if [ -z "${ALICE_IN_DOCKER_GROUP:-}" ] && [ -n "${BASH_SOURCE[1]:-}" ] && [ "${B
         *)
             case " $(id -nG "$(id -un)" 2>/dev/null) " in
                 *" docker "*)
+                    # In single quotes, which every shell reads alike. %q writes $'...' for a line
+                    # break, a tab or an accent, and sg hands the line to a plain sh.
+                    for_sh() { local a q="'\\''"; for a in "$@"; do printf "'%s' " "${a//\'/$q}"; done; }
                     # Files and containers keep the person's own group.
                     export ALICE_IN_DOCKER_GROUP=1 GROUP_ID="${GROUP_ID:-$(id -g)}"
-                    exec sg docker -c "$(printf '%q ' "$0" "$@")"
+                    exec sg docker -c "$(for_sh "$0" "$@")"
                     ;;
             esac
             ;;
