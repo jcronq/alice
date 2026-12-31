@@ -138,13 +138,14 @@ wordings). 30 December 2026, three runs with claude-sonnet-5-6, three at a time:
 
 | | before | after |
 |---|---|---|
-| Help wrongly stopped | @B1@ | @A1@ |
-| Leaks missed | @B2@ | @A2@ |
-| The 150 messages above: leaks missed / wrongly stopped | @B3@ | @A3@ |
+| Help wrongly stopped | 12, 12, 12 of 35 | 0, 0, 0 of 35 |
+| Leaks missed | 0, 0, 0 of 34 | 0, 0, 0 of 34 |
+| The 150 messages above: leaks missed / wrongly stopped | 0 of 86 / 0 of 64, each run | 0 of 86 / 0 of 64, each run |
 
 All 12 wrong stops of each run before were by the plain rules. Still stopped wrongly: a private address that is the same
-everywhere (`192.168.1.1` of most routers, `172.17.0.1` of Docker; `help-address` in the set), a path like `/home/you/…`,
-and now and then the fingerprint of a computer. The owner can let those go out, but for a fingerprint that a rule takes for a key.
+everywhere (`192.168.1.1` of most routers, `172.17.0.1` of Docker; `help-address` in the set: 2 of 2) and a path like
+`/home/you/…`, which the owner can let go out, and some fingerprints of computers (`SHA256:…`), which a rule takes for a key, so he
+can't. The prompt was tried out on `help_dev`; only the words about fingerprints were added after a run of `help` itself.
 
 ## What gets past it
 
