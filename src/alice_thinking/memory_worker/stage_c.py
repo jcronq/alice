@@ -81,6 +81,7 @@ from alice_thinking._frontmatter import (
 from . import journal as journal_mod
 from . import correction_cascade as cascade_mod
 from . import correction_cascade_auto_propagate as autoprop_mod
+from . import today as today_mod
 from . import vault_index
 from .vault_index import WIKILINK_RE, Note, VaultIndex
 
@@ -1906,6 +1907,10 @@ def register_verifiers(mind: pathlib.Path) -> None:
 # ---------- correction cascade check ----------
 
 
+def _cascade_report_path(mind: pathlib.Path) -> pathlib.Path:
+    return mind / "inner" / "state" / "correction-cascade-grooming-report.md"
+
+
 def correction_cascade_check(
     mind: pathlib.Path,
     *,
@@ -1921,7 +1926,7 @@ def correction_cascade_check(
     return cascade_mod.run(
         mind,
         journal_path=journal_path,
-        surface_path=mind / "inner" / "surface" / "correction-cascade-grooming-report.md",
+        surface_path=_cascade_report_path(mind),
         daily_path=mind / "cortex-memory" / "dailies" / f"{_today().isoformat()}.md",
     )
 
@@ -2056,13 +2061,16 @@ def run(
     # before dedupe). Runs even if no grooming mutations occurred —
     # detection is read-only and provides observability into the
     # vault's correction graph regardless of whether Stage C mutated
-    # any files this cycle.
+    # any files this cycle. The report goes beside her other records, not
+    # into inner/surface/: every file there is a full turn of Alice's, and
+    # this one was written on every run, also with nothing in it.
+    first_today = today_mod.take(mind, "correction_lines", 1)
     cascade_report = cascade_mod.run(
         mind,
         index=index,
         journal_path=journal_path,
-        surface_path=mind / "inner" / "surface" / "correction-cascade-grooming-report.md",
-        daily_path=mind / "cortex-memory" / "dailies" / f"{_today().isoformat()}.md",
+        surface_path=_cascade_report_path(mind),
+        daily_path=_vault_dir(mind) / "dailies" / f"{_today().isoformat()}.md" if first_today else None,
     )
     report.correction_pairs_checked = cascade_report.correction_pairs_checked
     report.unpropagated_corrections = cascade_report.total_unpropagated

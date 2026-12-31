@@ -39,8 +39,8 @@ Model: a LOCAL model only, via the repo's OpenAI-compatible seam
 provider (Anthropic, OpenAI, Codex, ...): classifying NSFW / illegal
 content with a hosted model breaks its usage terms.
 
-Default endpoint is the aimax llama.cpp server DIRECTLY
-(``http://10.20.30.177:8033/v1``), not the LiteLLM proxy: the proxy runs
+Give it your model server DIRECTLY
+(``http://<host>:<port>/v1``), not the LiteLLM proxy: the proxy runs
 with ``store_prompts_in_spend_logs: true``, which would persist the very
 content we're rejecting into Postgres. Knobs (``alice.env`` or env):
 
@@ -49,7 +49,7 @@ content we're rejecting into Postgres. Knobs (``alice.env`` or env):
   better. When empty, no classifier is wired: filtered requests from
   anonymous callers are rejected; registered peers pass, logged loudly.
 - ``ALICE_A2A_CONTENT_FILTER_ENDPOINT`` — OpenAI-compatible base URL
-  (including ``/v1``). Default :data:`CLASSIFIER_ENDPOINT`.
+  (including ``/v1``). No default; without it no classifier is wired.
 """
 
 from __future__ import annotations
@@ -71,8 +71,8 @@ SENSITIVITY_THRESHOLDS: dict[str, Optional[float]] = {
 }
 DEFAULT_SENSITIVITY = "medium"
 
-# Direct llama.cpp on aimax (see module docstring for why not LiteLLM).
-CLASSIFIER_ENDPOINT = "http://10.20.30.177:8033/v1"
+# No default: the owner's own model server (see module docstring for why not LiteLLM).
+CLASSIFIER_ENDPOINT = ""
 # Deliberately empty: the only model served locally today
 # (swift-qwen4-35b-a3b) is Q5_K_M, below the Q8 floor. Set
 # ALICE_A2A_CONTENT_FILTER_MODEL once a Q8+ instruct model is served.
@@ -271,10 +271,10 @@ def build_classifier(
     model: str, endpoint: str = CLASSIFIER_ENDPOINT, *, api_key: str = ""
 ) -> Optional[LocalLLMContentClassifier]:
     """Return a classifier, or ``None`` (→ fail closed) when no model is set."""
-    if not model:
+    if not model or not endpoint:
         log.warning(
-            "a2a content filter: no local classifier model configured "
-            "(ALICE_A2A_CONTENT_FILTER_MODEL); filtered peers will be rejected"
+            "a2a content filter: no local classifier configured (ALICE_A2A_CONTENT_FILTER_MODEL and "
+            "ALICE_A2A_CONTENT_FILTER_ENDPOINT); filtered peers will be rejected"
         )
         return None
     log.info("a2a content filter: model=%s endpoint=%s", model, endpoint)

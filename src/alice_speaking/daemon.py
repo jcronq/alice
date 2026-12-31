@@ -90,6 +90,8 @@ from .infra import own_commands
 from .infra.config import Config
 from .infra.events import EventLogger
 from .infra.face_presence import FacePresence
+from .infra.sign_in import wait_for_sign_in
+from .infra.signal_link import NOTE_FILE as SIGNAL_NOTE_FILE, SignalLink
 from .infra.signal_rpc import SignalRPC as SignalClient
 from .internal import (
     BackgroundTaskCompleteEvent,
@@ -398,7 +400,11 @@ class SpeakingDaemon:
         # :meth:`_recover_inbound_journal`.
         self._inbound_journal = InboundJournal(cfg.state_dir / "inbound-journal")
         self.signal_transport: Optional[SignalTransport] = None
+        self._signal_link: Optional[SignalLink] = None
         if self.signal:
+            self._signal_link = SignalLink(
+                self.signal, account=cfg.signal_account, api=cfg.signal_api, state_dir=cfg.state_dir
+            )
             self.signal_transport = SignalTransport(
                 signal_client=self.signal,
                 inbound_journal=self._inbound_journal,
@@ -1509,6 +1515,12 @@ class SpeakingDaemon:
     # ------------------------------------------------------------------
     # Lifecycle
 
+    async def _signal_came(self) -> None:
+        """Signal wasn't there at the start and is now."""
+        self.events.emit("signal_connected")
+        if not is_quiet_hours(self.cfg.speaking) and self.quiet_queue.size() > 0:
+            await self.quiet_queue_runner.drain(reason="signal-connected")
+
     async def run(self) -> None:
         # Resolve auth from alice.env + os.environ. ensure_auth_env() sets
         # the right vars on os.environ so the Agent SDK's CLI subprocess
@@ -1597,10 +1609,16 @@ class SpeakingDaemon:
         try:
             if self.signal is not None and self.signal_transport is not None:
                 log.info("waiting for signal-cli at %s", self.cfg.signal_api)
-                await self.signal.wait_ready()
+                # Without it she goes on: the app, the terminal and the rest don't need it.
+                no_signal = await self._signal_link.first_try()
+                if no_signal:
+                    self.events.emit("signal_not_connected", why=no_signal)
+                    self._signal_link.keep_trying(self._signal_came)
                 await self.signal_transport.start()
             else:
                 log.info("signal disabled (no SIGNAL_ACCOUNT); skipping signal-cli")
+                with contextlib.suppress(OSError):        # from when there was a number
+                    (pathlib.Path(self.cfg.state_dir) / SIGNAL_NOTE_FILE).unlink(missing_ok=True)
             log.info("daemon ready; listening")
             self.events.emit("daemon_ready", signal_api=self.cfg.signal_api)
             self.face.set_idle()
@@ -1892,6 +1910,8 @@ class SpeakingDaemon:
                 await _stop_with_timeout(
                     "signal_transport", self.signal_transport.stop
                 )
+            if self._signal_link is not None:
+                await _stop_with_timeout("signal_link", self._signal_link.stop)
             if self.signal is not None:
                 await _stop_with_timeout("signal", self.signal.aclose)
             if self.cli_transport is not None:
@@ -4270,6 +4290,8 @@ async def _amain() -> None:
             "restart alice-speaking to re-enable."
         )
         return
+    if await wait_for_sign_in(pathlib.Path(cfg.mind_dir), pathlib.Path(cfg.state_dir)):
+        cfg = config_module.load()
     log.info("speaking alice starting (model=%s)", cfg.speaking.get("model"))
     daemon = SpeakingDaemon(cfg)
     await daemon.run()

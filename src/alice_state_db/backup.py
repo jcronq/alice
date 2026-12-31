@@ -58,6 +58,7 @@ import tempfile
 from collections.abc import Iterable, Sequence
 from typing import Protocol
 
+from core.env_setting import env_setting
 from core.note_fields import BY_SYSTEM
 
 
@@ -74,10 +75,7 @@ DEFAULT_SOURCE = pathlib.Path(
     )
 )
 
-DEFAULT_DEST = os.environ.get(
-    "ALICE_STATE_DB_BACKUP_DEST",
-    "cronqj@10.20.30.14:/mnt/pool0/backups/alice-state-db/",
-)
+DEFAULT_DEST = env_setting("ALICE_STATE_DB_BACKUP_DEST")
 
 DEFAULT_RETENTION: dict[str, int] = {"daily": 7, "weekly": 4, "monthly": 12}
 
@@ -106,6 +104,8 @@ class RemotePath:
 
     @classmethod
     def parse(cls, spec: str) -> "RemotePath":
+        if not spec.strip():
+            raise ValueError("no backup address: set ALICE_STATE_DB_BACKUP_DEST in alice.env, or say it with --dest / --source")
         if ":" in spec and not spec.startswith("/"):
             host, _, path = spec.partition(":")
             return cls(host=host, path=pathlib.PurePosixPath(path))

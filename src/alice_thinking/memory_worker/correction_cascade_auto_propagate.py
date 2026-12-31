@@ -357,9 +357,8 @@ def auto_propagate(
     vault = mind / "cortex-memory"
     index = vault_index.of(vault, index)
     written: list[pathlib.Path] = []
-    global _DRY_RUN
-    if dry_run is not None:
-        _DRY_RUN = dry_run
+    # For this call only: kept in the module, one dry run made all later ones dry too.
+    dry = _DRY_RUN if dry_run is None else dry_run
 
     wall_start = time.time()
 
@@ -422,7 +421,7 @@ def auto_propagate(
                 continue
             if _add_backlink(
                 ref_md, corr_slug, corr_title, corr_stem,
-                severity=corr_severity, dry_run=_DRY_RUN,
+                severity=corr_severity, dry_run=dry,
             ):
                 added += 1
                 if corr_severity == "high":
@@ -450,10 +449,10 @@ def auto_propagate(
             continue                              # in the second folder: not changed
         if not _may_name(corrected_md, _named_so(correction_slug, vault, index)):
             continue
-        if _update_corrected_by(corrected_md, correction_slug, dry_run=_DRY_RUN):
+        if _update_corrected_by(corrected_md, correction_slug, dry_run=dry):
             corrected_by_updates += 1
             written.append(corrected_md)
-    if not _DRY_RUN:
+    if not dry:
         index.refresh(*written)
 
     wall_elapsed = time.time() - wall_start
@@ -471,7 +470,7 @@ def auto_propagate(
         mind,
         total_resolved=total_added,
         pairs_affected=len(changes),
-        mode="dry-run" if _DRY_RUN else "production",
+        mode="dry-run" if dry else "production",
         duration_seconds=wall_elapsed,
         high_severity=propagated_high,
         medium_severity=propagated_medium,

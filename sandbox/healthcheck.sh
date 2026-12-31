@@ -19,7 +19,8 @@
 #   - $ALICE_STATE/thinking-alive mtime within the last 600s. Thinking
 #     touches this at the start of each wake (5-min cadence) before any
 #     model call, so a wedged wake or stuck claude CLI subprocess is caught
-#     within ~10 min.
+#     within ~10 min. With thinking switched off, alice-thinker's loop touches
+#     it each minute instead: off is healthy, a dead loop isn't.
 #
 # `2>/dev/null || echo 0` makes the staleness test FAIL (not error) when the
 # liveness file doesn't exist yet — we want a stuck mtime to trip the probe,
@@ -59,11 +60,15 @@ except Exception:
 EOF
 }
 
+# Says which ones are missing, in one line; bin/alice-up shows it.
+missing=
 if [ "$(viewer_enabled)" != "0" ]; then
-    curl -sf "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1 || exit 1
+    curl -sf "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1 || missing="viewer"
 fi
 
 now=$(date +%s)
-test $((now - $(stat -c %Y "$STATE/speaking-alive" 2>/dev/null || echo 0))) -lt 300 || exit 1
-test $((now - $(stat -c %Y "$STATE/thinking-alive" 2>/dev/null || echo 0))) -lt 600 || exit 1
-exit 0
+test $((now - $(stat -c %Y "$STATE/speaking-alive" 2>/dev/null || echo 0))) -lt 300 || missing="$missing speaking"
+test $((now - $(stat -c %Y "$STATE/thinking-alive" 2>/dev/null || echo 0))) -lt 600 || missing="$missing thinking"
+[ -n "$missing" ] || exit 0
+echo "missing:" $missing
+exit 1

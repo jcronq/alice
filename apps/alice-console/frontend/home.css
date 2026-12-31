@@ -1,0 +1,33 @@
+/* The owner's app only (backend/parts.py). Dark is style.css; this adds the light one and what
+   only this app shows. */
+/* style.css gives these a display of their own, which would win over [hidden]. */
+.login-form[hidden], html[data-home] .menu-item .dim, html[data-home] .config-section-btn .dim { display: none; }
+.part-off { display: none !important; }
+.home-note {
+  margin: 0.75rem auto 0; padding: 0.6rem 0.9rem; max-width: 60rem; width: calc(100% - 1.5rem);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem;
+  background: var(--bg-elev-2); border: 1px solid var(--border); border-radius: 8px;
+}
+.home-note p { margin: 0; }
+.home-note .btn-link { margin-left: auto; }
+.welcome-hint { font-size: 0.85rem; margin: 0.1rem 0 0; }
+.login-form .welcome-show { display: flex; align-items: center; gap: 0.5rem; text-transform: none; letter-spacing: 0; font-size: 0.95rem; }
+.welcome-show input { width: auto; }
+.welcome-cmd { font-size: 1.05rem; padding: 0.6rem 0.8rem; background: var(--bg-elev-2); border-radius: 6px; user-select: all; }
+@media (prefers-color-scheme: light) {
+  html[data-home] {
+    color-scheme: light;
+    --bg: #f5f6f8; --bg-elev: #ffffff; --bg-elev-2: #eceff3; --border: #d5dae2; --border-soft: #e3e7ed;
+    --text: #1b2029; --text-muted: #566073; --text-dim: #6b7486;
+    --accent: #1c7564; --accent-dim: #15594c; --accent-soft: #d5ece6;
+    --warn: #8a5a00; --err: #b3261e; --up: #1c7564; --down: #b3261e;
+    --shadow: 0 4px 24px rgba(20,30,50,0.12);
+    /* what <alice-chat> reads */
+    --surface: #ffffff; --muted: #566073; --bubble-alice: #eceff3; --bubble-jason: #cfe6e0; --primary: #1c7564; --primary-fg: #ffffff;
+  }
+  html[data-home] .btn-primary { color: #ffffff; }
+}
+.voice-extra { max-width: 40rem; display: flex; flex-direction: column; gap: 0.6rem; align-items: flex-start; font-size: 0.95rem; }
+.voice-extra ul { margin: 0; padding-left: 1.2rem; }
+.voice-extra-note { padding: 0.6rem 0.8rem; background: var(--bg-elev-2); border-radius: 6px; }
+.voice-extra-bar { width: 100%; height: 0.8rem; accent-color: var(--accent); }

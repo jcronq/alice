@@ -7,6 +7,7 @@ no message content exists anywhere in these fixtures).
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 from pathlib import Path
 
@@ -165,13 +166,20 @@ def test_spendlog_keep_has_no_content_columns():
         assert c not in main._SPENDLOG_KEEP
 
 
-def test_recent_requests_carries_litellm_logs_url():
+def test_without_an_address_there_are_no_links():
+    """Both come from the host's console.env; nobody else's page points at the author's network."""
+    if not os.environ.get("ALICE_CONSOLE_LITELLM_UI_URL"):
+        assert main.LITELLM_UI_LOGS_URL == ""
+    if not os.environ.get("ALICE_CONSOLE_LLM_PROXY_PUBLIC_URL"):
+        assert main._proxy_viewer_url("r1") is None
+
+
+def test_recent_requests_carries_litellm_logs_url(monkeypatch):
+    monkeypatch.setattr(main, "LITELLM_UI_LOGS_URL", "http://litellm.example:4000/ui/?page=logs")
     main._SPENDLOG_CACHE["rows"] = [_row("r1", T0, T0 + 5, 1000)]
     v = main._recent_requests_view(T0 + 10)
     url = v["litellm_logs_url"]
     assert url == main.LITELLM_UI_LOGS_URL
-    assert url.startswith("http://10.20.30.177:4000/ui/") and "page=logs" in url
-    assert "127.0.0.1" not in url  # browser-facing, must be LAN-reachable
 
 
 def _finished(slot_id=1, task_id=42, n=237076, last=T0 + 10):

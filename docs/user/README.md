@@ -1,6 +1,7 @@
 # For people who run Alice
 
+- [Your first ten minutes](first-ten-minutes.md): from an empty Ubuntu to the first hello
 - [Quickstart](../QUICKSTART.md): install her and say hello
 - [Updating](updating.md): newer releases, and going back
-- [Optional features](optional-features.md): email, GitHub, web chat, voice
+- [Optional features](optional-features.md): email, GitHub, voice
 - [What's new](../../CHANGELOG.md)

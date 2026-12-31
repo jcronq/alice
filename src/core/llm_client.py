@@ -35,8 +35,7 @@ In-container the default endpoint is the LiteLLM proxy
 (``LITELLM_BASE_URL=http://alice-litellm:4000/v1``), the single seam
 for all local-model traffic — matches viewer.lobe_labeler + thinking's
 stage_b/d call sites so backend moves never touch this code again.
-Fallback is the direct aimax1 llama-server (swift-qwen4, 10.20.30.177:8033) for
-dev outside the container.
+Outside the container set ``LITELLM_BASE_URL`` to a server of your own.
 """
 
 from __future__ import annotations
@@ -63,12 +62,11 @@ log = logging.getLogger(__name__)
 
 # Default endpoint. In-container this is the LiteLLM proxy
 # (LITELLM_BASE_URL=http://alice-litellm:4000/v1), the single seam for
-# all local-model traffic. Fallback is the direct aimax1 llama-server
-# (swift-qwen4, 10.20.30.177:8033) for dev outside the container. NOTE: the
+# all local-model traffic; outside it, set LITELLM_BASE_URL. NOTE: the
 # base includes ``/v1`` (the OpenAI convention these sites share);
 # :meth:`_post_chat` appends only ``/chat/completions``.
 DEFAULT_ENDPOINT = os.environ.get(
-    "LITELLM_BASE_URL", "http://10.20.30.177:8033/v1"
+    "LITELLM_BASE_URL", "http://alice-litellm:4000/v1"
 )
 
 # Virtual model name resolved by sandbox/litellm/config.yaml -> the

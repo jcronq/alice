@@ -15,6 +15,8 @@ license-files = ["LICENSE"]
 dependencies = [
     # Agent kernel + hemispheres.
     "claude-agent-sdk>=0.1.66",
+    # kernels.tool_bridge uses request_handlers, gone in mcp 2. Also in sandbox/Dockerfile.
+    "mcp>=1.23,<2",
     "httpx>=0.28.1",
     # Per-transport markdown rendering (alice_speaking.render).
     "mistune>=3.0",

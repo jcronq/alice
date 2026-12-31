@@ -4198,6 +4198,8 @@ def test_wake_stall_surface_when_no_thinking_wakes(tmp_path: Path) -> None:
     """Zero thinking wakes in the morning window is a real stall: tag
     ``wake_stall`` and write a wake-stall surface."""
     vault = _make_vault(tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/model.yml").write_text("thinking:\n  enabled: true\n")
     thoughts = tmp_path / "thoughts"
     thoughts.mkdir()
     surface = tmp_path / "surface"
@@ -4225,6 +4227,20 @@ def test_wake_stall_surface_when_no_thinking_wakes(tmp_path: Path) -> None:
     assert "type: wake-stall" in body
     assert "reasons: no_thinking_wakes" in body
     assert not list(surface.glob("*low-wake-count*"))
+
+
+def test_switched_off_is_no_wake_stall(tmp_path: Path) -> None:
+    vault = _make_vault(tmp_path)
+    for name in ("thoughts", "surface", "config"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "config/model.yml").write_text("thinking:\n  enabled: false\n")
+    (tmp_path / "config/alice.config.json").write_text('{"memory_worker": {"enabled": false}}')
+    old = _fresh_heartbeat(tmp_path, datetime(2026, 6, 1, 8, 0, tzinfo=ZoneInfo("America/New_York")))
+    event = build_vault_health_event(
+        vault_dir=vault, thoughts_dir=tmp_path / "thoughts", events_path=tmp_path / "events.jsonl",
+        surface_dir=tmp_path / "surface", now=datetime(2026, 6, 6, 8, 0, tzinfo=ZoneInfo("America/New_York")),
+        memory_worker_liveness_path=old)
+    assert "wake_stall" not in event and not list((tmp_path / "surface").iterdir())
 
 
 def test_wake_stall_surface_when_memory_worker_heartbeat_stale(

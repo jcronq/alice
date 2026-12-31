@@ -376,6 +376,11 @@ def overwrite(path: Path, text: str) -> None:
         f.truncate(len(data))
 
 
+def secrets_page() -> bool:
+    """Does this install have the page? The app of an owner's install doesn't (sandbox/docker-compose.app.yml says so)."""
+    return os.environ.get("ALICE_SECRETS_PAGE", "").strip().lower() != "off"
+
+
 def note(name: str, *, owner: str = "", group: bool = False) -> str:
     """For Alice, with a message something was cut out of. ``owner``: the owner's
     name when ``name`` is somebody else, who doesn't have the Secrets page."""
@@ -383,7 +388,13 @@ def note(name: str, *, owner: str = "", group: bool = False) -> str:
         f"(Something that looked like a password or key was cut out of this before it was written down: \"{MARK}\". "
         "You don't have it and can't get it back; it isn't kept anywhere. "
     )
-    if owner:
+    if not secrets_page():
+        text += (
+            f"Say so to {name}. There is no safe place yet to give you a password or key, so don't ask for it again. "
+            f"Only the sign-in or key for your AI model has one: {owner or name} enters it in the app, under their "
+            "picture, then Credentials."
+        )
+    elif owner:
         text += (
             f"Say so to {name}. {name} can't enter it either: only {owner} has the Secrets page in the console, so "
             f"{owner} has to put it in there."

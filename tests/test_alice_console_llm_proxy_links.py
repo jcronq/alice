@@ -41,6 +41,7 @@ def _px(rid, slot, start, end=None, phase="done", port=8034, ip="10.20.30.199"):
 
 @pytest.fixture(autouse=True)
 def _reset(monkeypatch):
+    monkeypatch.setattr(main, "LLM_PROXY_PUBLIC_URL", "http://proxy.example:4100")
     monkeypatch.setitem(main._PROXY_CACHE, "rows", [])
     monkeypatch.setitem(main._PROXY_CACHE, "error", None)
     monkeypatch.setitem(main._SPENDLOG_CACHE, "rows", [])

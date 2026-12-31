@@ -40,6 +40,16 @@ if [ "${SIGNAL_OUTBOUND_ONLY:-0}" = "1" ]; then
 fi
 rm -f /state/daemon/signal-disabled
 
+# A number that was never linked: signal-cli would end at once, once a second. Wait for
+# `signal-cli link` (docs/QUICKSTART.md); Alice runs without Signal meanwhile.
+SIGNAL_DATA=/home/alice/.local/share/signal-cli/data
+linked() { [ -e "$SIGNAL_DATA/$SIGNAL_ACCOUNT" ] || grep -qsF "\"$SIGNAL_ACCOUNT\"" "$SIGNAL_DATA/accounts.json"; }
+if ! linked; then
+    echo "[signal-daemon] SIGNAL_ACCOUNT was never linked — waiting for 'signal-cli link'" >> "$LOG_FILE"
+    until linked; do sleep 5; done
+    echo "[signal-daemon] the number is linked now — starting" >> "$LOG_FILE"
+fi
+
 # Default: bind 0.0.0.0:8080 directly (published to the host).
 # SIGNAL_OUTBOUND_PROXY=1: bind loopback:18080 and let the
 # signal-outbound-proxy service own :8080 so every external `send` is

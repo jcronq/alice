@@ -81,6 +81,9 @@ from starlette.requests import HTTPConnection
 from . import ended as _ended
 from . import security as _security
 from . import principals as _principals
+from . import control_link as _control
+from . import first_run as _first_run
+from . import parts as _parts
 from .still_here import StillHere, while_here
 
 # ─────────────────────────────────────────────────────────────────────
@@ -184,9 +187,10 @@ CHAT_STATUS_DIR = Path(
 CHAT_STATUS_TRACE_LOG = CHAT_STATUS_DIR / ".chat-trace.jsonl"
 # The speaking daemon touches this from its event loop every 5 s (the
 # container healthcheck reads it too); /state/worker in the container.
-SPEAKING_ALIVE = Path(
+WORKER_STATE_DIR = Path(
     os.environ.get("ALICE_CONSOLE_WORKER_STATE_DIR") or HOME / ".local/state/alice/worker"
-) / "speaking-alive"
+)
+SPEAKING_ALIVE = WORKER_STATE_DIR / "speaking-alive"
 SPEAKING_ALIVE_STALE_S = 45.0
 LINK_EVERY_S = 10.0       # one ~60-byte console.link frame per open chat stream
 ACTIVITY_POLL_S = 1.0     # live status line: how often a stream looks for a change
@@ -274,6 +278,9 @@ SERVICE_NAMES = [
     "signal-daemon",
 ]
 
+if _parts.home():
+    SERVICE_NAMES = [n for n in SERVICE_NAMES if n in _parts.SERVICES]
+
 # Credential keys surfaced on the Credentials tab. Masked values only;
 # writes always go through the Change dialog with confirmation.
 KNOWN_CREDENTIALS = [
@@ -287,7 +294,7 @@ KNOWN_CREDENTIALS = [
     "ALICE_BRAIN_API_KEY",
 ]
 
-SESSION_COOKIE = "alice_console_session"
+SESSION_COOKIE = _parts.cookie_name("alice_console_session", AUTH_FILE)
 SESSION_TTL_SECONDS = 30 * 24 * 3600  # 30 days
 
 # ─── inference monitor ───
@@ -549,6 +556,11 @@ def _session_transport_ok(request: Request) -> bool:
         return True
     host = (urlsplit(f"//{request.headers.get('host') or ''}").hostname or "").lower()
     return host == "localhost" and _security._peer_is_loopback(request)
+
+
+def _gate(request: Request) -> Response | None:
+    """What is refused or sent elsewhere before anybody asks for a session."""
+    return _parts.gate(request) or _plain_http_gate(request)
 
 
 def _plain_http_gate(request: Request) -> Response | None:
@@ -875,6 +887,8 @@ def _write_config(name: str, text: str) -> None:
 def _docker_exec(
     *args: str, timeout: int = 10, check: bool = False
 ) -> subprocess.CompletedProcess[str]:
+    if CONTAINER_RUNTIME == "control":
+        return _control.exec_like(*args, timeout=timeout)
     cmd = [*CONTAINER_CMD, "exec", ALICE_CONTAINER, *args]
     return subprocess.run(
         cmd,
@@ -1350,8 +1364,8 @@ def _hemi_payload(name: str, val: dict[str, Any]) -> dict[str, Any]:
     custom_harness = bool(harness) and harness not in HARNESS_CHOICES
     # ``enabled`` is a bool gate honored by each daemon's startup
     # (speaking/thinking/viewer; see src/core/config/model.py). Missing
-    # on disk == True so untouched model.yml files stay enabled.
-    enabled = bool(val.get("enabled", True))
+    # on disk == True, but for thinking, which runs only if somebody says so.
+    enabled = bool(val.get("enabled", name != "thinking"))
     y = _ruamel()
     buf = _io.StringIO()
     y.dump({name: val}, buf)
@@ -2609,7 +2623,9 @@ SPENDLOG_REFRESH_S = 5.0
 # state — it reads no URL params besides ?page= — so there is no
 # per-request deep link. We open the Logs tab and the frontend copies the
 # request id to the clipboard for pasting into that filter.
-LITELLM_UI_LOGS_URL = "http://10.20.30.177:4000/ui/?page=logs"
+# The address a browser reaches it at; empty: no links.
+LITELLM_UI_URL = os.environ.get("ALICE_CONSOLE_LITELLM_UI_URL", "").strip().rstrip("/")
+LITELLM_UI_LOGS_URL = f"{LITELLM_UI_URL}/ui/?page=logs" if LITELLM_UI_URL else ""
 SPENDLOG_DISPLAY_ROWS = 20
 SPENDLOG_MATCH_WINDOW_S = 15.0
 SPENDLOG_GROUP_GAP_S = 8.0
@@ -2633,7 +2649,7 @@ LLM_PROXY_URL = os.environ.get(
     "ALICE_CONSOLE_LLM_PROXY_URL", f"http://{_SPENDLOG_DEFAULT_HOST}:4100"
 ).strip().rstrip("/")
 LLM_PROXY_PUBLIC_URL = os.environ.get(
-    "ALICE_CONSOLE_LLM_PROXY_PUBLIC_URL", "http://10.20.30.177:4100"
+    "ALICE_CONSOLE_LLM_PROXY_PUBLIC_URL", ""
 ).strip().rstrip("/")
 LLM_PROXY_REFRESH_S = 2.0
 # pi provider id for the proxy in pi-models.json (renamed from "litellm" at cutover, 2026-12-17).
@@ -3111,7 +3127,7 @@ app.add_middleware(
     authorize=_session_route_allowed,
     # Open sockets are held to the same, every few seconds.
     holder=_session_holder,
-    plain_http=_plain_http_gate,
+    plain_http=_gate,
     # Same ceiling _parse_chat_post enforces for the biggest legit body.
     max_body=CHAT_MAX_FILES * CHAT_MAX_FILE_BYTES + 1_000_000,
     too_large_detail=f"upload too large (limit {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB per file)",
@@ -3192,7 +3208,7 @@ def asset_version(path: Path) -> str:
 
 def versioned_html(name: str) -> str:
     """A frontend page with ``?v=<content hash>`` on its .js/.css URLs."""
-    html = (FRONTEND_DIR / name).read_text(encoding="utf-8")
+    html = _parts.page((FRONTEND_DIR / name).read_text(encoding="utf-8"))
 
     def sub(m: re.Match) -> str:
         p = _asset_path(m.group(2))
@@ -3269,6 +3285,8 @@ async def index(
     # If no session cookie, redirect to /login so Jason lands on the
     # form; the SPA otherwise 401s every /api call and shows nothing.
     if not _session_ok(session):
+        if _first_run.state(AUTH_FILE) != "done":      # nobody yet, or a reset code is waiting
+            return RedirectResponse(url="/welcome", status_code=302)
         # ``?m=<row>``: a tapped alert; the sign-in comes back to that message.
         back = f"?next=/%3Fm%3D{m}%23chat" if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", m) else ""
         return RedirectResponse(url=f"/login{back}", status_code=302)
@@ -3417,6 +3435,8 @@ async def login_post(
         raise HTTPException(status_code=403, detail="password sign-in is off: use your passkey")
     # Per-IP and per-attempted-username buckets; no global bucket (a spray
     # from many addresses must not lock everyone out).
+    if _parts.home():
+        username = _first_run.login_name(username)     # "Carol " is carol, as when it was chosen
     ip = _security.LIMITER.guard(request, global_cap=False)
     ukey = _security.guard_principal(username)
     p = _principal_for_username(username)
@@ -5709,6 +5729,8 @@ sys.stdout.write(json.dumps({"status": code, "body": parsed}))
 def _daemon_context_call(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """POST ``payload`` to the speaking daemon's context route inside
     ALICE_CONTAINER (sync; run off the event loop)."""
+    if CONTAINER_RUNTIME == "control":
+        return _control.context(payload)
     cmd = [
         *CONTAINER_CMD, "exec", "-i", "-u", CHAT_PODMAN_USER, ALICE_CONTAINER,
         "python3", "-c", _DAEMON_CALL_PY,
@@ -6566,7 +6588,7 @@ async def alice_restart(
     _s: dict[str, Any] = Depends(require_session),
 ) -> dict[str, Any]:
     """Restart the whole alice container — needed to pick up new env vars."""
-    r = subprocess.run(
+    r = await asyncio.to_thread(_control.restart) if CONTAINER_RUNTIME == "control" else subprocess.run(
         [*CONTAINER_CMD, "restart", ALICE_CONTAINER],
         capture_output=True,
         text=True,
@@ -6674,6 +6696,8 @@ async def inference_history(
 @app.on_event("startup")
 async def _inference_startup() -> None:
     global _INFERENCE_POLL_TASK
+    if not _parts.has("inference"):
+        return
     if _INFERENCE_POLL_TASK is None or _INFERENCE_POLL_TASK.done():
         _INFERENCE_POLL_TASK = asyncio.create_task(_inference_poll_loop())
         log.info("inference poll loop started (interval=%.1fs)", INFERENCE_POLL_INTERVAL_S)
@@ -6731,10 +6755,22 @@ from . import setup_links as _setup_links  # noqa: E402
 
 _setup_links.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
 
+# ---------- the first sign-in, and the owner's app ----------
+_first_run.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+_parts.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+from . import voice_extra as _voice_extra  # noqa: E402
+
+_voice_extra.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+
 # ---------- secrets on the server (backend/secrets_page.py) ----------
 from . import secrets_page as _secrets_page  # noqa: E402
 
 _secrets_page.register(app, _sys_ic.modules[__name__])
+
+# ---------- thinking and memory, on or off (backend/parts_page.py) ----------
+from . import parts_page as _parts_page  # noqa: E402
+
+_parts_page.register(app, _sys_ic.modules[__name__])
 
 # ---------- account: profile picture (backend/avatar.py) ----------
 from . import avatar as _avatar  # noqa: E402

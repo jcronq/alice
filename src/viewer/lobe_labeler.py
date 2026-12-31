@@ -175,11 +175,10 @@ def sanitise_label(raw: str) -> str:
 # proxy. See issue #420 for the failure mode.
 QWEN_MODEL = os.environ.get("LITELLM_LABEL_MODEL", "")
 # LiteLLM proxy fronts the LAN Qwen runtime (and future local models).
-# Falls back to the direct LAN endpoint so dev outside the container
-# (where LITELLM_BASE_URL isn't set) still works. The model name is a
+# Outside the container set LITELLM_BASE_URL. The model name is a
 # virtual alias resolved by sandbox/litellm/config.yaml.
 QWEN_API_BASE = os.environ.get(
-    "LITELLM_BASE_URL", "http://10.20.30.177:8033/v1"
+    "LITELLM_BASE_URL", "http://alice-litellm:4000/v1"
 )
 # Bearer token for the LiteLLM proxy (its master key). Empty against the
 # direct LAN fallback (unauthenticated) — only sent when set.

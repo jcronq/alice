@@ -166,6 +166,14 @@ async def visit(p, base: str, root: Path, out: Path, label: str, phone: bool, we
             return r.bottom > 0 && r.top < innerHeight - 30 && e.contains(t); }""")
         bad(seen, f"{why}: the answer is out of sight")
 
+    async def chip(sid: str, word: str) -> bool:
+        """The answer comes first, then the list with its colours."""
+        try:
+            await entry(sid).locator(".sec-chip", has_text=word).wait_for(timeout=5000)
+        except Exception:
+            return False
+        return True
+
     async def grown_old() -> None:
         """As if he had signed in long ago: the same session with that time in it."""
         for c in await ctx.cookies():
@@ -269,7 +277,7 @@ async def visit(p, base: str, root: Path, out: Path, label: str, phone: bool, we
     await snap("saved")
     bad((secrets_dir / "github-token").read_text() == GH, "not in the file")
     bad(await entry("github").locator(".sec-value").input_value() == "", "the field isn't empty")
-    bad(await entry("github").locator(".sec-chip").text_content() == "Safe", "a new key that works isn't green")
+    bad(await chip("github", "Safe"), "a new key that works isn't green")
 
     # ── one that is refused doesn't take its place, unless he insists ──
     await paste("github", BAD)
@@ -279,7 +287,7 @@ async def visit(p, base: str, root: Path, out: Path, label: str, phone: bool, we
     bad((secrets_dir / "github-token").read_text() == GH, "the refused one took the place of the good one")
     await entry("github").get_by_role("button", name="Save it anyway").click()
     await says(entry("github"), "warn", "GitHub doesn't accept this key", "insisting")
-    bad(await entry("github").locator(".sec-chip").text_content() == "Not checked yet", "a refused key kept the colour of the one before")
+    bad(await chip("github", "Not checked yet"), "a refused key kept the colour of the one before")
     bad((secrets_dir / "github-token").read_text() == BAD, "insisting didn't help")
     bad("Refused" in await entry("github").locator(".sec-state").text_content(), "the list doesn't say Refused")
     await snap("insisted")
@@ -297,7 +305,7 @@ async def visit(p, base: str, root: Path, out: Path, label: str, phone: bool, we
     await paste("cloudflare", CF2)
     await tap_save("cloudflare")
     await says(entry("cloudflare"), "ok", "Works", "the new key")
-    bad(await entry("cloudflare").locator(".sec-chip").text_content() == "Safe", "still red")
+    bad(await chip("cloudflare", "Safe"), "still red")
     await entry("cloudflare").get_by_role("button", name="Check that it's gone").click()
     await says(entry("cloudflare"), "bad", "still accepts the old key", "the old key")
     await snap("old-key-alive", full=True)

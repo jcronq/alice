@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from core.config import parts
 from indexer import folders
 from indexer.build_index import _meta_built_at_and_count
 from indexer.yaml_lite import extract_wikilinks, split_frontmatter
@@ -4272,9 +4273,11 @@ def build_vault_health_event(
     # Sibling of thoughts_dir: inner/thoughts -> inner/notes.
     event.update(compute_failed_inbox(thoughts_dir.parent / "notes", now))
     reasons: list[str] = []
-    if hb_age is not None and hb_age > MEMORY_WORKER_STALE_SECONDS:
+    # Switched off is no stall.
+    mind = vault_dir.parent
+    if hb_age is not None and hb_age > MEMORY_WORKER_STALE_SECONDS and parts.is_on(mind, "memory"):
         reasons.append("memory_worker_heartbeat_stale")
-    if event["total_wakes_last_night"] == 0:
+    if event["total_wakes_last_night"] == 0 and parts.is_on(mind, "thinking"):
         reasons.append("no_thinking_wakes")
     if window_closed and reasons:
         event["wake_stall"] = reasons

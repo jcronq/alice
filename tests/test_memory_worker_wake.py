@@ -13,7 +13,6 @@ import pathlib
 import pytest
 
 from alice_thinking.memory_worker import (
-    correction_cascade_auto_propagate as _autoprop,
     journal,
     stage_b,
     stage_c,
@@ -21,25 +20,6 @@ from alice_thinking.memory_worker import (
     thalamus,
     wake,
 )
-
-
-@pytest.fixture(autouse=True)
-def _reset_autoprop_dry_run_state():
-    """Reset the module-level ``_DRY_RUN`` global between tests.
-
-    ``auto_propagate`` mutates ``_autoprop._DRY_RUN`` when called with
-    ``dry_run=`` set. Other test files (notably
-    ``test_correction_cascade_auto_propagate.py``) leak ``dry_run=True``
-    into the global, which then prevents the per-wake hook here from
-    actually mutating the vault. We snapshot + restore around every test
-    in this module so the wake tests see the production default.
-    """
-    saved = _autoprop._DRY_RUN
-    _autoprop._DRY_RUN = False
-    try:
-        yield
-    finally:
-        _autoprop._DRY_RUN = saved
 
 
 def _write_config(mind: pathlib.Path, blob: dict) -> None:
