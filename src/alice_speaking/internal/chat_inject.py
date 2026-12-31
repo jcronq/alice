@@ -11,7 +11,7 @@ The surface watcher picks requests up on its poll tick and hands each to
 :meth:`SpeakingDaemon.inject_chat_message`, which reuses the mid-turn
 injection path Signal follow-ups use (the mid-turn inbox, drained by the
 Claude PostToolUse hook or the pi steer inbox), framed as a mid-turn
-correction from Jason.
+correction from the owner (``ALICE_OWNER_NAME``).
 
 The surface itself stays the durable copy until the message is
 delivered, so the message is never dropped:
@@ -106,14 +106,17 @@ def request_path(surface_dir: pathlib.Path, message_at: str) -> pathlib.Path:
 
 
 def format_block(texts: list[str]) -> str:
-    """What the model sees after its next tool call."""
+    """What the model sees after its next tool call, with this owner's name."""
+    from status_site import owner
+
+    who = owner.name()
     head = (
-        "--- Jason sent a mid-turn correction from the Chat tab (he tapped "
-        "\"Send now\" on a message that was queued behind this turn) ---"
+        f"--- {who} sent a mid-turn correction from the Chat tab (\"Send now\" "
+        "was tapped on a message that was queued behind this turn) ---"
     )
-    body = [f"Jason: {t}" for t in texts]
+    body = [f"{who}: {t}" for t in texts]
     tail = (
-        "--- Read it before you continue. If it changes what he wants, "
+        "--- Read it before you continue. If it changes what is wanted, "
         "change course now. Reply on the Chat tab (`status-chat \"...\"`), "
         "not Signal. ---"
     )

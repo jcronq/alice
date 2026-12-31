@@ -481,3 +481,14 @@ def _surface_ctx(seen, tmp_path):
         _run_turn=run_turn,
         _surface_watcher=SimpleNamespace(settle_unresolved=lambda p, **kw: "archived"),
     )
+
+
+def test_the_block_names_this_installs_owner(monkeypatch):
+    from alice_speaking.internal import chat_inject
+
+    monkeypatch.setenv("ALICE_OWNER_NAME", "Robin")
+    block = chat_inject.format_block(["wait"])
+    assert "Robin sent a mid-turn correction" in block and "Robin: wait" in block
+    assert "Jason" not in block
+    monkeypatch.delenv("ALICE_OWNER_NAME")
+    assert "Jason: wait" in chat_inject.format_block(["wait"])
