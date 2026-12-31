@@ -16,7 +16,22 @@ all read it.
 |---|---|---|
 | last number | 0.43.0 to 0.43.1 | fixes only, nothing to do |
 | middle number | 0.43.1 to 0.44.0 | new features, perhaps something small to do |
-| first number | 0.44.0 to 1.0.0 | the update needs real work from them |
+| first number | 1.4.0 to 2.0.0 | the update needs real work from them |
+
+A build that goes to somebody before the release is a release candidate:
+`X.Y.Z-rc.1`, then `rc.2`. Tag that commit `vX.Y.Z-rc.N` before handing it out.
+`alice-update` offers finished releases only, so nobody gets one by accident.
+
+### When 0.x becomes 1.0
+
+Not at a feature, but when both are true:
+
+- Somebody other than the author has installed Alice, lived with her for a
+  month, and gone through two updates without help.
+- She is safe for several people in one house: what one of them tells her
+  stays theirs.
+
+Alice checks this at every release and suggests 1.0 herself when it is so.
 
 ## Before a release
 
@@ -32,6 +47,7 @@ all read it.
 - [ ] That same copy went back with `alice-update --rollback`, and its notes and settings were still there.
 - [ ] If the Dockerfile changed, the image also builds on arm64.
 - [ ] Someone else's Alice ran it for a day before it was announced to everyone.
+- [ ] While this is 0.x: is it time for 1.0? (See above. If both points are true, suggest it.)
 - [ ] Anything owners must do is under "What you have to do" in the changelog, and someone else could follow it.
 
 ## Making a release
