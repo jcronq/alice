@@ -226,7 +226,8 @@ def test_shared_laughter_is_connection_not_heat(monkeypatch):
     import asyncio
     r = asyncio.run(cz.decide(lines, names=P, history=hist))
     assert r["action"] == "hold" and "laughed" in r["affect"]
-    assert fake_calls == []          # no cue fired: held without asking the model
+    # no cue fired: held without asking the model for more than whether somebody is in danger
+    assert [system for system, _ in fake_calls] == [cz._danger.SYSTEM]
     assert "Laughter matters" in cz.DECIDE_SYSTEM and "can land as contempt" in cz.DECIDE_SYSTEM
 
 
