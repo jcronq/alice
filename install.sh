@@ -6,7 +6,10 @@
 # header to know what's about to change on your machine.
 #
 # Usage:
-#     ./install.sh
+#     ./install.sh                  the few questions everybody has to answer
+#     ./install.sh --all-options    also those for other agents (A2A)
+#
+# On a computer with nothing on it, get-alice.sh fetches this and starts it.
 
 set -euo pipefail
 
@@ -46,9 +49,61 @@ confirm() {
     case "$reply" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
 
+ALL_OPTIONS=0
+[ "${1:-}" != --all-options ] || ALL_OPTIONS=1
+
 # ---- 1. prerequisites ------------------------------------------------------
 
 step "Checking prerequisites"
+
+# Ubuntu and Debian: get Docker from the system's own packages, and carry on in
+# the same window. Elsewhere we say what is missing.
+install_docker() {
+    local packages=(docker.io docker-compose-v2 docker-buildx git curl python3)
+    # shellcheck disable=SC1091
+    [ "$(. /etc/os-release && echo "$ID")" = ubuntu ] || packages=(docker.io docker-compose docker-buildx git curl python3)
+    info "Alice runs in Docker, which isn't installed yet. It comes from your"
+    info "system's own packages. Your computer asks for your password for this"
+    info "(you don't see it while you type)."
+    confirm "Install Docker now?" "y" || fail "Alice needs Docker. Re-run ./install.sh when you want to go on."
+    sudo apt-get update -qq || fail "The package list could not be loaded. Is this computer online?"
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${packages[@]}" >/dev/null \
+        || fail "Docker could not be installed. See https://docs.docker.com/engine/install/"
+    sudo systemctl enable --now docker >/dev/null 2>&1 || true
+    ok "Docker installed"
+}
+
+have_compose() { docker compose version >/dev/null 2>&1; }
+
+if [ "$(uname -s)" = Linux ] && command -v apt-get >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 \
+   && { ! command -v docker >/dev/null 2>&1 || ! have_compose; }; then
+    install_docker
+fi
+# Being allowed to use Docker counts from the next login. Until then, go on in a
+# shell that already has it.
+if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1 && [ "$(uname -s)" = Linux ] \
+   && getent group docker >/dev/null && [ -z "${ALICE_INSTALL_IN_GROUP:-}" ] \
+   && ! id -nG | tr ' ' '\n' | grep -qx docker; then
+    me="$(id -un)"
+    if ! id -nG "$me" | tr ' ' '\n' | grep -qx docker; then
+        info "Your user isn't allowed to use Docker yet. Whoever may use it can do"
+        info "anything on this computer, so this is for the computer's owner."
+        confirm "Allow it for $me?" "y" || fail "Alice needs it. Re-run ./install.sh when you want to go on."
+        sudo usermod -aG docker "$me" || fail "That didn't work. Ask whoever looks after this computer."
+    fi
+    # Ubuntu's desktop has no sg since 26.04: it is in a package of its own there.
+    if ! command -v sg >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq util-linux-extra >/dev/null 2>&1 || true
+        hash -r
+    fi
+    command -v sg >/dev/null 2>&1 \
+        || fail "You may use Docker from your next login on. Restart this computer, then run this again: $ALICE_ROOT/install.sh"
+    # In single quotes, which every shell reads alike. %q writes $'...' for a line
+    # break, a tab or an accent, and sg hands the line to a plain sh.
+    for_sh() { local a q="'\\''"; for a in "$@"; do printf "'%s' " "${a//\'/$q}"; done; }
+    export ALICE_INSTALL_IN_GROUP=1
+    exec sg docker -c "$(for_sh "$ALICE_ROOT/install.sh" "$@")"
+fi
 
 missing=()
 for tool in docker git python3; do
@@ -60,6 +115,7 @@ fi
 ok "docker, git, python3 on PATH"
 
 if ! docker info >/dev/null 2>&1; then
+    [ "$(uname -s)" != Linux ] || fail "Docker doesn't answer. Try: sudo systemctl start docker   Then run this again: $ALICE_ROOT/install.sh"
     fail "Docker daemon isn't reachable. Start Docker Desktop / Rancher Desktop and re-run."
 fi
 ok "Docker daemon reachable"
@@ -71,8 +127,7 @@ ok "Docker Compose available"
 if command -v claude >/dev/null 2>&1; then
     ok "claude CLI on PATH"
 else
-    info "Claude Code isn't installed here. That's fine: you only need it to create"
-    info "a token if you pay with a Claude subscription, and any computer will do."
+    info "Claude Code isn't installed here. That's fine: Alice brings her own."
 fi
 
 # ---- 1b. follow releases ---------------------------------------------------
@@ -101,9 +156,17 @@ fi
 
 step "Setting up Alice's mind"
 
+# A new install stays one until section 4c is through, also when it is broken off before (at the
+# sign-in, say) and started again. Otherwise the second run would leave out the app.
+UNFINISHED="$(dirname "$ENV_FILE")/.install-unfinished"
+NEW_INSTALL=0
+[ ! -e "$UNFINISHED" ] || NEW_INSTALL=1
 if [ -f "$ENV_FILE" ]; then
     ok "$ENV_FILE already exists; skipping alice-init"
 else
+    NEW_INSTALL=1
+    mkdir -p "$(dirname "$ENV_FILE")"
+    touch "$UNFINISHED"
     info "Running alice-init (Signal off; CLI-only by default)..."
     ALICE_INSTALLER=1 "$ALICE_ROOT/bin/alice-init" --yes
 fi
@@ -245,6 +308,28 @@ PY
     printf '%s' "$tok"
 }
 
+build_image() {
+    docker image inspect alice:latest >/dev/null 2>&1 && return 0
+    info "First Alice's image has to be built. This takes 10 to 20 minutes on a PC"
+    info "and needs nothing from you."
+    ( . "$ALICE_ROOT/bin/_alice-env.sh"; cd "$ALICE_ROOT/sandbox"; docker compose build alice )
+}
+
+mint_token_in_image() {
+    # Without Claude Code on this computer: the one in Alice's image. It prints an
+    # address to open on any device and takes the code from there. mint_token wants
+    # a program called claude, so this is one.
+    local bin rc=0
+    bin="$(mktemp -d)"
+    printf '%s\n' '#!/usr/bin/env bash' \
+        'exec docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/tmp -e TERM="${TERM:-xterm}" --entrypoint claude alice:latest "$@"' \
+        > "$bin/claude"
+    chmod +x "$bin/claude"
+    PATH="$bin:$PATH" mint_token || rc=$?
+    rm -rf "$bin"
+    return $rc
+}
+
 # One function per answer to "how do you pay for the model?". Each gets the
 # credentials in place; config/model.yml is written afterwards if still missing.
 
@@ -252,10 +337,20 @@ auth_subscription() {
     local token
     token=""
     if ! command -v claude >/dev/null 2>&1; then
-        info "On any computer with Claude Code installed, run:  claude setup-token"
-        info "Sign in, then copy the token it prints (it starts with sk-ant-oat01-)."
-        token=$(ask "Token, or empty to stop")
+        info "You sign in to Claude once. A long address appears: open it on any device,"
+        info "sign in there, and copy the code it shows you back to this window."
+        info "If you have a token already (sk-ant-oat01-…), paste it here instead."
+        token=$(ask "Token, or just Enter to sign in")
+        if [ -z "$token" ]; then
+            build_image
+            token=$(mint_token_in_image) || token=""
+        fi
+        if [ -z "$token" ]; then
+            info "That gave no token. On a computer with Claude Code, 'claude setup-token' prints one."
+            token=$(ask "Token, or empty to stop")
+        fi
         [ -z "$token" ] && fail "No token entered. Re-run ./install.sh when you have one."
+        ok "Got a token: ${#token} characters"
     elif info "A browser will open. Sign in; we'll capture the token automatically." \
             && token=$(mint_token); then
         ok "Token captured: ${#token} chars, ends …${token: -8}"
@@ -292,20 +387,28 @@ auth_api() {
     unset api_base api_key api_auth
 }
 
+codex_login_or_stop() {
+    # Without it the long build would end with an Alice who can't answer.
+    if [ -s "$HOME/.codex/auth.json" ]; then
+        ok "ChatGPT sign-in found (~/.codex/auth.json)"
+        return 0
+    fi
+    warn "The ChatGPT sign-in is missing on this computer. Without it Alice can't answer,"
+    info "so nothing is built yet. It is made with Codex, a program from OpenAI:"
+    info "  1. Install it:       curl -fsSL https://chatgpt.com/codex/install.sh | sh"
+    info "  2. Open a new Terminal window and sign in there:   codex login --device-auth"
+    info "  3. Then start this again:   $ALICE_ROOT/install.sh"
+    info "More about it: https://github.com/openai/codex"
+    fail "Stopped: no ChatGPT sign-in yet. To use Claude instead, start this again and choose 1."
+}
+
 auth_pi() {
     # pi-mono: pi-coding-agent routes LLM calls to codex using the
     # user's ChatGPT subscription. Codex owns the auth (minted via
     # `codex login --device-auth` on this host); nothing goes into
     # alice.env. We just confirm the codex creds are in place and
     # point the user at config/model.yml for the harness selection.
-    if [ -f "$HOME/.codex/auth.json" ]; then
-        ok "Codex auth found at ~/.codex/auth.json"
-    else
-        warn "~/.codex/auth.json not found."
-        info "Run 'codex login --device-auth' before starting Alice, or"
-        info "the pi harness will fail on first turn. See:"
-        info "    https://github.com/openai/codex#authentication"
-    fi
+    codex_login_or_stop
     info "No Anthropic auth written — pi-mono uses your ChatGPT subscription."
     info "The models are listed in your mind's config/model.yml."
     # Marker so re-runs short-circuit instead of re-prompting the
@@ -321,6 +424,8 @@ elif [ -n "$api_base_in_env" ] || [ -n "$api_key_in_env" ]; then
     ok "API auth already configured (ANTHROPIC_* in alice.env)"
 elif [ "$pi_mode_in_env" = "pi" ]; then
     ok "Pi-mono auth already configured (ALICE_AUTH_MODE=pi in alice.env)"
+    # Chosen before, but never got through: the sign-in may still be missing.
+    [ "$NEW_INSTALL" = 0 ] || codex_login_or_stop
 else
     cat <<EOF
 
@@ -395,15 +500,31 @@ fi
 
 # ---- 4. optional Signal ----------------------------------------------------
 
-step "Signal transport (optional)"
+# Not asked in a plain install: a number typed in here is no use without linking her
+# to it afterwards. docs/QUICKSTART.md, "Add Signal", has all the steps.
+[ "$ALL_OPTIONS" = 0 ] && [ -z "${SIGNAL_ACCOUNT:-}" ] || step "Signal transport (optional)"
 
 if [ -n "${SIGNAL_ACCOUNT:-}" ]; then
     ok "SIGNAL_ACCOUNT already configured ($SIGNAL_ACCOUNT)"
-else
+    if [ "${SIGNAL_OUTBOUND_ONLY:-0}" != 1 ] && [ ! -e "$HOME/.local/share/signal-cli/data/$SIGNAL_ACCOUNT" ] \
+       && ! grep -qsF "\"$SIGNAL_ACCOUNT\"" "$HOME/.local/share/signal-cli/data/accounts.json"; then
+        warn "She isn't linked to that number yet. Everything else works without it."
+        info "How to link her: docs/QUICKSTART.md, \"Add Signal\"."
+    fi
+elif [ "$ALL_OPTIONS" = 1 ]; then
     info "Skip this if you only want CLI / Discord. You can add it later by"
     info "editing $ENV_FILE."
     if confirm "Configure Signal now?" "n"; then
-        signal_account="$(ask "SIGNAL_ACCOUNT (E.164, e.g. +15555550100)")"
+        signal_account="$(ask "SIGNAL_ACCOUNT (E.164, e.g. +15555550100; blank = no Signal)")"
+        signal_account="${signal_account//[ ()-]/}"
+    else
+        signal_account=""
+    fi
+    if [ -n "$signal_account" ] && [[ ! "$signal_account" =~ ^\+[1-9][0-9]{6,14}$ ]]; then
+        warn "That isn't a phone number with + and country code, so Signal stays off."
+        signal_account=""
+    fi
+    if [ -n "$signal_account" ]; then
         allowed_senders="$(ask "ALLOWED_SENDERS (e.g. +15555551212:Alice)")"
         python3 - "$ENV_FILE" "$signal_account" "$allowed_senders" <<'PY'
 import sys, pathlib
@@ -428,9 +549,11 @@ fi
 
 # ---- 4b. optional A2A ------------------------------------------------------
 
-step "A2A transport (optional)"
+[ "$ALL_OPTIONS" = 0 ] || step "A2A transport (optional)"
 
-if [ "${ALICE_A2A_ENABLED:-}" = "true" ] || [ "${ALICE_A2A_ENABLED:-}" = "1" ]; then
+if [ "$ALL_OPTIONS" = 0 ]; then
+    :  # asked with --all-options, or set it in alice.env
+elif [ "${ALICE_A2A_ENABLED:-}" = "true" ] || [ "${ALICE_A2A_ENABLED:-}" = "1" ]; then
     ok "A2A already enabled (port ${ALICE_A2A_PORT:-7878})"
 else
     info "Lets external Google A2A-compliant agents submit tasks to Alice"
@@ -451,24 +574,80 @@ else
     fi
 fi
 
+# ---- 4c. the app -----------------------------------------------------------
+
+# New installs have the app, and the ports without a sign-in stay on this
+# computer. An install from before keeps what it has; alice-app on adds the app.
+if [ "$NEW_INSTALL" = 1 ]; then
+    step "Your app"
+    info "You talk to Alice in the browser, on this computer and on your phone."
+    full_name="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f5 | cut -d, -f1 || true)"
+    owner_name="$(ask "What should Alice call you? Your first name" "${full_name%% *}")"
+    # It goes into a file that a shell reads, and into what Alice is told.
+    owner_name="$(printf '%s' "$owner_name" | tr -d '"$`\\!#;&|<>(){}*?' | tr -d "'" | cut -c1-40)"
+    write_var_to_env "ALICE_OWNER_NAME" "\"$owner_name\""
+    python3 - "$ALICE_MIND_DIR/personae.yml" "$owner_name" <<'PY'
+import json, pathlib, sys
+path, name = pathlib.Path(sys.argv[1]), sys.argv[2].strip()
+if name and path.is_file():
+    text = path.read_text()
+    path.write_text(text.replace("\n  name: Friend\n", f"\n  name: {json.dumps(name, ensure_ascii=False)}\n", 1))
+PY
+    write_var_to_env "ALICE_APP" "on"
+    write_var_to_env "ALICE_PORTS" "local"
+    # The built-in keys of the model proxy are public. These are this install's own.
+    write_var_to_env "LITELLM_MASTER_KEY" "sk-$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+    write_var_to_env "LITELLM_UI_PASSWORD" "$(python3 -c 'import secrets; print(secrets.token_urlsafe(16))')"
+    set -a
+    # shellcheck disable=SC1090
+    source "$ENV_FILE"
+    set +a
+    for rc_file in "$HOME/.bashrc" "$HOME/.zshrc"; do
+        [ -f "$rc_file" ] || continue
+        grep -qF "$ALICE_ROOT/bin" "$rc_file" \
+            || printf '\n# Alice\nexport PATH="%s/bin:$PATH"\n' "$ALICE_ROOT" >> "$rc_file"
+    done
+    rm -f "$UNFINISHED"
+    ok "The app is part of this install"
+fi
+
 # ---- 5. bring up the sandbox ----------------------------------------------
 
 step "Bringing up Alice's sandbox"
 
-info "The first run builds Alice's image. Expect 10-20 minutes on a PC, and much"
-info "longer on a Raspberry Pi."
-"$ALICE_ROOT/bin/alice-up"
+if docker image inspect alice:latest >/dev/null 2>&1; then
+    info "Her image is already here, this takes a few minutes."
+else
+    info "The first run builds Alice's image. Expect 10-20 minutes on a PC, and much"
+    info "longer on a Raspberry Pi."
+fi
+ALICE_UP_WAIT=1 "$ALICE_ROOT/bin/alice-up"
 ok "Alice is up"
 
 # ---- 6. smoke test ---------------------------------------------------------
 
 step "Smoke test"
 
+offer_app() {
+    [ "${ALICE_APP:-}" = on ] || return 0
+    info ""
+    info "The app works all the same. You can correct the key there: your picture, then"
+    info "Credentials."
+    "$ALICE_ROOT/bin/alice-app" code || true
+}
+
 info "Asking Alice for a one-line hello (3 minutes at most)…"
-set +e
-reply="$("$ALICE_ROOT/bin/alice" -p "Reply with exactly: hello from alice" --timeout 180 2>&1)"
-rc=$?
-set -e
+hello() {
+    # Right after a restart (a new key, for example) she isn't listening yet: that is 3.
+    local i
+    for ((i = 0; i < 40; i++)); do
+        rc=0
+        reply="$("$ALICE_ROOT/bin/alice" -p "Reply with exactly: hello from alice" --timeout 180 2>&1)" || rc=$?
+        [ "$rc" = 3 ] || return 0
+        sleep "${ALICE_HELLO_PAUSE:-3}"
+    done
+}
+hello
 
 if [ $rc -ne 0 ]; then
     warn "alice -p exited with code $rc."
@@ -491,6 +670,7 @@ if [ $rc -ne 0 ]; then
     info "First places to look:"
     info "    docker logs --tail 80 alice"
     info "    tail -F ~/.local/state/alice/worker/speaking.log"
+    offer_app
     fail "Smoke test failed."
 elif printf '%s' "$reply" | grep -qiE "error|authentication_failed"; then
     warn "Alice replied with an error response:"
@@ -500,6 +680,7 @@ elif printf '%s' "$reply" | grep -qiE "error|authentication_failed"; then
     info "Logs:"
     info "    docker logs --tail 80 alice"
     info "    tail -F ~/.local/state/alice/worker/speaking.log"
+    offer_app
     fail "Smoke test failed."
 else
     ok "Alice replied:"
@@ -509,6 +690,21 @@ fi
 # ---- 7. wrap up ------------------------------------------------------------
 
 step "Install complete"
+
+if [ "${ALICE_APP:-}" = on ]; then
+    if [ "$(docker exec alice-app /opt/app-venv/bin/python -m backend.first_run state 2>/dev/null)" = done ]; then
+        "$ALICE_ROOT/bin/alice-app"
+    else
+        "$ALICE_ROOT/bin/alice-app" code
+    fi
+    info "That is all. In a new terminal window these work too:"
+    info "    alice            talk to her there"
+    info "    alice-app        the app's addresses"
+    info "    alice-app code   a new code for the first sign-in"
+    info "    alice-update     move to a newer version"
+    info "    alice-down       stop her; alice-up starts her again"
+    exit 0
+fi
 
 cat <<EOF
 

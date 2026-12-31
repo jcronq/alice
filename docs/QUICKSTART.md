@@ -6,14 +6,16 @@
   At least 4 GB of memory and 20 GB of free disk space.
 - [Docker](https://docs.docker.com/engine/install/) with Compose, usable by
   your own user, plus `git`, `curl` and `python3`.
-- A Claude subscription, an Anthropic API key, or a ChatGPT subscription.
+- A Claude subscription, an Anthropic API key, or a ChatGPT subscription. For
+  ChatGPT, sign in with OpenAI's Codex on that computer first; see
+  [Optional features](user/optional-features.md).
 - For Signal: the Signal app on your phone.
 
-Use a network you trust. Anyone who can reach ports 7777, 8080 and 4000 on
-this computer can read Alice's activity, send Signal messages as her, or use
-your models.
-
 ## Install
+
+On Ubuntu or Debian one line does all of it, Docker included; see
+[Your first ten minutes](user/first-ten-minutes.md). Elsewhere, or if you like to
+see each step:
 
 ```bash
 git clone https://github.com/jcronq/alice.git ~/alice
@@ -26,30 +28,27 @@ The installer:
 1. checks what's missing on your computer;
 2. offers the newest release instead of the development version;
 3. creates Alice's mind, a private git repository in `~/alice/data/alice-mind`;
-4. asks how you pay for the model, and optionally about Signal;
+4. asks how you pay for the model (Signal comes later, see below);
 5. builds and starts Alice, and asks her to say hello.
 
 The build takes 10 to 20 minutes on a PC. On a Raspberry Pi it can take hours,
 because part of Signal has to be compiled there. You can run `./install.sh`
 again at any time; it skips what is done.
 
-For a Claude subscription you need a token. Run `claude setup-token` on any
-computer that has Claude Code and a browser, and paste the result.
-
-Then add Alice's commands to your shell (put this in `~/.bashrc` or `~/.zshrc`):
-
-```bash
-export PATH="$HOME/alice/bin:$PATH"
-```
+For a Claude subscription it shows an address to sign in at, or takes a token from
+`claude setup-token`. Alice's commands work in the next Terminal you open.
 
 ## Talk to her
+
+In the browser, at the address the installer printed. `alice-app` shows it again.
+In the terminal:
 
 ```bash
 alice                 # interactive chat
 alice -p "ping"       # one question
 ```
 
-What she is doing is on <http://localhost:7777>.
+What she is doing in detail is on <http://localhost:7777>, on that computer.
 
 To make her yours, edit `IDENTITY.md`, `USER.md` and `personae.yml` in
 `~/alice/data/alice-mind`. How she is with people is in `soul/` there. She
@@ -79,6 +78,8 @@ works that out and keeps it up herself; see
 
 3. Restart her: `alice-down --rm && alice-up`.
 
+Until the number is linked she runs without Signal, and the app says so.
+
 If Alice shares your own number, also set `SIGNAL_NOTE_TO_SELF=1` and write to
 her through Note to Self.
 
@@ -92,7 +93,7 @@ alice-shell           # a shell inside her container
 ```
 
 - Updating: [user/updating.md](user/updating.md)
-- Email, Discord, GitHub, chat in the browser, voice:
+- Email, Discord, GitHub, voice, the app on older installs:
   [user/optional-features.md](user/optional-features.md)
 
 ## Keep a copy of her mind elsewhere

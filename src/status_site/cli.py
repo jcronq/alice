@@ -32,6 +32,7 @@ import sys
 import uuid
 from pathlib import Path
 
+from core.env_setting import env_setting
 from status_site import public_links as _public_links
 from status_site import review_items as _review_items
 from status_site.server import Config, archive_done, now_iso, thread_id
@@ -437,7 +438,7 @@ def _file_arg(raw: str) -> dict:
 
 
 def _review_url(slug: str) -> str:
-    site = os.environ.get("PUBLIC_URL") or os.environ.get("ALICE_STATUS_PUBLIC_URL") or Config.public_url
+    site = os.environ.get("PUBLIC_URL") or env_setting("ALICE_STATUS_PUBLIC_URL") or Config.public_url
     console = _public_links.console_url(_public_links.config_dir(status_dir()))
     return _public_links.page_url(console, site, f"review-{slug}")
 

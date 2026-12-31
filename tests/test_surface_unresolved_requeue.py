@@ -7,6 +7,7 @@ Design: cortex-memory/research/2026-12-22-status-chat-auto-archive-requeue-desig
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 from alice_speaking._dispatch import handle_surface
@@ -132,3 +133,42 @@ def test_requeued_file_not_eaten_by_id_dedup(tmp_path):
     _run(_ctx(watcher), path)  # requeued
     assert watcher._suppress_as_id_duplicate(path) is False
     assert path.is_file()
+
+
+def _chat_message(tmp_path, error, *, thread=""):
+    """A message on the Chat tab whose turns all fail with ``error``; what the chat shows then."""
+    watcher = SurfaceWatcher(tmp_path)
+    watcher.surface_dir.mkdir(parents=True)
+    path = watcher.surface_dir / "2026-12-30T15-52-02-status-chat.md"
+    path.write_text("---\npriority: action\ntype: status-chat\nreply_expected: true\n" + thread
+                    + "message_at: 2026-12-30T15:52:02-0500\n---\n\n# Robin sent a message\n\nHello\n")
+
+    async def run_turn(*a, **kw):
+        raise RuntimeError(error)
+
+    for _ in range(MAX_SURFACE_RETRIES + 1):
+        ctx = _ctx(watcher)
+        ctx._run_turn = run_turn
+        ctx.turn_runner = SimpleNamespace(
+            chat_status=None, chat_trace=None, chat_status_dir=tmp_path,
+            begin_chat_status=lambda *a: None, end_chat_status=lambda *a: None,
+            begin_thread_turn=lambda *a, **k: None, end_thread_turn=lambda *a: None)
+        assert not (tmp_path / ".chat.jsonl").exists(), "only when she has given up"
+        _run(ctx, path)
+    assert "surface_dropped" in ctx.events.names()
+    log = tmp_path / ".chat.jsonl"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_a_refused_key_is_said_in_the_chat(tmp_path):
+    [row] = _chat_message(tmp_path, "claude error: authentication_failed")
+    assert row["from"] == "alice" and row["kind"] == "reply" and "Credentials" in row["text"]
+    assert row["in_reply_to"] == "2026-12-30T15:52:02-0500"
+
+
+def test_other_errors_say_nothing_about_the_key(tmp_path):
+    assert _chat_message(tmp_path, "kernel crashed") == []
+
+
+def test_a_refused_key_is_not_posted_for_somebody_elses_thread(tmp_path):
+    assert _chat_message(tmp_path, "claude error: authentication_failed", thread="chat_thread: mike\n") == []

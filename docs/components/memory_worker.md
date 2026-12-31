@@ -1,5 +1,8 @@
 # The memory worker
 
+On or off: `enabled`, in the console under Config → Background or with `bin/alice-parts memory off` (`src/core/config/parts.py`).
+Off, the notes wait and keep their date. New installs have it on, with `stage_d.enabled` off.
+
 Every half hour (`memory_worker.cadence_minutes`) it files what Alice noted down, and tidies the vault. Plain code,
 except for one step that asks the local model. `src/alice_thinking/memory_worker/`, service `alice-memory-worker`.
 

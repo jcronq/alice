@@ -84,15 +84,20 @@ def install_mock_transport(monkeypatch: pytest.MonkeyPatch):
     return _factory
 
 
+@pytest.fixture(autouse=True)
+def _an_arm(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("ALICE_ARM_DAEMON_URL", "http://10.20.30.170:8091")
+
+
 # --------------------------------------------------------------------------
 # _base_url
 # --------------------------------------------------------------------------
 
 
-def test_base_url_defaults_to_pi_at_170(monkeypatch: pytest.MonkeyPatch):
+def test_without_an_address_there_is_no_arm(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("ALICE_ARM_DAEMON_URL", raising=False)
-    assert arm_control._base_url() == arm_control.DEFAULT_ARM_DAEMON_URL
-    assert arm_control._base_url() == "http://10.20.30.170:8091"
+    with pytest.raises(httpx.HTTPError, match="no arm"):
+        arm_control._base_url()
 
 
 def test_base_url_honours_env_override(monkeypatch: pytest.MonkeyPatch):

@@ -44,6 +44,7 @@ CONSOLE = {
         GET /push.js  GET /sw.js  GET /style.css  GET /inference_cache.css  GET /favicon.ico  GET /manifest.webmanifest
         GET /apple-touch-icon.png  GET /icons/icon-192.png  GET /icons/icon-512.png  GET /icons/icon-maskable-512.png
         GET /api/push/vapid-public-key
+        GET /welcome  GET /welcome.js  POST /api/first-run  GET /home.js  GET /home.css  GET /voice_extra.js
     """,
     SIGN_IN: """
         GET /  GET /review/{slug}  GET /swipe/  GET /move/
@@ -69,6 +70,7 @@ CONSOLE = {
         GET /api/config/pi-models/structured  POST /api/config/pi-models/apply
         GET /api/config/principals/structured  POST /api/config/principals/apply
         GET /api/model-options  GET /api/models  GET /api/credentials  POST /api/credentials/{key}
+        GET /api/parts  POST /api/parts/{part}
         GET /api/secrets  POST /api/secrets/save  POST /api/secrets/delete
         POST /api/secrets/service/save  POST /api/secrets/service/test  POST /api/secrets/service/delete  POST /api/secrets/service/old
         POST /api/account/fresh/options  POST /api/account/fresh/verify  POST /api/account/fresh/password
@@ -92,6 +94,7 @@ CONSOLE = {
         SOCKET /api/voice/conversation  SOCKET /api/voice/stream
         GET /api/nav/activity  GET /api/nav/pages  GET /api/nav/page/{slug}  GET /api/nav/asset/{path:path}
         GET /api/nav/about-me  GET /api/nav/model-notes  GET /api/nav/usage
+        GET /api/app  GET /api/voice-extra  POST /api/voice-extra/test  POST /api/voice-extra/on  POST /api/voice-extra/off
         GET /api/review/{slug}  GET /api/review/{slug}/file/{file_id}  POST /api/review/{slug}/answer
         GET /api/read  GET /api/read/sound/{key}  POST /api/read/place
         GET /swipe/{path:path}  GET /move/{path:path}

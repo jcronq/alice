@@ -39,7 +39,13 @@ Routing chain (first match wins)
    write to ``cortex-memory/conflicts/``.
 6. **Noise** — `tag == "noise"` or `route == "noise"` — append a
    one-liner to today's daily.
-7. **Unclassified** — no rule matched — write a
+7. **Her own note, of no kind known here** — ``note_type: fleeting``
+   (what ``append_note`` writes) with a tag like ``decision`` or
+   ``garden`` — an atomic vault note of the kind
+   :data:`FALLBACK_CONCEPT` that keeps its tag. About a third of her notes are like that. Asking her
+   about each cost a full turn, and until then nobody could find it.
+8. **Unclassified** — no rule matched: a program wrote it, or it
+   names a page that isn't there — write a
    ``conflict-candidate`` surface to ``inner/surface/`` AND move
    the note to ``.failed/`` so the surface doesn't re-emit on the
    next tick.
@@ -65,10 +71,12 @@ import logging
 import os
 import pathlib
 import re
+import time
 from typing import Any, Callable, Optional
 
 from alice_thinking import note_event, vault_lock
 from core import note_fields
+from core.config import parts
 from indexer import folders
 from indexer.yaml_lite import split_frontmatter
 
@@ -748,12 +756,14 @@ def _write_activity(
     notes already format that way. Otherwise we prepend the local
     time so the daily stays scannable.
     """
-    first = _first_body_line(body) or _slug_from_filename(filename)
+    first, day = _first_body_line(body) or _slug_from_filename(filename), _noted_on(fm)
     if _ACTIVITY_BODY_RE.match(first):
+        line = f"- {first}"
+    elif day < _today():
         line = f"- {first}"
     else:
         line = f"- **{_local_hhmm()} {_abbrev_tz()}** — {first}"
-    _append_to_daily(vault, _today(), line + _whose(vault, fm))
+    _append_to_daily(vault, day, line + _whose(vault, fm))
 
 
 def _write_event(
@@ -976,6 +986,14 @@ def _write_concept(
     target.write_text(_new_note(fm, slug, folder, body), encoding="utf-8")
 
 
+def _noted_on(fm: dict[str, Any]) -> datetime.date:
+    """The day she noted it, which may be long ago if memory was switched off meanwhile."""
+    try:
+        return min(datetime.date.fromisoformat(str(fm.get("created") or "")[:10]), _today())
+    except ValueError:
+        return _today()
+
+
 def _new_note(fm: dict[str, Any], slug: str, folder: str, body: str) -> str:
     today = _today().isoformat()
     title = str(fm.get("title") or slug)
@@ -984,7 +1002,7 @@ def _new_note(fm: dict[str, Any], slug: str, folder: str, body: str) -> str:
         "---\n"
         f"title: {title}\n"
         f"tags: [{fm_tag}]\n"
-        f"created: {today}\n"
+        f"created: {_noted_on(fm).isoformat()}\n"
         f"updated: {today}\n"
         f"last_accessed: {today}\n"
         "access_count: 0\n"
@@ -1312,6 +1330,18 @@ def _scan_inbox(vault: pathlib.Path) -> list[pathlib.Path]:
     return out
 
 
+def _put_job_records_away(vault: pathlib.Path) -> None:
+    """The records of background jobs (``worker-*.json``) go to ``.consumed/`` after a day. Thinking does
+    that otherwise. Whoever looks for them looks there too (:mod:`alice_state_db.derive`)."""
+    old = time.time() - 24 * 3600
+    try:
+        for record in _inbox_dir(vault).glob("[!.]*.json"):
+            if record.is_file() and record.stat().st_mtime < old:
+                _consume(record, vault)
+    except OSError as exc:
+        logger.warning("memory-worker stage_b: job records not put away: %s", exc)
+
+
 def _process_one(
     note: pathlib.Path,
     vault: pathlib.Path,
@@ -1504,6 +1534,8 @@ def run(
     Empty inbox → no-op, returns a zeroed report.
     """
     report = DrainReport()
+    if not parts.is_on(vault, "thinking"):
+        _put_job_records_away(vault)
     for note in _scan_inbox(vault):
         report.scanned += 1
         _process_one(note, vault, journal_path, report, on_route=on_route)

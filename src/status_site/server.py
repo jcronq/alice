@@ -134,6 +134,7 @@ from status_site.history import (
     title_slug as _title_slug,
 )
 from status_site import call_quick as _call_quick
+from status_site import owner as _owner
 from status_site import gh_links as _gh_links, public_links as _public_links, review_items as _review_items
 from status_site.sources import (
     asked as _asked,
@@ -542,6 +543,8 @@ def chat_new_speakers(value: object) -> list[str]:
 def chat_said_by(m: dict) -> str:
     """Who a line of the recent chat is from."""
     who = str(m.get("from"))
+    if who == "jason" and _owner.name() != _owner.WRITTEN:       # the owner's lines, in every log
+        who = _owner.name()
     if m.get("voice_mode") != "call":
         return who
     v = chat_speaker(m.get("speaker")) or "short"
@@ -556,6 +559,8 @@ def chat_said_by(m: dict) -> str:
 def chat_reply_note(label: str | None, quote: str) -> str:
     """Same wording as alice-console's ``reply_note``."""
     q = " ".join(str(quote).split())[:200]
+    if label and label.startswith(_owner.WRITTEN):               # <alice-chat>'s word for the owner
+        label = _owner.name() + label[len(_owner.WRITTEN):]
     return f'(Replying to {label}: "{q}")' if label else f'(Replying to: "{q}")'
 
 
@@ -803,7 +808,7 @@ class Config:
     host: str = "0.0.0.0"
     # Upload dir as seen by Speaking (the surface lists paths she can Read).
     upload_dir_alias: str = ""
-    public_url: str = "http://10.20.30.177:8095"
+    public_url: str = "http://localhost:8095"
     # Holds ``console-url``: where links go when the console is reachable from
     # anywhere (public_links.py). None = next to the status dir.
     config_dir: Path | None = None
@@ -1389,7 +1394,7 @@ def render_chat_surface(
         message_line += f"speaker: {speaker}\n"
     if voice_mode in CHAT_VOICE_MODES:
         message_line += f"voice_mode: {voice_mode}\n"
-    voice_line = f"{chat_voice_note('Jason', voice_mode, spoken_over)}\n" if voice else ""
+    voice_line = f"{chat_voice_note(_owner.name(), voice_mode, spoken_over)}\n" if voice else ""
     on_call = voice and voice_mode == "call"
     if on_call:
         quick = _call_quick.part(spoken_over)
@@ -1397,19 +1402,19 @@ def render_chat_surface(
         message_line += "call: over\n" if _call_over(spoken_over) else ""
         if quick.get("answered"):
             speaker_new = []                   # the quick part has greeted them
-        voice_line += f"{chat_call_speaker_note('Jason', speaker, speaker_new or [])}\n"
+        voice_line += f"{chat_call_speaker_note(_owner.name(), speaker, speaker_new or [])}\n"
     elif voice and speaker:
         voice_line += f"{chat_speaker_note(speaker)}\n"
-    voice_line += spoken_over_note("Jason", spoken_over, on_call)
+    voice_line += spoken_over_note(_owner.name(), spoken_over, on_call)
     if reply and reply.get("reply_quote"):
         voice_line = f"{chat_reply_note(reply.get('reply_label'), reply['reply_quote'])}\n" + voice_line
     tail = "\n".join(
         [f"  {chat_said_by(m)}: {m.get('text')}" for m in prior] + (reactions or [])
     )
     title, said = (
-        ("Somebody on Jason's phone spoke to you on a Signal call", "The new message:")
+        (f"Somebody on {_owner.name()}'s phone spoke to you on a Signal call", "The new message:")
         if on_call
-        else ("Jason sent a message on the Chat tab", "His new message:")
+        else (_owner.named("Jason sent a message on the Chat tab"), _owner.named("His new message:"))
     )
     attached = attachment_lines(files)
     footer = (CHAT_CALL_FOOTER.format(to="") if voice_mode == "call"
@@ -1425,7 +1430,7 @@ page: chat
 
 # {title}
 
-{chat_about_note("Jason", about, about_text)}{said}
+{chat_about_note(_owner.name(), about, about_text)}{said}
 {voice_line}{text or "(no text: attachment only)"}
 
 Attachments (Read them; stored privately, not served):
@@ -1667,7 +1672,8 @@ def _secret_note(cfg: Config, text: str, files: list[dict], thread: str | None =
         f["bytes"] = _real_of(cfg, f["path"]).stat().st_size
     if not found and _secret_net.MARK not in text:
         return ""
-    return _secret_net.note("Jason") if thread is None else _secret_net.note(thread.capitalize(), owner="Jason")
+    return (_secret_net.note(_owner.name()) if thread is None
+            else _secret_net.note(thread.capitalize(), owner=_owner.name()))
 
 
 def _drop_chat_surface(cfg: Config, doc: str) -> None:
@@ -1959,11 +1965,11 @@ page: chat
 message_at: {_reaction_key(at, reacted_at)}
 ---
 
-# Jason reacted {emoji} to one of your messages on the Chat tab
+# {_owner.name()} reacted {emoji} to one of your messages on the Chat tab
 
 {REACTION_TURN_MEANING[emoji]}
 
-Your message he reacted to, sent {at}:
+{_owner.named("Your message he reacted to")}, sent {at}:
   alice: {history[index].get("text") or "(no text: attachment only)"}
 
 Recent chat (for context, the last {CHAT_SURFACE_TAIL} lines):
@@ -4419,7 +4425,7 @@ review: {slug}
 action: {action}
 ---
 
-# Jason {chose} something on his review page
+# {_owner.name()} {chose} something on {_owner.named("his")} review page
 
 Item: {item["title"]}
 He was asked: {item.get("ask") or ""}
@@ -7107,6 +7113,7 @@ def main() -> None:
     if dropped:
         print(f"status_site: dropped root -> uid={dropped[0]} gid={dropped[1]}", flush=True)
     cfg = Config.from_env()
+    _owner.apply(globals())
     srv = make_server(cfg)
     # Slice-2: rename ``item-history/`` and ``threads/`` files that
     # were written under the pre-fix ``title_slug`` algorithm (which

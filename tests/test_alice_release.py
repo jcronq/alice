@@ -153,3 +153,20 @@ def test_prepare_sets_the_version_and_date(repo: Repo) -> None:
     assert repo.release("--prepare", "1.3.0").returncode == 0
     assert (repo.root / "VERSION").read_text() == "1.3.0\n"
     assert "not released yet" not in (repo.root / "CHANGELOG.md").read_text()
+
+
+def test_a_fix_can_come_from_the_branch_of_its_release(repo: Repo) -> None:
+    repo.git("checkout", "-q", "-b", "release/1.2")
+    repo.git("commit", "-q", "--allow-empty", "-m", "the fix")
+    refused(repo, repo.release(), "couldn't find remote ref release/1.2")
+    repo.git("push", "-q", "origin", "release/1.2")
+    done = repo.release()
+    assert done.returncode == 0, done.stderr
+    assert "refs/tags/v1.2.3" in repo.published()
+
+
+def test_a_branch_of_another_release_does_not_count(repo: Repo) -> None:
+    repo.git("checkout", "-q", "-b", "release/1.1")
+    repo.git("commit", "-q", "--allow-empty", "-m", "the fix")
+    repo.git("push", "-q", "origin", "release/1.1")
+    refused(repo, repo.release(), "not the current master")

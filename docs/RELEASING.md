@@ -53,6 +53,13 @@ It works from any machine with `git`, `gh` and `uv`, and does not need GitHub
 Actions. It refuses if the tests fail, and has no option to skip them.
 `bin/alice-release --check` does everything except publish.
 
+## A fix without everything new on master
+
+When master holds things that haven't run long enough, make the fix on the branch
+`release/X.Y`, which starts at the last release's tag (`git branch release/0.43
+v0.43.0`). Steps 1 to 4 are the same with that branch in place of `master`. The
+same change goes to `master` in a pull request of its own.
+
 ## If a release turns out to be bad
 
 Don't move or delete the tag: some people already have it. Fix the problem and

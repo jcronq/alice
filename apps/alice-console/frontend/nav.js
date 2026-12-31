@@ -265,7 +265,9 @@
   let renderedPages = false;
   // Re-render only when the list really changed, so an open More menu /
   // phone sheet isn't replaced (and closed) every poll.
+  const noPages = (document.documentElement.dataset.off || "").split(" ").includes("pages");   // backend/parts.py
   async function loadPages() {
+    if (noPages) return;
     let next, asked = doneShown, nextReviews;
     try { ({ pages: next, reviews: nextReviews } = await getJSON(`/api/nav/pages?done=${asked}`)); }
     catch { if (!renderedPages) renderPageNav(); return; }  // keep the last list on a blip
@@ -678,7 +680,8 @@
   async function loadAbout() {
     try {
       const d = await getJSON("/api/nav/about-me");
-      if (!d.exists) { $("#aboutBody").innerHTML = `<p class="dim">No person note yet.</p>`; return; }
+      $("#aboutPath").parentElement.hidden = !d.exists;
+      if (!d.exists) { $("#aboutBody").innerHTML = `<p class="dim">Nothing yet. Alice writes this page herself as she gets to know you.</p>`; return; }
       $("#aboutPath").textContent = d.path;
       $("#aboutUpdated").textContent = String(d.updated).slice(0, 10);
       // Wikilinks → plain text for display.

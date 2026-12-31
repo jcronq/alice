@@ -36,6 +36,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Sequence
 
+from core.env_setting import env_setting
 from core.note_fields import BY_SYSTEM
 from alice_state_db.backup import (
     BackupError,
@@ -270,10 +271,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--source",
         dest="dest",
-        default=os.environ.get(
-            "ALICE_STATE_DB_BACKUP_DEST",
-            "cronqj@10.20.30.14:/mnt/pool0/backups/alice-state-db/",
-        ),
+        default=env_setting("ALICE_STATE_DB_BACKUP_DEST"),
         help="NAS source (user@host:/abs/path or /local/abs/path)",
     )
     parser.add_argument(

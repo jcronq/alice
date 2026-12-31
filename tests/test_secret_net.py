@@ -127,3 +127,11 @@ def test_only_the_owner_is_sent_to_the_page():
     assert "/#secrets" in note("Robin") and "only" not in note("Robin")
     other = note("Kim", owner="Robin")
     assert "/#secrets" not in other and "only Robin has the Secrets page" in other
+
+
+def test_nobody_is_sent_to_a_page_that_isnt_there(monkeypatch):
+    monkeypatch.setenv("ALICE_SECRETS_PAGE", "off")
+    for text in (note("Robin"), note("Kim", owner="Robin", group=True)):
+        assert "Secrets" not in text and "no safe place yet" in text and "don't ask for it again" in text
+        assert "Robin enters it in the app, under their picture, then Credentials" in text
+    assert "Say so to Kim" in text and "has to be changed" in text

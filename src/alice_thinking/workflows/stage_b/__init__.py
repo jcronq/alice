@@ -10,7 +10,7 @@ Public entry points:
 
 - :func:`run_stage_b_wake` — production entry. Dispatches LLM calls
   via google-adk's ``LiteLlm`` adapter to the local Qwen endpoint
-  (``http://10.20.30.177:8033/v1``, OpenAI-compatible).
+  (``LITELLM_BASE_URL``, OpenAI-compatible).
 - :func:`run_stage_b_shadow` — shadow-mode entry. ``apply_writes=False``
   everywhere; telemetry tagged ``stage_b_shadow_*`` so cutover
   comparison can filter shadow events from real ones.

@@ -518,13 +518,12 @@ def _run_wake_body(args: argparse.Namespace) -> int:
     # Hemisphere enable gate (model.yml thinking.enabled). Thinking is
     # cron-driven: each tick spawns a fresh wake, so a quiet early
     # return here is all the gating we need — the cron fires, finds
-    # the flag off, and leaves immediately. Default True keeps minds
-    # that predate the flag running.
-    if thinking_spec.enabled is False:
+    # the flag off, and leaves immediately. Not said means off.
+    # A smoke test by hand (--quick) isn't thinking.
+    if thinking_spec.enabled is False and not args.quick:
         print(
-            "thinking disabled via model.yml (thinking.enabled: false); "
-            "wake exiting 0 — flip the toggle in alice-console Config tab "
-            "to re-enable.",
+            "thinking is switched off (thinking.enabled in model.yml); nothing to do. "
+            "To switch it on: the console, Config → Background, or alice-parts thinking on.",
             file=sys.stderr,
             flush=True,
         )

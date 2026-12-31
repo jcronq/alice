@@ -122,10 +122,15 @@ def main() -> int:
 
     interval = _resolve_interval()
     driver = FaceCaptionDriver()
+    if not driver._face_url:
+        log.info("face_caption_loop: no ALICE_FACE_URL, so there is no face to tell; idling")
+        while not _stopping:
+            time.sleep(1)
+        return 0
     log.info(
         "face_caption_loop: starting; interval=%ds, face_url=%s",
         interval,
-        os.environ.get("ALICE_FACE_URL", "<default>"),
+        driver._face_url,
     )
 
     while not _stopping:

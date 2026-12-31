@@ -373,6 +373,38 @@ html.ac-fit-viewport .chat-shell-shared {
   color: var(--text-muted);
 }
 
+/* --- Background: thinking and memory --- */
+.parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 1rem; align-items: start; }
+.part { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.1rem; }
+.part p { margin: 0.6rem 0 0; font-size: 0.95rem; overflow-wrap: anywhere; }
+.part strong { font-weight: 600; }
+.part-head { display: flex; align-items: center; gap: 0.7rem; min-height: 44px; }
+.part-head h3 { margin: 0; font-size: 1.1rem; }
+.part-state { font-size: 0.8rem; padding: 0.1rem 0.55rem; border-radius: 99px; border: 1px solid var(--border); color: var(--text-muted); }
+.part-state.running { color: var(--up); border-color: var(--accent-dim); }
+.part-state.starting { color: var(--warn); border-color: currentColor; }
+.part-state.failed { color: var(--err); border-color: currentColor; }
+.part .part-now { color: var(--text-muted); }
+.part .part-now:empty { display: none; }
+.part .part-now.err { color: var(--err); }
+.part-switch {
+  margin-left: auto; flex: none; position: relative; width: 56px; height: 44px;
+  background: none; border: 0; padding: 0; cursor: pointer;
+}
+.part-switch::before {
+  content: ""; position: absolute; inset: 7px 2px; border-radius: 99px;
+  background: var(--bg-elev-2); border: 1px solid var(--text-dim); transition: background 120ms;
+}
+.part-switch::after {
+  content: ""; position: absolute; top: 11px; left: 6px; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--text-muted); transition: transform 120ms;
+}
+.part-switch[aria-checked="true"]::before { background: var(--accent-dim); border-color: var(--accent); }
+.part-switch[aria-checked="true"]::after { background: #fff; transform: translateX(22px); }
+.part-switch[aria-busy="true"] { opacity: 0.6; }
+.part-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-radius: 8px; }
+@media (prefers-reduced-motion: reduce) { .part-switch::before, .part-switch::after { transition: none; } }
+
 /* --- Hemisphere / model.yml cards --- */
 .hemi-cards {
   display: grid;

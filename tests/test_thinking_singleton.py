@@ -26,6 +26,8 @@ SRC = pathlib.Path(__file__).resolve().parents[1] / "src"
 
 
 def _argv(tmp_path: pathlib.Path) -> list[str]:
+    (tmp_path / "config").mkdir(exist_ok=True)
+    (tmp_path / "config/model.yml").write_text("thinking:\n  enabled: true\n")
     return [
         "alice-think",
         "--mind",

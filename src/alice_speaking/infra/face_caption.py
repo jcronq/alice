@@ -23,7 +23,7 @@ Design choices, all small:
   the dict survives across iterations.
 - Push: ``POST {ALICE_FACE_URL}/caption`` matching :mod:`face_presence`
   conventions. ``ALICE_FACE_URL`` default mirrors :data:`face_presence.DEFAULT_URL`
-  (``http://10.20.30.205:8080``). Fallback URL ``http://10.20.30.171:8080``
+  (none: no face). Optional second address: ``ALICE_FACE_FALLBACK_URL``
   if the primary refuses the connection. 503 from the firmware means no
   sidecar is wired — caller logs and skips.
 
@@ -40,6 +40,8 @@ import pathlib
 from typing import Any, Optional
 
 import httpx
+
+from core.env_setting import env_setting
 
 
 log = logging.getLogger(__name__)
@@ -79,8 +81,7 @@ LITELLM_TEMPERATURE = 0.4
 # proxy that used to relay through ``face_state``. Override with
 # ``ALICE_FACE_URL`` (primary) — fallback stays hardcoded since it's a
 # diagnostic last-ditch, not an operator knob.
-DEFAULT_FACE_URL = "http://10.20.30.205:8080"
-FALLBACK_FACE_URL = "http://10.20.30.171:8080"
+DEFAULT_FACE_URL = ""
 
 # Where the thinking wakes drop their notes.
 DEFAULT_THOUGHTS_ROOT = pathlib.Path.home() / "alice-mind" / "inner" / "thoughts"
@@ -310,16 +311,16 @@ class FaceCaptionDriver:
         *,
         thoughts_root: Optional[pathlib.Path] = None,
         face_url: Optional[str] = None,
-        fallback_url: Optional[str] = FALLBACK_FACE_URL,
+        fallback_url: Optional[str] = None,
         config_path: Optional[pathlib.Path] = None,
     ) -> None:
         self._thoughts_root = thoughts_root or DEFAULT_THOUGHTS_ROOT
         self._face_url = (
             face_url
             if face_url is not None
-            else os.environ.get("ALICE_FACE_URL", DEFAULT_FACE_URL)
+            else env_setting("ALICE_FACE_URL", DEFAULT_FACE_URL)
         )
-        self._fallback_url = fallback_url
+        self._fallback_url = fallback_url if fallback_url is not None else env_setting("ALICE_FACE_FALLBACK_URL") or None
         self._config_path = config_path or DEFAULT_CONFIG_PATH
         self._cache: dict[tuple[str, int], str] = {}
         self._last_pushed: Optional[str] = None
@@ -388,7 +389,6 @@ __all__ = [
     "DEFAULT_FACE_URL",
     "DEFAULT_LITELLM_BASE_URL",
     "DEFAULT_LITELLM_MODEL",
-    "FALLBACK_FACE_URL",
     "MAX_CAPTION_CHARS",
     "SUMMARIZER_SYSTEM_PROMPT",
     "FaceCaptionDriver",

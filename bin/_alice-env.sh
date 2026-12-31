@@ -19,6 +19,29 @@ if [ -z "${ALICE_ROOT:-}" ]; then
     return 1 2>/dev/null || exit 1
 fi
 
+# Docker came while this person was signed in: every window they open has the
+# right to use it only from the next login on, and until then all commands end in
+# "permission denied". `sg` gives it to this one command, as in install.sh.
+# Only for a script that was started itself, and only once.
+if [ -z "${ALICE_IN_DOCKER_GROUP:-}" ] && [ -n "${BASH_SOURCE[1]:-}" ] && [ "${BASH_SOURCE[1]}" = "$0" ] \
+   && command -v sg >/dev/null 2>&1; then
+    case " $(id -nG) " in
+        *" docker "*) ;;
+        *)
+            case " $(id -nG "$(id -un)" 2>/dev/null) " in
+                *" docker "*)
+                    # In single quotes, which every shell reads alike. %q writes $'...' for a line
+                    # break, a tab or an accent, and sg hands the line to a plain sh.
+                    for_sh() { local a q="'\\''"; for a in "$@"; do printf "'%s' " "${a//\'/$q}"; done; }
+                    # Files and containers keep the person's own group.
+                    export ALICE_IN_DOCKER_GROUP=1 GROUP_ID="${GROUP_ID:-$(id -g)}"
+                    exec sg docker -c "$(for_sh "$0" "$@")"
+                    ;;
+            esac
+            ;;
+    esac
+fi
+
 # Container's alice user matches the host invoker. Mounts inherit
 # host permissions, so without this Alice (uid 1000) can't write to
 # bind-mounted host directories.
@@ -92,6 +115,18 @@ if [ -f "$_alice_env_file" ]; then
 fi
 unset _alice_env_file
 
+# ALICE_PORTS=local: the ports without a sign-in of their own (viewer 7777, Signal
+# 8080, status page 8095, models 4000) answer on this computer only. Unset: on every
+# network, as before 0.44.
+if [ "${ALICE_PORTS:-}" = local ]; then
+    export ALICE_PORTS_PREFIX="127.0.0.1:" ALICE_STATUS_PREFIX="127.0.0.1:"
+fi
+# Written by `alice-app on` where there was no status page before: the app needs
+# one, and that must not open a port on the network.
+if [ "${ALICE_STATUS_PORT:-}" = local ]; then
+    export ALICE_STATUS_PREFIX="127.0.0.1:"
+fi
+
 # Compose file stack. The base file always applies; the personal override
 # (compose's auto-loaded second file) is included when present so we
 # don't lose it by setting COMPOSE_FILE explicitly. docker-compose.gpu.yml
@@ -110,6 +145,9 @@ if [ -z "${COMPOSE_FILE:-}" ]; then
     fi
     if [ "$ALICE_HOTSWAP_ACTIVE" = 1 ]; then
         _compose_files="$_compose_files:$ALICE_ROOT/sandbox/docker-compose.hotswap.yml"
+    fi
+    if [ "${ALICE_APP:-}" = on ] && [ -f "$ALICE_ROOT/sandbox/docker-compose.app.yml" ]; then
+        _compose_files="$_compose_files:$ALICE_ROOT/sandbox/docker-compose.app.yml"
     fi
     if [ "${SIGNAL_CALLS:-0}" = 1 ]; then
         _compose_files="$_compose_files:$ALICE_ROOT/sandbox/docker-compose.calls.yml"

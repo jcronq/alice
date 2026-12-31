@@ -87,9 +87,13 @@ publish() {
     local version="$1" tag="v$1" head remote_tag answer notes
     head="$(git rev-parse HEAD)"
     step "Checking this is what is on GitHub"
-    git fetch --quiet origin master
+    # A fix for the last release, without what master has had since, comes from
+    # the branch release/X.Y of that release.
+    local branch=master
+    [ "$(git rev-parse --abbrev-ref HEAD)" != "release/${version%.*}" ] || branch="release/${version%.*}"
+    git fetch --quiet origin "$branch"
     [ "$head" = "$(git rev-parse FETCH_HEAD)" ] \
-        || die "this is not the current master on GitHub; merge and pull first"
+        || die "this is not the current $branch on GitHub; merge and pull first"
     # A tag pointing here means an earlier run got part-way; finish it.
     remote_tag="$(git ls-remote origin "refs/tags/$tag^{}" | cut -f1)"
     [ -z "$remote_tag" ] || [ "$remote_tag" = "$head" ] \

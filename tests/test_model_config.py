@@ -47,7 +47,7 @@ def test_load_minimal_config(tmp_path: pathlib.Path) -> None:
     cfg = load(tmp_path)
     assert cfg.speaking == BackendSpec(backend="subscription", model="claude-opus-4-7")
     assert cfg.thinking == BackendSpec(
-        backend="subscription", model="claude-sonnet-5"
+        backend="subscription", model="claude-sonnet-5", enabled=False      # on only if somebody says so
     )
     # Viewer absent → defaults to subscription with no model override.
     assert cfg.viewer.backend == "subscription"

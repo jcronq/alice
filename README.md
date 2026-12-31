@@ -1,15 +1,14 @@
 # alice
 
 Alice is a personal AI agent who lives on your home server, talks to you over
-Signal, remembers things in a git repo, and ships code to her own repos. She
-runs as two cooperating "hemispheres" — a fast conversational front-end and a
-slow background thinker — that share an Obsidian-compatible vault as long-term
-memory. Unlike a chat app, she keeps working when you're not talking to her:
-grooming her notes, watching repos you care about, and turning issues into
-draft PRs while you sleep.
+Signal, remembers things in a git repo, and ships code to her own repos. Three
+parts share an Obsidian-compatible vault as long-term memory: one talks with
+you, one files what she learns, and one, if you switch it on, thinks by itself.
+She can also watch repos you care about and turn issues into draft PRs while
+you sleep.
 
-This repo is her **runtime** — the sandbox, transports, hemispheres, viewer,
-CLI. Her personality, memories, and skills live in a separate **mind repo**
+This repo is her **runtime** — the sandbox, transports, background parts,
+viewer, CLI. Her personality, memories, and skills live in a separate **mind repo**
 that gets scaffolded on first run. The runtime stays generic; the mind is
 yours.
 
@@ -17,25 +16,30 @@ yours.
 
 ## What makes Alice different
 
-### Two hemispheres with constitutional boundaries
+### Three parts with clear boundaries
 
 Most assistants are one process: a prompt comes in, a reply goes out. Alice
-splits the work in two:
+splits the work:
 
 - **Speaking** handles every inbound message. She decides what to do, replies
   in seconds, and dispatches longer work to subagents.
-- **Thinking** runs on a wake timer (5-minute cadence when active, longer at
-  night). She drains an inbox of notes Speaking left her, grooms the vault,
-  runs research from a priority queue, and surfaces actionable findings back.
+- **Memory** files the notes Speaking leaves in an inbox, every half hour, and
+  keeps the vault tidy. It is plain code and uses no AI model. On in a new
+  install.
+- **Thinking** wakes every five minutes, day and night, to follow up ideas,
+  research, and tell Speaking what is worth telling you. She has one mode; the
+  tidying she once did at night is Memory's now. **Off in a new install,**
+  because she uses your subscription also when you aren't talking to Alice.
+
+You switch both in the web console under Config → Background, or with
+`alice-parts` ([how, and what it costs](docs/user/optional-features.md#thinking-and-memory)).
 
 The split is enforced, not aspirational. Thinking *cannot* touch the runtime
 repo or the outside world — she reads and writes inside the mind. Speaking
-does the building and the talking; Thinking does the design and the memory.
-When Speaking notices a smell — "this skill keeps failing on edge cases" —
-she writes a note to Thinking rather than chewing on it mid-conversation.
+does the building and the talking.
 
-> Source: `src/alice_speaking/`, `src/alice_thinking/`. Design notes:
-> [`templates/mind-scaffold/HEMISPHERES.md`](templates/mind-scaffold/HEMISPHERES.md),
+> Source: `src/alice_speaking/`, `src/alice_thinking/` (Memory is
+> `src/alice_thinking/memory_worker/`). More:
 > [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ### A real memory, not a context buffer
@@ -45,8 +49,8 @@ Obsidian-compatible vault of atomic markdown notes with `created` / `updated`
 / `last_accessed` frontmatter, wikilinks between concepts, dated dailies, and
 an explicit `conflicts/` folder for facts that contradict.
 
-Thinking grooms continuously: drains the inbox, atomizes oversized notes,
-links orphans, archives stale dailies, merges duplicates. Speaking pulls from
+Memory files the inbox, splits oversized notes, links loose ones and archives
+old dailies. Speaking pulls from
 it via a small retrieval pipeline before answering anything that might
 already be known — so claims cite a vault note by file:line, not just model
 recall.
@@ -107,28 +111,6 @@ Gmail is optional and uses IMAP inbound plus SMTP outbound. Set
 `gmail` channels for allowed senders in `principals.yaml`. Email threads are
 tracked as separate durable conversations even when they share a sender.
 
-### Sleep-mode synthesis
-
-Between 23:00 and 07:00 Thinking shifts into a sleep cycle modeled on
-NREM/REM stages:
-
-- **Stage B (Consolidation)** — any time. Inbox drain, link audit, frontmatter
-  normalization, orphan linking.
-- **Stage C (Downscaling, NREM-3 analog)** — vault stable, prefers 23:00–03:00.
-  Atomize large notes, archive stale dailies, merge duplicate facts.
-- **Stage D (Recombination, REM analog)** — vault stable, prefers 03:00–07:00.
-  Pick two recent research notes from different domains → look for unexpected
-  connections → write a synthesis note (or a null-result note if nothing
-  landed).
-
-This isn't a metaphor for tidying the file system. Stage D actively generates
-new ideas via random-walk pair-selection across the vault graph, and the
-resulting syntheses become first-class notes Speaking can cite. Some are
-wrong; some are interesting. The null-result discipline keeps it honest.
-
-> Source: `src/alice_thinking/`; mode-aware cadence in
-> `sandbox/worker/s6/alice-thinker/run`.
-
 ### Evaluation-first culture
 
 Anything that claims to improve retrieval or response quality is gated behind
@@ -142,12 +124,11 @@ review and by self-reviewer agents, not a feature flag.
 
 ## A day in the life
 
-A representative slice of `cortex-memory/dailies/2026-05-11.md`:
+A made-up day, with Thinking and the GitHub features switched on:
 
 ```
-06:48  Stage D synthesis: "system reverse-diet isomorphism" — links
-       Zone-2 adaptation research (2026-04-27) to a fitness program
-       observation (2026-05-09). Null-result follow-up queued.
+06:48  Thinking follows up an idea and links a note on endurance
+       training to one about the fitness program.
 08:02  Jason: "had breakfast — yogurt, granola, shake"
        → log-meal skill → events.jsonl + Google Sheet + daily.
 09:15  GitHub watcher: new issue jcronq/alice#103 from @jcronq
@@ -173,7 +154,7 @@ This whole sequence happens whether Jason is at his desk or on a run.
 │   runtime                 │  │   personality        │  │   sidecars   │
 │                           │◄─┤   cortex-memory/     │  │   (optional) │
 │   sandbox/  containers    │rw│   .claude/skills/    │  │              │
-│   src/      hemispheres   │  │   inner/             │  │              │
+│   src/      her parts     │  │   inner/             │  │              │
 │   bin/      host CLIs     │  │   memory/            │  │              │
 │   speaking/ transports    │  │                      │  │              │
 └───────────────────────────┘  └──────────────────────┘  └──────────────┘
@@ -183,11 +164,12 @@ One container named `alice`, s6-overlay supervises every service inside:
 
 - **`signal-daemon`** — signal-cli in JSON-RPC mode on `localhost:8080`
   (also published on the host).
-- **`alice-speaking`** — the Claude-backed talking hemisphere.
-- **`alice-thinker`** — the reflection / vault-grooming hemisphere.
+- **`alice-speaking`** — the part that talks.
+- **`alice-memory-worker`** — files notes and tidies the vault.
+- **`alice-thinker`** — Thinking, if it is switched on.
 - **`alice-viewer`** — read-only introspection UI on
   [http://localhost:7777](http://localhost:7777). Turns, surfaces, notes,
-  vault state, recent Stage D syntheses.
+  vault state.
 - **Housekeeping** — `gh-watcher`, `sm-dispatcher`, `autopush`,
   `embedder`, `reload-watcher`, `thinker-watchdog`.
 
@@ -209,7 +191,7 @@ Short version:
 git clone https://github.com/jcronq/alice.git ~/alice
 cd ~/alice
 ./install.sh                      # interactive: prereqs → mind scaffold →
-                                  # Claude OAuth → optional Signal → build → smoke test
+                                  # Claude OAuth → build → smoke test
 export PATH="$HOME/alice/bin:$PATH"
 alice -p "ping"                   # one-shot
 alice                             # interactive CLI
@@ -226,7 +208,7 @@ Discord later by editing `~/.config/alice/alice.env`.
 
 Bin wrappers (all in `bin/`): `alice`, `alice-up`, `alice-down`,
 `alice-deploy`, `alice-shell`, `alice-speaking-bounce`, `alice-think`,
-`alice-init`, `alice-mind-autopush`, `alice-gh-watcher`, `event-log`.
+`alice-init`, `alice-parts`, `alice-mind-autopush`, `alice-gh-watcher`, `event-log`.
 Each maps to a single shell script — open `install.sh` to see the order.
 
 ---
@@ -235,8 +217,7 @@ Each maps to a single shell script — open `install.sh` to see the order.
 
 Alice can subscribe to PR/review/issue activity on repos you list in your
 mind's `config/alice.config.json`. The watcher polls each repo on a cadence
-and drops one note per unseen event into `inner/notes/` for Thinking to
-drain. Trust-gated by GitHub's `author_association` — randos stay silent
+and drops one note per unseen event into `inner/notes/`. Trust-gated by GitHub's `author_association` — randos stay silent
 unless you opt them in. Captured events include PR reviews (approved /
 changes_requested / dismissed), inline review comments, new PRs, merges,
 check-run failures, and standalone-issue activity. Configuration details:
