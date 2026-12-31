@@ -359,7 +359,7 @@ def _build_parser() -> argparse.ArgumentParser:
     db_workers.add_argument(
         "--outcome",
         default=None,
-        help="Filter by outcome (pr_opened | no_change | error | ...).",
+        help="Filter by outcome (pr_opened | committed | no_change | error | ...).",
     )
     db_workers.add_argument(
         "--kind",
