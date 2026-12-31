@@ -119,7 +119,7 @@ the container is stopped, because a stopped container still has its files.
 If you want every change as it is made, set `ALICE_UPDATE_CHANNEL=master` in
 `alice.env`, stay on the `master` branch, and update with `git pull` and
 `alice-deploy`. `alice-update` then leaves your copy alone, and nothing changes
-your settings for you either. Since 0.43.1 thinking is off unless
+your settings for you either. Since 0.44.0 thinking is off unless
 `config/model.yml` says `enabled: true` below `thinking:`; `alice-parts thinking on`
 writes that.
 

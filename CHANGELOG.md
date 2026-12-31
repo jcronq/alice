@@ -7,7 +7,7 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
-## 0.44.0 - not released yet
+## 0.44.0 - 2026-12-30
 
 ### The app
 
@@ -23,6 +23,21 @@ features, and the first one when an update needs real work from you.
 - **On new installs the ports without a sign-in** (7777, 8080, 8095, 4000) answer on the computer itself only. For an
   older install, put `ALICE_PORTS=local` in `alice.env`; see `docs/user/optional-features.md`. Until you do,
   anybody on your network can use them.
+- **Without a sign-in for the AI model she waits** instead of starting over and over, the app says so, and she goes on by
+  herself once she has one. An installer that was broken off there goes on where it was when you start it again.
+
+### Background work and your subscription
+
+- **Thinking is off in a new install, and yours to switch on.** It uses the subscription also when nobody is talking
+  to Alice, about 230 times a day. Memory, which files her notes, stays on: it uses no AI model.
+- **Two switches**, for thinking and for memory: in the app under Config, Background, or with `alice-parts`.
+  Each says what it does, what it costs and how it is. They take effect within a minute, without a restart.
+- **Memory no longer uses up your subscription by the back door.** It woke Alice for a report about its tidying, up to 48 times
+  a day, and for every note of a kind it didn't know. Each time was as dear as an answer to you. On a simulated day with
+  100 notes that was 78 times; now it is 4.
+- **Notes of every kind are found again.** About a third of what Alice noted down, decisions for example, was put aside
+  instead of filed, and her lookup didn't find it. Notes that waited keep their date when they are filed later.
+- **Switched off is no longer reported as broken**: not by the alarm about unfiled notes, nor by the nightly check.
 
 ### Safer
 
@@ -79,7 +94,8 @@ features, and the first one when an update needs real work from you.
   speak and goes on when you say "go on"; "go to the decisions" jumps to that heading. When you remark on something, Alice sees which sentence you
   had just heard. The place is the same as the button's. It works wherever books and music in a conversation are switched on (below).
   See `docs/components/conversation_audio.md`.
-- **A safe way to give Alice a key or password.** In the console, under your picture → Secrets. It goes
+- **A safe way to give Alice a key or password, if you run the web console yourself.** The app of an install doesn't have
+  this page yet. In the console, under your picture → Secrets. It goes
   straight into a locked file on your server. It doesn't go through a chat, a log or a model, and Alice is only told
   the name. She uses it with `alice-secret`, which keeps the value out of what a command prints. The files are
   in `~/.alice-secrets`; how her container gets to see that folder: `docs/components/secrets.md`.
@@ -88,8 +104,8 @@ features, and the first one when an update needs real work from you.
   swapping, change now, or not checked yet. Alice sets it when she notices something, and tells you once when a
   key has to be changed.
 - **A password sent by mistake is cut out.** If somebody writes Alice a password, key or token on Signal or in the
-  console chat, it is removed before it reaches her, her notes or a log, and she says where to enter it instead. It
-  can't catch everything, so use the Secrets page. To switch it off: `docs/components/secrets.md`.
+  chat, it is removed before it reaches her, her notes or a log, and she says so. It
+  can't catch everything, so don't send her any. To switch it off: `docs/components/secrets.md`.
 - **Books, music and sounds in a conversation (off).** While you talk with Alice by voice, she can play an
   audiobook or music from folders you name. It stops when anybody speaks and goes on only when you say "go on",
   and it keeps your place on every device. She knows a book only as far as you have heard it. "Pause" gets a word from
@@ -123,6 +139,14 @@ features, and the first one when an update needs real work from you.
   a short break of the network doesn't end it.
 - **She says so when a lookup takes long.** In conversation mode by voice you hear a short "Still looking." after
   eight quiet seconds while she uses a tool, and now and then after that. It isn't written in the chat. The phone app needs its own update.
+- **Every note says whose it is.** What Alice notes down now carries the person it came from and where she
+  heard it: alone, in a group, on a call, by voice, in the game. A meal, a workout or a weight is put down for
+  that person, and as "unknown" when she can't tell, no longer as yours. This only records: nobody sees more or less
+  than before, and old notes stay as they are. How many have it: `scripts/count_note_owners.py`. More in `docs/components/note_owner.md`.
+- **And how far out it may go.** Each note is in a ring: personal, parents, home, family, friends, contributors,
+  public. Alice picks it, the inner one if in doubt, and a note may only move inwards unless the person who told it
+  asks. Tell her that something is between you two, and it stays personal. For now this too only records. The rings
+  are in `src/core/note_rings.yaml`.
 
 ### Fixed
 
@@ -146,6 +170,11 @@ features, and the first one when an update needs real work from you.
 
 ### What changes for you
 
+- **Nothing of yours is switched on or off by the update.** If thinking ran without your having said so, that is now
+  written down in `config/model.yml`. `alice-update --rollback` puts the file back.
+- **No address is built in any more.** If you have a robot arm, a face display, an own model server for checking messages from other
+  agents, or a backup of the state database over the network, its address has to be in `alice.env`; the names are in
+  `config/alice.env.example`. The list of local models (`sandbox/litellm/config.yaml`) starts empty; a list you changed stays.
 - **Signing out of the console ends the alerts on that device.** They went on before, with the beginning of
   every answer, whoever used the browser or phone next. "Sign out every other browser and device" and a new
   password end them everywhere else. If you want them back, turn them on again under Account → Notifications.
@@ -157,48 +186,15 @@ features, and the first one when an update needs real work from you.
 
 ### What you have to do
 
-- Nothing if the console runs from its systemd unit: `scripts/deploy.sh` installs the new one. If you start it another way
-  and want to see private calls, set `ALICE_CONSOLE_PRIVATE_DIR` to a folder outside Alice's mind.
+Nothing for most. These concern you only if you have such a thing:
 
-- **Every note says whose it is.** What Alice notes down now carries the person it came from and where she
-  heard it: alone, in a group, on a call, by voice, in the game. A meal, a workout or a weight is put down for
-  that person, and as "unknown" when she can't tell, no longer as yours. This only records: nobody sees more or less
-  than before, and old notes stay as they are. How many have it: `scripts/count_note_owners.py`. More in `docs/components/note_owner.md`.
-- **And how far out it may go.** Each note is in a ring: personal, parents, home, family, friends, contributors,
-  public. Alice picks it, the inner one if in doubt, and a note may only move inwards unless the person who told it
-  asks. Tell her that something is between you two, and it stays personal. For now this too only records. The rings
-  are in `src/core/note_rings.yaml`.
-
-## 0.43.1 - not released yet
-
-### What's new
-
-- **Thinking is off in a new install, and yours to switch on.** It uses the subscription also when nobody is talking
-  to Alice, about 230 times a day. Memory, which files her notes, stays on: it uses no AI model.
-- **Two switches**, for thinking and for memory: in the web console under Config → Background, or with `alice-parts`.
-  Each says what it does, what it costs and how it is. They take effect within a minute, without a restart.
-
-### Fixed
-
-- **Memory no longer uses up your subscription by the back door.** It woke Alice for a report about its tidying, up to 48 times
-  a day, and for every note of a kind it didn't know. Each time was as dear as an answer to you. On a simulated day with
-  100 notes that was 78 times; now it is 4.
-- **Notes of every kind are found again.** About a third of what Alice noted down, decisions for example, was put aside
-  instead of filed, and her lookup didn't find it.
-- **Notes that waited keep their date** when they are filed later.
-- **Switched off is no longer reported as broken**: not by the alarm about unfiled notes, nor by the nightly check.
-
-### What changes for you
-
-- Nothing is switched on or off by the update. If thinking ran without your having said so, that is now written down in
-  `config/model.yml`. `alice-update --rollback` puts the file back.
-
-### What you have to do
-
-Nothing. If thinking uses more of your subscription than you like, there is now a switch.
-
-If you follow `master` instead of releases: write `enabled: true` below `thinking:` in `config/model.yml`, or run
-`alice-parts thinking on`, if you want to keep it.
+- You want the app on an older install: `alice-app on`.
+- Thinking uses more of your subscription than you like: `alice-parts thinking off`.
+- A program of yours reads the status page: give it the key (see "Safer" above).
+- You start the web console yourself, without its systemd unit, and want to see private calls: set
+  `ALICE_CONSOLE_PRIVATE_DIR` to a folder outside Alice's mind. `scripts/deploy.sh` does it by itself.
+- You follow `master` instead of releases: write `enabled: true` below `thinking:` in `config/model.yml`, or run
+  `alice-parts thinking on`, if you want to keep it.
 
 ## 0.43.0 - 2026-12-30
 

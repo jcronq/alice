@@ -42,7 +42,7 @@ alice-parts memory off
 ```
 
 It takes effect within a minute, without a restart. Alice can tell you where the
-switch is, but is told not to use it herself. An install from before 0.43.1 keeps what it had.
+switch is, but is told not to use it herself. An install from before 0.44.0 keeps what it had.
 
 Memory can also ask a model of your own (`LITELLM_NARRATOR_MODEL`) what two distant
 notes have in common, at most 48 times a day. In a new install that is off:

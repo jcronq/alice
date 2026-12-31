@@ -9,7 +9,7 @@ WHY = """\
 
 
 def migrate(ctx):
-    """Until 0.43.0 it ran if nothing was said. From 0.43.1 on it runs only if somebody says so. So say it,
+    """Until 0.43.0 it ran if nothing was said. From 0.44.0 on it runs only if somebody says so. So say it,
     for who had it. Memory needs nothing: what isn't said there means what it meant."""
     path = ctx.mind / MODEL_YML
     try:

@@ -112,7 +112,7 @@ class BackendSpec:
     viewer, and **False for thinking**: it uses the owner's subscription
     around the clock, so it runs only for who has switched it on
     (console, Config → Background, or ``bin/alice-parts``). Installs from
-    before 0.43.1 have it written down by migration 0003.
+    before 0.44.0 have it written down by migration 0003.
     """
 
     backend: BackendName = "subscription"
