@@ -1,9 +1,10 @@
 """What plays in a conversation, on whatever device.
 
-* Somebody speaks, to her or to anybody: it stops, at once and really (:meth:`Player.he_speaks`,
-  from the voice detection, before there is a word). It never only gets quieter for him.
-* It goes on only when they say so: by :mod:`.words` at once, or by Alice's tool in a turn on what
-  they have just said. No clock, no end of a call or an interruption starts it again. If they
+* Somebody speaks, to her or to anybody: it stops, at once and really (:meth:`Player.he_speaks`), with
+  their first word. A cough, a door or its own echo has none. It never only gets quieter for him.
+* If nothing was said after all, it goes on by itself, from a little before (:meth:`Player._after_sound`).
+* Once something was said it goes on only when they say so: by :mod:`.words` at once, or by Alice's tool in a
+  turn on what they have just said. No clock, no end of a call or an interruption starts it again. If they
   have said something else since, that request is too old and does nothing.
 * It goes on where it stopped. The place is written down every few seconds, per person.
 * When *she* has something to say meanwhile, it stops as well, and goes on by itself when she is done
@@ -68,6 +69,10 @@ MOST_READY = 40              # rows that stand ready
 READY_NEAR_S = 600.0         # so long "next" means them
 VOICES_AHEAD = 3             # so many of their announcements are made beforehand
 MOST_ANNOUNCED = 300         # characters
+NOTHING_S = 2.0              # it has stopped for a sound: without a word for so long, it goes on
+AGAIN_S = 1.5                # …from so much earlier
+UNSURE_S = 60.0              # …and for so long only words stop it, or a crying child would every few seconds
+ASKED_S = 10.0               # it has begun so short a while ago that "yes" may be the answer to her question
 BACK_S = 0.5                 # she has finished: so long after it the book goes on
 RECENT_S = 30.0              # it stopped so short a while ago that "go on" means it, whatever she is saying
 CLOSE_S = 15.0               # …and that a short word is taken for the one it sounds like
@@ -171,7 +176,9 @@ class Player:
         self._cue: Speech | None = None        # a book's place in the queue
         self._now_please = False               # it begins before anything that can wait
         self._rolls = asyncio.Event()          # it is heard, or won't be
-        self._held: asyncio.Task | None = None      # she speaks, and it waits for her
+        self._held: asyncio.Task | None = None      # she speaks, and it waits for her; or it was a sound
+        self._for_sound = False                # …it was
+        self._unsure_until = self._began_at = 0.0
         self._acked_at = float("-inf")
 
     # ── what the conversation tells it ──
@@ -215,10 +222,45 @@ class Player:
         self._called_for = True
         return {}
 
-    def he_speaks(self) -> None:
+    def he_speaks(self, kind: str, stop: bool = False, **sound: int) -> None:
+        """``kind``: "words", or "voice" for one that lasts, and no word is known yet. ``stop``: they said "stop" or
+        the like, so it stays paused whatever else is heard. ``sound``: for the log."""
         # Before it has begun she may be announcing it, and that may be her own voice coming back.
-        if self.playing and (self._rolling or not self._call._speaking):
-            self._pause()
+        if not self.playing or not self._rolling and self._call._speaking or kind == "voice" and time.monotonic() < self._unsure_until:
+            return
+        back = int(AGAIN_S * RATE) if self._rolling else 0
+        self._pause(kind, **sound)
+        if stop:
+            return
+        self._held, self._for_sound = self._call._spawn(self._after_sound(self.turn, kind, back)), True
+
+    async def _after_sound(self, turn: int, kind: str, back: int) -> None:
+        """Were there words? Then they come as a message (:meth:`they_said`), and it stays paused."""
+        call, quiet = self._call, time.monotonic()
+        while time.monotonic() - quiet < NOTHING_S:
+            await asyncio.sleep(0.05)
+            if call._busy or call._over_her or call._turns.hearing or call._finals:
+                quiet = time.monotonic()
+        self._held = None
+        if self.turn != turn:
+            return
+        if kind == "voice":
+            self._unsure_until = time.monotonic() + UNSURE_S
+        self._at = max(0, self._at - back)
+        log.info("playing: nothing was said, it goes on")
+        self._start(self.voices, now=True)
+
+    def lets_pass(self, she_asked: bool) -> bool:
+        """They have said "yeah" or the like, or coughed: that is nothing to a book, unless it answers her."""
+        return ((self._rolling or self._held is not None and self._for_sound)
+                and not (she_asked and time.monotonic() - self._began_at < ASKED_S))
+
+    def just_played(self, n: int, ago: float) -> np.ndarray:
+        """The ``n`` samples of it that were heard up to ``ago`` seconds ago."""
+        if self._tape is None or not self._rolling:
+            return np.zeros(0, "<i2")
+        return (self._tape.take if self._audio.plays_files else self._tape.look)(
+            max(0, self._now - int(ago * RATE) - n), n)      # as in _stretch
 
     @property
     def _rolling(self) -> bool:
@@ -250,8 +292,8 @@ class Player:
     def hold(self) -> None:
         """She begins to speak. A book stops for that, and goes on when she has finished: it was she who interrupted it."""
         if self._held is None and self._rolling:
-            self._pause()
-            self._held = self._call._spawn(self._after_her(self.turn))
+            self._pause("her")
+            self._held, self._for_sound = self._call._spawn(self._after_her(self.turn)), False
 
     async def _after_her(self, turn: int) -> None:
         call, quiet = self._call, None
@@ -318,11 +360,14 @@ class Player:
         if row in self._rows:
             self._rows.remove(row)
 
-    def _pause(self) -> None:
+    def _pause(self, why: str = "asked", **sound: int) -> None:
+        """``why``: "words", "voice", "her" (she speaks), or "asked": by them, by Alice, or something else is to play."""
         self._release()
         if not self.playing:
             return
         rolled = self._rolling
+        log.info("playing: stopped %s", json.dumps(
+            {"by": why, **sound, "after_s": round(time.monotonic() - self._began_at, 1) if rolled else 0}))
         self.playing, self._stopped_at = False, time.monotonic()
         if rolled:
             self._at = self._audio.file_off()
@@ -824,6 +869,7 @@ class Player:
             await self._open()                 # while she still says something
             await go.wait()
             self._log_wait("file", asked)
+            self._began_at = time.monotonic()
             asyncio.get_running_loop().call_later(0.05, rolls.set)
             while True:
                 tape = await self._open()
@@ -960,7 +1006,7 @@ class Player:
             return (f'A page of the console, "{self.item.title}" ({self.item.id}), stands ready: you have called to read it to them. '
                     f'"Go" or "yes" starts it, without you; otherwise play it. It begins {self._read.where}.')
         p, files = self._place() if self._read is None else {}, len(self.item.files)
-        state = "is playing" if self._rolling else "is about to play, not heard yet," if self.playing else "waits until you have spoken," if self._held is not None else "has been played to the end" if self._ended else "is paused"
+        state = "is playing" if self._rolling else "is about to play, not heard yet," if self.playing else "has stopped for a sound and goes on by itself if nothing is said," if self._held is not None and self._for_sound else "waits until you have spoken," if self._held is not None else "has been played to the end" if self._ended else "is paused"
         if self._read is not None:
             return f'A page of the console, "{self.item.title}" ({self.item.id}), {state} {self._read.where}.'
         where = [f'in the chapter "{p["chapter"]}"'] if p["chapter"] else []

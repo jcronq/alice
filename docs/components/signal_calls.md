@@ -616,8 +616,9 @@ no fewer noises through than `word`. If a phone hardly cancels her voice at all,
 half of your interruptions get lost, with either setting: turn its volume down.
 
 With `word`, two looks in a row at what you have said so far have to find a word. The
-first look often takes half an "okay" for another word. She gets quieter as soon as a
-voice is heard, but not for a mere noise.
+first look often takes half an "okay" for another word. Until then she goes on as she is:
+the voice detection takes four in ten loud noises for a voice, and she used to get quieter
+for each, or silent in the first second of an answer.
 
 How it works on the phone: Silero's voice detection knows a voice from a noise after
 about 0.1 s (`calls/ear.py`). Some of her own voice comes back from a phone on speaker;
@@ -679,9 +680,7 @@ thrown away and she starts again, at most eight times per turn. Until your turn 
 nobody hears of it: it isn't in the chat, Alice isn't told, and nothing in it counts as a
 promise.
 
-**She may take her turn too soon.** Go on talking and she is quiet. In the first second
-of an answer any voice silences her, before a word is known, and she goes on if it was
-nothing. If less than a second of her answer had been heard, and not all of it, it never
+**She may take her turn too soon.** Go on talking and she is quiet. If less than a second of her answer had been heard, and not all of it, it never
 was: what you said before and after the pause becomes one message with one answer, and what
 she had begun to say isn't in the chat and promises nothing. If somebody else goes on,
 that is a message of its own.

@@ -23,7 +23,7 @@ from ..playing.library import Library
 from ..playing.player import Player
 from .answer import Answer, Speech, Words, as_written, heard, sentences, words
 from .audio import DUCK_GAIN, FRAMES, RATE, STT_RATE, CallAudio, to_stt, wav_to_call, without_lead
-from .delay import Clock, Way, voice_end
+from .delay import Clock, Echo, Way, voice_end
 from .duo import Duo, Line
 from .ear import Ear, without_hers
 from .journal import Talk
@@ -57,7 +57,6 @@ END_GRACE_S = 1.0            # Alice hangs up: let the goodbye she just wrote ar
 END_MAX_S = 30.0             # …but not for longer than this
 TAIL_S = 0.05                # how often the chat log is looked at
 WORDS_PAUSE_S = 0.6          # …and where some voice is always there (a TV): no new word for so long
-SURE_S = 1.0                 # she has only just begun: any voice silences her, they may not have finished
 BRIEF_S = 1.0                # so little speech, and nobody can tell whose voice it is
 BIG_WAIT_MS = 800            # every turn of the big one's is work she begins: so long a pause at least
 PREROLL_S = 1.0
@@ -229,7 +228,6 @@ class Call:
         self._over_hello: set[str] = set()       # streams that began while she said it
         self._now: Speech | None = None          # what she is saying
         self._ahead: dict[str, asyncio.Task] = {}    # sentences she may say: their sound
-        self._began_to = 0.0           # when she began to speak
         self._saying = ""              # …and what she said just before
         self._asked = False            # …and whether that was a question
         self._answers: dict[int, Answer] = {}    # turn → her answer, as she writes it
@@ -260,6 +258,7 @@ class Call:
         self._clock, self._way = Clock(), Way()
         self._late = 0.0               # what they said has waited for this process, at most (s)
         self._samples = 0              # so many have come in
+        self._echo = Echo()            # is it only the book that comes back?
         self._stream_from = 0          # …and this one was the first of the stream
         self._file_until = 0           # …and up to this one a file may be heard in them
         self._waiting_since = 0.0      # the end of the first turn of theirs that got no answer yet
@@ -656,7 +655,7 @@ class Call:
         detector = vad.vad()
         if detector is not None:
             self._ear = Ear(await asyncio.to_thread(detector.stream), sure=self._interrupt == "voice")
-        ear = self._ear
+        ear, talking = self._ear, False
         parts: list[np.ndarray] = []
         async for part in self._audio.frames():
             parts.append(part)
@@ -668,12 +667,18 @@ class Call:
             if self._audio.rolling:            # what of it comes back is heard a little later than it is played
                 self._file_until = self._samples + int((FILE_BACK_S + self._clock.late) * RATE)
             hers = self._speaking and not self._held or self._audio.rolling
+            if self._audio.rolling:
+                self._echo.hear(part, self.player.just_played(len(part), self._clock.late))
+            else:
+                self._echo.forget()
             if ear is not None:
                 ear.careful = self._audio.rolling
             began = ear is not None and ear.hear(part, self._audio.level)
-            self.player.voices += began
-            if self.player.playing and (ear.talking if ear is not None else self._turns.onset):
-                self.player.he_speaks()        # to her or to anybody
+            if ear is not None and self.player.playing and ear.lasting and self._echo.is_all is not True:
+                self.player.he_speaks("voice", **ear.sound)
+            if ear is not None and talking and not ear.talking and self._audio.rolling:
+                log.info("playing: goes on over a sound %s", json.dumps(ear.sound))
+            talking = ear is not None and ear.talking
             if ear is not None and self._stream is not None:
                 self._pause(self._stream, ear.paused)
             if len(parts) < FRAMES and not began:
@@ -688,7 +693,7 @@ class Call:
             await self._do(await self._turns.pcm(
                 frame.tobytes(), RATE, hers, self._answering,
                 began if ear is not None and hers else began or None,
-                ear is not None and ear.talking, hers and self._just_begun))
+                talking, self._interrupt != "voice"))
         await asyncio.sleep(0.3)               # Signal says why at about the same time
         self.over("audio_closed")
 
@@ -737,10 +742,11 @@ class Call:
                 out["text"] = before
             self._heard_text = (s.id, out["text"])
             if self._speaking and not self._held and out["words"]:
-                his = without_hers(out["words"], self._saying)
-                self._echoed = len(his) < len(out["words"])
-                if self._echoed:
-                    out |= {"words": his, "text": " ".join(w for w, *_ in his), "stable": min(out["stable"], len(his))}
+                self._echoed = self._without(out, self._saying)
+            elif self._audio is not None and self._audio.rolling and out["words"] and (echo := self._echo.is_all) is not False:
+                out |= {"words": [], "text": "", "stable": 0}      # the book's own words, or it is too soon to know
+                if echo and self._ear is not None:
+                    self._ear.was_hers()       # it learns how loud that comes back
             out["text"] = her_name(out["text"])
             self._who_is_there(out["text"])
             new = s.words and (self._early is None or self._early[0] != s.words)
@@ -752,6 +758,15 @@ class Call:
                 self._likely = self._voices.guess(brief=s.words[-1][2] - s.words[0][1] < BRIEF_S)
             await self._do(await self._turns.ask("partial", id=s.id, msg=out))
         self._look(s)
+
+    @staticmethod
+    def _without(out: dict[str, Any], hers: str) -> bool:
+        """Take out of what was heard what only came back of ``hers``. Was there anything?"""
+        his = without_hers(out["words"], hers)
+        if len(his) == len(out["words"]):
+            return False
+        out |= {"words": his, "text": " ".join(w for w, *_ in his), "stable": min(out["stable"], len(his))}
+        return True
 
     async def _final(self, s: stream_stt.StreamSession, early: "asyncio.Task | None") -> None:
         res = await (early or self._transcribe(s))
@@ -821,7 +836,7 @@ class Call:
                 if self._now is not None and self._now.kind == "greeting":
                     self._over_hello.add(e["id"])
                 # The first word stops her, or is their hello.
-                self._stream.eager = (self._speaking or bool(self._owed) or self._answering
+                self._stream.eager = (self._speaking or self.player.playing or bool(self._owed) or self._answering
                                       or self._first is not None)
                 self._feed(x)
             elif do in ("stream_final", "stream_cancel"):
@@ -837,6 +852,9 @@ class Call:
                         self._heard_until = now_ms() - (self._clock.late + s.n / STT_RATE - end) * 1000
                         # Has nothing been heard since? Else it is done again.
                         self._spawn(self._final(s, early[1] if early and early[0] == s.words else None), self._finals)
+            elif do == "speech":                   # somebody speaks, to her or to anybody
+                self.player.voices += 1
+                self.player.he_speaks("words", bool(e.get("stop")), **(self._ear.sound if self._ear is not None else {}))
             elif do == "ahead":
                 if self.player.on and not somebody_else(self._likely.get("speaker"), self._voices.owner()) and self.player.ahead(e["text"]):
                     continue                   # "pause": done, and she has said so
@@ -847,6 +865,9 @@ class Call:
             elif self.ended and do in ("send", "check"):       # nobody is there to be told that she hears them
                 if do == "send":
                     await self._said_last(e["text"], e["turn"], e.get("tokens") or [], bool(e.get("open")))
+            elif do == "send" and e.get("agrees") and self.player.lets_pass(self._asked):
+                self._begun_private = self._heard_some = self._over_her = False
+                await self._turns.ask("unsaid", turn=e["turn"])
             elif do == "send":
                 if self._said_in_private:      # before it is known what they say about it
                     self._unwritten.add(e["turn"])
@@ -895,6 +916,8 @@ class Call:
                 self._over_her = False
                 self._go_on()
             elif do == "stop_tts" and e.get("why") != "floor":
+                if self._speaking:
+                    log.info("calls: she stops for words %s", json.dumps(self._ear.sound if self._ear is not None else {}))
                 self._hush()
             elif do == "duck" and e["silent"]:
                 if self._speaking:
@@ -1364,11 +1387,6 @@ class Call:
         return ready > (0 if self._stream is not None and self._speaking else AHEAD_S * RATE)
 
     @property
-    def _just_begun(self) -> bool:
-        return (self._now is not None and self._now.kind == "answer"
-                and time.monotonic() - self._began_to < SURE_S)
-
-    @property
     def _sounding(self) -> bool:
         return self._speaking or any(x.sound for x in self._speech if not x.dropped)
 
@@ -1416,7 +1434,7 @@ class Call:
             if any(f["do"] == "stop_tts" for f in fx):      # the caller was quicker
                 await self._woken()
                 continue
-            self._speaking, self._began_to = True, time.monotonic()
+            self._speaking = True
             gen, answered = self._gen, False
             self.player.hold()                 # a book stops for her
             await self._do(fx)

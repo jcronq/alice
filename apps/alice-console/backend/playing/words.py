@@ -15,13 +15,23 @@ from typing import Callable
 
 _LEAD = (r"(?:(?:ok|okay|alright|all right|right|so|now|well|and|then|yes|yeah|yep|sure|please|thanks|thank you|hey|"
          r"alice|great|cool|good|fine|got it|you can|you may|can you|could you|would you|let s|just|uh|um|i m back|"
-         r"no i said|i said|i mean|i meant) )*")
+         r"no i said|i said|i mean|i meant|go ahead and) )*")
 _THING = r"(?:audio ?book|book|story|music|song|album|record(?:ing)?|playback|chapter|page|section|document)"
 _TAIL = (rf"(?: (?:it|on|with|to|of|the|my|our|that|this|{_THING}|reading|playing|listening|again|now|please|from there|then|"
-         r"where (?:it|we|you|i) (?:stopped|left off|were|was)|from where (?:it|we|you|i) (?:stopped|left off|were|was)|alice|thanks|thank you|a bit))*")
-_GO = r"(?:go on|go ahead|carry on|continue|resume|unpause|keep going|keep (?:reading|playing)|read on|play on|play|(?:start|put) (?=.*\b(?:again|back on)\b))"
+         r"where (?:it|we|you|i) (?:stopped|left off|were|was)|from where (?:it|we|you|i) (?:stopped|left off|were|was)|alice|thanks|thank you|a bit|back up|for me|for us))*")
+_GO = (r"(?:go on|go ahead|carry on|continue|resume|un ?pause|keep going|keep (?:reading|playing)|keep (?:it|the book|the audio ?book) (?:going|playing|on)|"
+       r"read on|play on|play|(?:hit|press) play|(?:start|put|turn)(?= .*\b(?:again|back on|back up)\b)|(?:do not|don t) (?:stop|pause))")
+#: What they say about a stop that nobody wanted, before they say "go on".
+_REMARK = (r"(?:(?:no|nope|nothing|never ?mind|sorry|hey|alice|oh|"
+           r"i (?:did not|didn t|have not|haven t) (?:say|said|speak|spoken|talk|mean|ask|do)(?: (?:anything|a word|it|that|to|you|for that|stop|pause))*|"
+           r"i (?:said|did|meant) nothing|"
+           r"i (?:was not|wasn t) (?:talking|speaking)(?: to you)?|"
+           r"(?:it|that) (?:was not|wasn t) (?:me|for you|to you)|"
+           r"(?:it|that|this) (?:was|is|s) (?:just |only )?(?:(?:a|the|my|some) )?(?:noise|sound|cough|sneeze|dog|cat|tv|television|kids?|baby|door|car|nothing|me coughing)|"
+           r"(?:why )?(?:did|do) you (?:pause|stop)(?: (?:it|that|the book|reading|playing|again))*|"
+           r"(?:you|it|the book) (?:just )?(?:paused|stopped)(?: (?:it|again|by itself|on its own))*) )*")
 _NAMED = re.compile(rf"\b(?:{_THING}|reading|playing|resume|unpause)\b")
-_RESUME = re.compile(rf"{_LEAD}(?:{_GO}|back to the {_THING}|{_THING} (?:on|back on)){_TAIL}(?: back on)?{_TAIL}")
+_RESUME = re.compile(rf"{_REMARK}{_LEAD}(?:{_GO}|back to the {_THING}|{_THING} (?:on|back on)){_TAIL}(?: back on)?{_TAIL}")
 _PAUSE = re.compile(rf"{_LEAD}(?:paused?|stop|turn off|switch off)(?: (?:it|the|my|that|this|{_THING}|reading|playing|now|please|there|here|alice|for now|for a (?:second|moment|minute)|thanks|thank you))*")
 _AGAIN = re.compile(rf"{_LEAD}(?:(?:play|say|do|hear) )?(?:(?:it|that|that one|them|those|both|the last one|this one) )?"
                     r"(?:again|once more|one more time|repeat(?: (?:it|that|them))?)(?: (?:please|alice|thanks))*")
