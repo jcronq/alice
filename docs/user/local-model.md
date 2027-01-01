@@ -20,6 +20,24 @@ Or you have both: an account she talks with, and your model for small jobs.
   reads 50 needs more than three minutes. Most servers remember what they have read,
   so the next answers start sooner.
 
+## Everything on one computer, from nothing
+
+For Ubuntu, with the model on the same computer as Alice. Copy each line into the program
+*Terminal* and press Enter.
+
+1. Install Ollama: `curl -fsSL https://ollama.com/install.sh | sh`
+2. Fetch a model that can use tools. Which ones can is on <https://ollama.com/search?c=tools>;
+   take one that fits into your graphics card's memory with a few GB to spare. An example:
+   `ollama pull qwen3.5:4b`
+3. Copy the four lines for Ollama from the next section.
+4. Install Alice:
+   `bash -c "$(wget -qO- https://raw.githubusercontent.com/jcronq/alice/master/get-alice.sh)"`
+5. Say `y` to "Do you have a model running that she should use?". The address is
+   `localhost:11434`, and a key isn't needed: press Enter.
+
+This was tried with `qwen3.5:4b` in an Ubuntu 24.04 without a graphics card. It works, but
+an answer takes minutes there, and so small a model is for trying out, not for every day.
+
 ## Start the server
 
 It has to listen on your home network, not only to its own computer, and have a
@@ -32,16 +50,21 @@ OLLAMA_HOST=0.0.0.0
 OLLAMA_CONTEXT_LENGTH=65536
 ```
 
-With Ollama as a service on Linux: `sudo systemctl edit ollama`, and there
+On Linux, where Ollama is a service, copy these four lines into a Terminal:
 
-```
-[Service]
-Environment="OLLAMA_HOST=0.0.0.0"
-Environment="OLLAMA_CONTEXT_LENGTH=65536"
+```bash
+F=/etc/systemd/system/ollama.service.d/zz-alice.conf
+sudo mkdir -p ${F%/*}
+printf '[Service]\nEnvironment=OLLAMA_HOST=0.0.0.0 OLLAMA_CONTEXT_LENGTH=65536\n' | sudo tee $F
+sudo systemctl daemon-reload && sudo systemctl restart ollama
 ```
 
-then `sudo systemctl restart ollama`. Without the second setting Ollama may cut the
-beginning off long texts and say nothing about it, and Alice forgets who she is.
+Without the second setting Ollama may cut the beginning off long texts and say nothing
+about it, and Alice forgets who she is.
+
+Ollama forgets a model after five quiet minutes. The next message then waits until it is
+loaded and has read everything again. If nothing else needs that memory, add
+`OLLAMA_KEEP_ALIVE=24h` behind the other two, with a space in front.
 
 **llama.cpp:**
 
