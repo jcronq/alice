@@ -93,9 +93,11 @@ async def wide(page) -> bool:
 
 
 async def empty(h: House) -> None:
+    (h.mind / "personae.yml").write_text("agent:\n  name: Juno\nuser:\n  name: Robin\n")
     page = await h.open("#pages")
     said = await page.locator(".sp-list .sp-quiet").inner_text()
-    h.check("write together" in said and "Ask her" in said and "New page" in said, f"empty: says what it is for: {said!r}")
+    (h.mind / "personae.yml").unlink()
+    h.check("write together" in said and "Ask Juno" in said and "New page" in said and " her " not in said, f"empty: says what it is for: {said!r}")
     h.check(await page.locator('.tab[data-tab="pages"] >> visible=true').count() == 1, "empty: one way in, called Pages")
     h.check((await page.locator("#pagesRest").inner_text()).strip() == "", "empty: nothing of the author's")
     await h.shot(page, "empty")
@@ -329,6 +331,13 @@ async def thread(h: House) -> None:
     h.check("Show 4 replies" in await fold.inner_text() and not await page.locator('[data-message="c2.2"]').count(), f"thread: a branch is folded, with its number {await fold.inner_text()!r}")
     h.check(await page.locator('[data-message="c2.6"]').count() == 1, "thread: the other branch isn't")
     await fold.click()
+    h.check(await page.locator('[data-message="c2.4"] > .sp-turns .sp-fold').count() == 0, "thread: no line about a single reply")
+    await page.locator('[data-message="c2.4"] > .sp-meta .sp-name').click()
+    h.check(await page.locator('[data-message="c2.5"]').count() == 0 and "Show 1 reply" in await page.locator('[data-message="c2.4"]').inner_text(), "thread: a tap on the name folds")
+    await page.locator('[data-message="c2.4"] > .sp-meta .sp-name').click()
+    await page.locator('[data-message="c2.1"] > .sp-kids > .sp-line').click(position={"x": 8, "y": 30})
+    h.check(await page.locator('[data-message="c2.2"]').count() == 0, "thread: a tap on its line, too")
+    await page.locator('[data-message="c2.1"] > .sp-turns .sp-fold').click()
     reply = page.locator('[data-message="c2.3"] > .sp-turns .sp-answer')
     await reply.scroll_into_view_if_needed()
     if h.phone:

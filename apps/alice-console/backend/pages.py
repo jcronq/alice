@@ -24,6 +24,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable
 
+import yaml
 from fastapi import Body, Depends, FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
@@ -91,6 +92,14 @@ class Documents:
         self.mind = mind
         self.pages = self.core.Pages(mind) if self.core else None
 
+    def agent(self) -> str:
+        """What the agent of this house is called (``personae.yml``)."""
+        try:
+            name = yaml.safe_load((self.mind / "personae.yml").read_text(encoding="utf-8"))["agent"]["name"]
+        except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
+            name = ""
+        return self.core.one_line(name, 40) or "Alice"
+
     def on(self) -> bool:
         return self.core is not None and self.core.enabled(self.mind)
 
@@ -142,7 +151,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path, docs: Documents) -
     async def listing(_s: dict[str, Any] = Depends(owner)) -> dict[str, Any]:
         if not docs.on():
             return {"on": False, "pages": []}
-        return {"on": True, "pages": await do(pages.list)}
+        return {"on": True, "pages": await do(pages.list), "agent": docs.agent()}
 
     @app.post("/api/pages")
     async def page_new(body: dict[str, Any] = Body(...), _s: dict[str, Any] = Depends(on)) -> dict[str, Any]:
@@ -151,7 +160,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path, docs: Documents) -
 
     @app.get("/api/pages/{page}")
     async def page(page: str, tag: str = "", _s: dict[str, Any] = Depends(on)) -> dict[str, Any]:
-        return await do(lambda: pages.view(page, tag or None))
+        return await do(lambda: {**pages.view(page, tag or None), "agent": docs.agent()})
 
     @app.get("/api/pages/{page}/versions")
     async def page_versions(page: str, _s: dict[str, Any] = Depends(on)) -> dict[str, Any]:
@@ -180,5 +189,5 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path, docs: Documents) -
 
         def work() -> dict[str, Any]:
             result = ACTIONS[what](pages, page, body, who)
-            return {"result": result, "page": pages.view(page)}
+            return {"result": result, "page": {**pages.view(page), "agent": docs.agent()}}
         return await do(work)

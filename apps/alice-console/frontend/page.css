@@ -122,11 +122,17 @@
 .sp-state { color: var(--sp-accent); font-weight: 600; }
 .sp-is-done .sp-state { color: var(--sp-soft); } .sp-is-failed .sp-state, .sp-lost { color: var(--sp-warn); }
 .sp-stands { margin: 0 0 0.35rem; font-size: 0.88rem; gap: 0.5rem 0.9rem; }
-.sp-msg .sp-meta b { color: var(--sp-text); } .sp-msg .sp-meta .sp-state { color: var(--sp-accent); }
+.sp-msg .sp-meta :is(b, .sp-name) { color: var(--sp-text); font: inherit; font-weight: 700; }
+.sp-name { background: none; border: 0; padding: 0; cursor: pointer; position: relative; }
+@media (pointer: coarse) { .sp-name::after { content: ""; position: absolute; inset: -12px -10px -12px 0; } } .sp-msg .sp-meta .sp-state { color: var(--sp-accent); }
 .sp-msg:focus-visible { outline: 2px solid var(--sp-accent); outline-offset: 2px; }
 .sp-msg .sp-said { white-space: pre-wrap; }
 .sp-to { color: var(--sp-soft); font-size: 0.85rem; margin: 0; }
 .sp-kids { border-left: 2px solid var(--sp-line); padding-left: 0.7rem; margin: 0.5rem 0 0 0.1rem; display: grid; gap: 0.7rem; }
+/* The line of a branch folds it. */
+.sp-kids { position: relative; }
+.sp-line { position: absolute; left: -9px; top: 0; bottom: 0; width: 18px; border: 0; padding: 0; background: none; cursor: pointer; }
+@media (hover: hover) { .sp-kids:has(> .sp-line:hover) { border-left-color: var(--sp-accent); } }
 .sp-kids.sp-flat { border: 0; padding: 0; margin-left: 0; }
 .sp-kids > .sp-msg { min-width: 0; }
 .sp-turns { margin: -0.15rem 0 -0.35rem; gap: 0.2rem 1rem; }

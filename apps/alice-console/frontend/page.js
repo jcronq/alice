@@ -15,13 +15,13 @@
 //   onPicture(img)       a tap on a picture (default: opens it by itself)
 //   onLink(a)            may change a link before it is shown
 //   onSignedOut()        the server doesn't know this browser any more
-//   her                  her name (default "Alice")
+//   agent                what the agent is called, unless the pages say so themselves (default "Alice")
 // ``box`` may set --sp-bottom: how much of its lower edge something else covers (a tab bar).
 // The colours are the app's (--bg, --text, --accent, …; page.css has others for where they aren't).
 // Needs ``window.marked``.
 //
 // ``source`` is where pages come from, so that a page can also live somewhere else:
-//   list() → {on, pages}            view(page, tag) → the page, or {same: true}
+//   list() → {on, pages, agent}     view(page, tag) → the page with agent, or {same: true}
 //   versions(page) → {versions}     version(page, n) → {n, title, blocks, …}
 //   act(page, what, body) → {result, page}        create(title, text) → {id}
 //   picture(page, src) → address       src: files/…, kept with the page, or assets/…, of the old pages
@@ -353,7 +353,8 @@
 
   // ─── the page ───
   function mount(host, opts) {
-    const { page, source, her = "Alice" } = opts;
+    const { page, source } = opts;
+    let agent = opts.agent || "Alice";
     const how = { picture: (src) => source.picture(page, src), onLink: opts.onLink };
     const out = new Outbox(page);
     const root = el("section", { class: "sp", "aria-label": "Page" });
@@ -380,6 +381,7 @@
       const first = !p;
       if (p && next.rev < p.rev) return;      // an answer that was overtaken
       p = next;
+      if (next.agent) agent = next.agent;
       if (first && p.new) act("opened", {}, true);
       if (first || next.changes.length > most) most = next.changes.length;
       if (!next.changes.length) most = 0;
@@ -520,7 +522,7 @@
       saying = null;
       draw();
       flush();
-      live.textContent = `Sent to ${her}.`;
+      live.textContent = `Sent to ${agent}.`;
       return true;
     }
     function show(id) {
@@ -547,7 +549,7 @@
     // ── drawing ──
     const bodies = () => new Map([...main.querySelectorAll(".sp-block[data-block] > .sp-body")].map((n) => [n.parentElement.dataset.block, n]));
     const open = (c) => c.state !== "done";
-    const who = (by) => (by === "owner" ? "You" : her);
+    const who = (by) => (by === "owner" ? "You" : agent);
 
     function draw() {
       if (dead || !p) return;
@@ -622,7 +624,7 @@
           !looking && el("details", { class: "sp-more" }, el("summary", { "aria-label": "More" }, "⋯"), el("div", { class: "sp-menu" },
             button("Change the title", rename), button(p.away ? "Bring it back" : "Put it away", () => act("put-away", { away: !p.away }))))),
         el("h1", { class: `sp-title${same ? " sp-hear" : ""}` }, looking?.title || p.title),
-        el("p", { class: "sp-sub" }, looking ? "" : `Version ${p.version} · ${last} by ${p.by === "owner" ? "you" : her} ${ago(p.updated)}${p.away ? " · put away" : ""}`),
+        el("p", { class: "sp-sub" }, looking ? "" : `Version ${p.version} · ${last} by ${p.by === "owner" ? "you" : agent} ${ago(p.updated)}${p.away ? " · put away" : ""}`),
         problem && el("p", { class: "sp-problem", role: "alert" }, problem, " ", button("OK", () => { problem = ""; head(); })),
         ...out.rows.filter((r) => r.bad).map((r) => el("div", { class: "sp-problem" }, el("p", {}, "These words of yours couldn't be saved:"),
           el("pre", {}, r.body.md ?? r.body.text), button("Try again", () => { r.bad = ""; problem = ""; flush(); }), button("Throw them away", () => { out.drop(r.id); problem = ""; draw(); }))),
@@ -674,7 +676,7 @@
     }
     function offerRow(o) {
       const b = p.blocks.find((x) => x.id === o.block), mine = o.by === "owner";
-      const title = mine ? "You wrote this on another device" : o.do === "delete" ? `${her} suggests taking this part out` : o.do === "add" ? `${her} suggests adding this` : `${her} suggests`;
+      const title = mine ? "You wrote this on another device" : o.do === "delete" ? `${agent} suggests taking this part out` : o.do === "add" ? `${agent} suggests adding this` : `${agent} suggests`;
       return el("div", { class: "sp-offer", "data-offer": o.id }, el("p", { class: "sp-tag" }, title),
         o.do === "delete" ? null : offered(b, o),
         o.why && el("p", { class: "sp-why" }, o.why),
@@ -704,7 +706,7 @@
     }
     function composer() {
       const s = saying, quote = quoteOf(s.anchor);
-      const [t, go] = box("new", "Your comment", `What should ${her} do here?`, (text) => sendComment(text, s.anchor));
+      const [t, go] = box("new", "Your comment", `What should ${agent} do here?`, (text) => sendComment(text, s.anchor));
       t.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); saying = null; draw(); } });
       return el("div", { class: "sp-saying" }, quote && el("blockquote", { class: "sp-quote" }, words(quote, 220)), t,
         el("div", { class: "sp-row" }, go, button("Cancel", () => { saying = null; draw(); })));
@@ -721,7 +723,7 @@
       }
       return at;
     }
-    const STATE = { waiting: `Waiting for ${her}`, working: `${her} is on it`, done: "Done", failed: "Not answered" };
+    const state = (c) => ({ waiting: `Waiting for ${agent}`, working: `${agent} is on it`, done: "Done", failed: "Not answered" })[c.state];
     // A thread is a tree: each reply stands under the message it answers. The first levels are indented; what
     // is deeper stays at the same edge, where a phone has room for it, and says whom it answers.
     const DEEP = 3, folded = new Set();
@@ -731,18 +733,21 @@
     const redraw = () => { drawn = ""; draw(); };
     function message(c, m, depth, extra = []) {
       const mine = m === c || m.by === "owner", n = below(c, m.id), hidden = folded.has(m.id);
+      const fold = () => { if (!folded.delete(m.id)) folded.add(m.id); redraw(); };
       const to = depth > DEEP && (m.to === c.id ? c : c.replies.find((r) => r.id === m.to));
-      const reply = answering === m.id && box(m.id, `Your reply to ${mine ? "yourself" : her}`, `Your reply to ${mine ? "this" : her}`, (text) => { answering = ""; return sendComment(text, null, m.id); });
+      const reply = answering === m.id && box(m.id, `Your reply to ${mine ? "yourself" : agent}`, `Your reply to ${mine ? "this" : agent}`, (text) => { answering = ""; return sendComment(text, null, m.id); });
       return el("div", { class: `sp-msg sp-by-${mine ? "owner" : "alice"}`, "data-message": m.id, tabindex: "-1" },
         el("p", { class: "sp-meta" }, m !== c && !mine && lastRead && m.at > lastRead && el("b", { class: "sp-state" }, "New · "),
-          el("b", {}, mine ? "You" : her), ` · ${ago(m.at)}`, m === c && [" · ", v(c.version)], m.made && [" · made ", v(m.made)]),
-        to && el("p", { class: "sp-to" }, `to ${to === c || to.by === "owner" ? "you" : her}: “${words(to.text, 50)}”`),
+          n > 0 ? el("button", { type: "button", class: "sp-name", onclick: fold, "aria-expanded": String(!hidden), "aria-label": `${mine ? "You" : agent}, ${hidden ? "show" : "hide"} ${plural(n, "reply", "replies")}` }, mine ? "You" : agent)
+            : el("b", {}, mine ? "You" : agent), ` · ${ago(m.at)}`, m === c && [" · ", v(c.version)], m.made && [" · made ", v(m.made)]),
+        to && el("p", { class: "sp-to" }, `to ${to === c || to.by === "owner" ? "you" : agent}: “${words(to.text, 50)}”`),
         el("div", { class: "sp-said" }, mine ? m.text : render(m.text, how)), ...extra,
         el("div", { class: "sp-row sp-turns" },
-          n > 0 && button(`${hidden ? "▸ Show" : "▾ Hide"} ${plural(n, "reply", "replies")}`, () => { if (!folded.delete(m.id)) folded.add(m.id); redraw(); }, { class: "sp-btn sp-fold", "aria-expanded": String(!hidden) }),
-          answering !== m.id && button("Reply", () => { answering = m.id; redraw(); focusOn(`[data-to="${m.id}"]`); }, { class: "sp-btn sp-answer", "aria-label": `Reply to ${mine ? "your message" : her}` })),
+          (n > 1 || hidden) && button(`${hidden ? "▸ Show" : "▾ Hide"} ${plural(n, "reply", "replies")}`, fold, { class: "sp-btn sp-fold", "aria-expanded": String(!hidden) }),
+          answering !== m.id && button("Reply", () => { answering = m.id; redraw(); focusOn(`[data-to="${m.id}"]`); }, { class: "sp-btn sp-answer", "aria-label": `Reply to ${mine ? "your message" : agent}` })),
         reply && el("div", { class: "sp-replying" }, reply[0], el("div", { class: "sp-row" }, reply[1], button("Cancel", () => { answering = ""; redraw(); }))),
-        n > 0 && !hidden && el("div", { class: depth < DEEP ? "sp-kids" : "sp-kids sp-flat" }, under(c, m.id).map((r) => message(c, r, depth + 1))));
+        n > 0 && !hidden && el("div", { class: depth < DEEP ? "sp-kids" : "sp-kids sp-flat" },
+          depth < DEEP && el("button", { type: "button", class: "sp-line", tabindex: "-1", "aria-hidden": "true", onclick: fold }), under(c, m.id).map((r) => message(c, r, depth + 1))));
     }
     const v = (n, text = `v${n}`) => button(text, () => past(n), { class: "sp-btn sp-v", "aria-label": `Version ${n}` });
     function focusOn(what) { const t = main.querySelector(what); if (!t) return; t.focus({ preventScroll: true }); toMiddle(t); }
@@ -755,7 +760,7 @@
         !quote && c.anchor && !lost && el("button", { type: "button", onclick: () => showPassage(c), class: "sp-quote" }, "About one part of the page"),
         lost && el("p", { class: "sp-tag sp-lost" }, quote ? "Passage changed since. " : "That part is gone. ", v(c.version, `See it in version ${c.version}`)),
         found > 0 && found < spots.length && el("p", { class: "sp-tag sp-lost" }, "Part of the passage has changed since."),
-        el("div", { class: "sp-row sp-stands" }, el("b", { class: "sp-state" }, STATE[c.state]),
+        el("div", { class: "sp-row sp-stands" }, el("b", { class: "sp-state" }, state(c)),
           (c.state === "failed" || long) && button("Ask again", () => act("ask-again", { comment: c.id }), { class: "sp-btn sp-seen" }),
           open(c) && button("It's done", () => act("close-comment", { comment: c.id }), { class: "sp-btn sp-seen" })),
         message(c, c, 0));
@@ -770,7 +775,7 @@
       drawn = sig;
       const openOnes = p.comments.filter(open), done = p.comments.filter((c) => !open(c)).reverse();
       const unfolded = box2.querySelector(".sp-older")?.open;
-      const [t, go] = box("page", "Comment on the whole page", `Say something about the whole page to ${her}`, (text) => sendComment(text, null));
+      const [t, go] = box("page", "Comment on the whole page", `Say something about the whole page to ${agent}`, (text) => sendComment(text, null));
       t.addEventListener("compositionstart", () => { box2.dataset.busy = "1"; });
       t.addEventListener("compositionend", () => { delete box2.dataset.busy; });
       fill(box2, el("h2", {}, "Comments", openOnes.length > 0 && el("span", { class: "sp-tag" }, `${openOnes.length} open`)),
@@ -955,7 +960,7 @@
   }
 
   // ─── the list of pages ───
-  function mountList(host, { source, onOpen, onSignedOut, her = "Alice" }) {
+  function mountList(host, { source, onOpen, onSignedOut, agent = "Alice" }) {
     let dead = false, timer = 0, sig = "";
     const list = el("div", { class: "sp-list" }), root = el("section", { class: "sp", "aria-label": "Documents" });
     const title = el("input", { maxlength: "120", placeholder: "What is it called?", "aria-label": "Title of the new page" });
@@ -970,21 +975,23 @@
     const card = (x) => {
       const state = [x.new && "New", x.changes && plural(x.changes, "change"), x.offers && plural(x.offers, "suggestion"), x.failed && `${plural(x.failed, "comment")} not answered`].filter(Boolean);
       return el("li", {}, button([el("b", {}, x.title), x.start && el("span", { class: "sp-why" }, x.start),
-        el("span", { class: "sp-meta" }, state.map((s) => el("span", { class: "sp-tag sp-news" }, s)), x.waiting > 0 && el("span", { class: "sp-tag" }, `${plural(x.waiting, "comment")} with ${her}`),
-          ` ${x.by === "owner" ? "you" : her}, ${ago(x.updated)}`)], () => onOpen(x.id), { class: "sp-btn sp-card", "data-slug": x.id }));
+        el("span", { class: "sp-meta" }, state.map((s) => el("span", { class: "sp-tag sp-news" }, s)), x.waiting > 0 && el("span", { class: "sp-tag" }, `${plural(x.waiting, "comment")} with ${agent}`),
+          ` ${x.by === "owner" ? "you" : agent}, ${ago(x.updated)}`)], () => onOpen(x.id), { class: "sp-btn sp-card", "data-slug": x.id }));
     };
     async function load() {
       clearTimeout(timer);
       if (dead) return;
       if (!document.hidden) {
         try {
-          const { pages } = await source.list(), s = JSON.stringify([pages, Math.floor(Date.now() / 60000)]);
+          const got = await source.list(), { pages } = got;
+          agent = got.agent || agent;
+          const s = JSON.stringify([pages, Math.floor(Date.now() / 60000)]);
           err.hidden = true;
           if (s !== sig && !dead) {
             sig = s;
             const here = pages.filter((x) => !x.away), away = pages.filter((x) => x.away), was = list.querySelector("details")?.open;
-            what.textContent = pages.length ? `Documents you and ${her} write together.` : "";
-            list.replaceChildren(here.length ? el("ul", {}, here.map(card)) : el("p", { class: "sp-quiet" }, `A page is a text you and ${her} write together: a plan, a list, a draft. Ask her to write something down with you, or begin one with “New page”.`),
+            what.textContent = pages.length ? `Documents you and ${agent} write together.` : "";
+            list.replaceChildren(here.length ? el("ul", {}, here.map(card)) : el("p", { class: "sp-quiet" }, `A page is a text you and ${agent} write together: a plan, a list, a draft. Ask ${agent} to write something down with you, or begin one with “New page”.`),
               ...(away.length ? [el("details", { open: was }, el("summary", {}, `Put away (${away.length})`), el("ul", {}, away.map(card)))] : []));
           }
         } catch (e) { if (e.status === 401) onSignedOut?.(); err.hidden = false; err.textContent = e.status ? e.message : "No connection."; }

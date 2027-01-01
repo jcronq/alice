@@ -555,7 +555,7 @@ class Pages:
                     p["offers"] = [o for o in p["offers"] if o.get("edit") != edit]
                     _offer(p, OWNER, "set", block, md, why="Typed on another device, on an older state of the page.", edit=edit)
                     return {"saved": "beside"}
-                _offer(p, ALICE, "set", block, b["md"], why="She changed this while you were writing here.")
+                _offer(p, ALICE, "set", block, b["md"], why="Changed while you were writing here.")
             if b["md"] != md or not md.strip() and done:
                 _version(p, OWNER, "edit", typing=(edit, block))
                 if md.strip() or not done:
@@ -698,7 +698,7 @@ class Pages:
         with self.change(page) as p:
             c = _comment(p, comment)
             if self._state(c) not in (FAILED, WORKING):
-                raise Refused("She has this one already.")
+                raise Refused("This one is waiting already.")
             # What nobody answered: the turns that got lost, or else the owner's last word.
             asked = [*c["turns"]] or [next((r["id"] for r in reversed(c["replies"]) if r["by"] == OWNER), c["id"])]
             for mid in asked:

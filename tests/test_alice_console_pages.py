@@ -71,6 +71,15 @@ def test_a_page_from_beginning_to_end(world):
     assert world.c.get(URL).json()["pages"][0]["waiting"] == 1
 
 
+def test_the_agents_own_name(world):
+    world.pages.create("Garden", "Beds.")
+    assert world.c.get(URL).json()["agent"] == "Alice"
+    (world.mind / "personae.yml").write_text("agent:\n  name: Juno\nuser:\n  name: Robin\n")
+    assert world.c.get(URL).json()["agent"] == world.c.get(f"{URL}/garden").json()["agent"] == "Juno"
+    (world.mind / "personae.yml").write_text("agent: [")
+    assert world.c.get(URL).json()["agent"] == "Alice"
+
+
 def test_what_makes_no_sense_is_refused(world):
     world.pages.create("Garden", "Beds.")
     for what, body, code in [
