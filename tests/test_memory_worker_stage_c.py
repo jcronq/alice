@@ -107,6 +107,16 @@ def test_trigger_quiet_when_all_clear():
     )
 
 
+def test_a_link_by_slug_or_alias_is_not_broken(mind: pathlib.Path):
+    _write_note(mind, "archive/2026-01-02-long-name.md", title="Long", extra_fm={"slug": "short-name", "aliases": "[Other Name, third]"})
+    (mind / "cortex-memory" / "plan.canvas").write_text("{}", encoding="utf-8")
+    _write_note(
+        mind, "research/a.md", title="A",
+        body="[[short-name]] [[2026-01-02-long-name]] [[other name]] [[Third|x]] [[plan.canvas]] [[plan]] [[never-written]]",
+    )
+    assert stage_c.compute_state(mind).broken_wikilinks == 1
+
+
 # ---------- atomize ----------
 
 
