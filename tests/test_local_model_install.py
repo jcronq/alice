@@ -326,6 +326,15 @@ def test_only_ones_own_model_and_again(installer) -> None:
         assert not installer.calls.exists() and len(server.messages) == 1
 
 
+def test_broken_off_before_the_question_about_an_account(installer) -> None:
+    with Server() as server:
+        first = installer("y", server.url, "1", "", "y", proxy=server.url)           # closed at the account
+        assert "GOES-ON" not in first.stdout
+        again = installer("", "Robin", proxy=server.url)
+    assert "GOES-ON" in again.stdout and "No account needed" in again.stdout, again.stdout + again.stderr
+    assert value(installer.env, "ALICE_AUTH_MODE") == "local"
+
+
 def test_beside_an_account(installer) -> None:
     with Server() as server:
         done = installer("y", server.url, "1", "", "y", "1", "sk-ant-oat01-made-up", "Robin", proxy=server.url)

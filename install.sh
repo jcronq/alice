@@ -532,16 +532,20 @@ elif [ "$NEW_INSTALL" = 1 ] && [ -z "$oauth_in_env$api_base_in_env$api_key_in_en
         elif set_up_local_model; then
             read_env_again
             ok "Alice can use your model"
-            info "It can do everything: then she needs no account. Or you add a Claude or"
-            info "ChatGPT account: then she talks with that, and yours does small jobs and,"
-            info "if you switch it on, her thinking by herself."
-            if ! confirm "Add an account as well?" "n"; then
-                write_var_to_env "ALICE_AUTH_MODE" "local"
-                pi_mode_in_env=local
-            fi
         else
             info "Going on without a model of your own."
         fi
+    fi
+fi
+
+# Also if the last run was broken off before this question.
+if [ "${ALICE_LOCAL_MODEL:-}" = on ] && [ -z "$oauth_in_env$api_base_in_env$api_key_in_env$pi_mode_in_env" ]; then
+    info "Your model can do everything: then she needs no account. Or you add a Claude"
+    info "or ChatGPT account: then she talks with that, and yours does small jobs and,"
+    info "if you switch it on, her thinking by herself."
+    if ! confirm "Add an account as well?" "n"; then
+        write_var_to_env "ALICE_AUTH_MODE" "local"
+        pi_mode_in_env=local
     fi
 fi
 
