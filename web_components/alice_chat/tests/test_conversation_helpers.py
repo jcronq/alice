@@ -48,15 +48,20 @@ out.db = [Math.round(ux.frameDb(new Float32Array(100).fill(0.1))), ux.frameDb(ne
 
 // Spectral flatness: harmonic speech-like frames vs broadband noise / clatter.
 const R = 48000; let seed = 7; const rnd = () => { seed = (seed * 16807) %% 2147483647; return seed / 2147483647 * 2 - 1; };
-const vowel = (f0, n = 2048, ph = 0) => Float32Array.from({length: n}, (_, i) => {
-  let y = 0; const t = (i + ph) / R;
+// The overtones of a voice, [frequency, loudness]: once per frame, not per sample (that took most of this script's time).
+const overtones = (f0) => {
+  const all = [];
   for (let k = 1; k * f0 < 4000; k++) {
     const f = k * f0;
-    const g = Math.exp(-((f - 700) ** 2) / 45000) + 0.5 * Math.exp(-((f - 1200) ** 2) / 80000) + 0.05 / k;
-    y += g * Math.sin(2 * Math.PI * f * t);
+    all.push([f, Math.exp(-((f - 700) ** 2) / 45000) + 0.5 * Math.exp(-((f - 1200) ** 2) / 80000) + 0.05 / k]);
   }
-  return 0.1 * y;
-});
+  return all;
+};
+const voiceAt = (tones, t) => { let y = 0; for (const [f, g] of tones) y += g * Math.sin(2 * Math.PI * f * t); return y; };
+const vowel = (f0, n = 2048, ph = 0) => {
+  const tones = overtones(f0);
+  return Float32Array.from({length: n}, (_, i) => 0.1 * voiceAt(tones, (i + ph) / R));
+};
 const white = (n = 2048, a = 0.1) => Float32Array.from({length: n}, () => rnd() * a);
 const clatter = (n = 2048) => Float32Array.from({length: n}, (_, i) => rnd() * 0.3 * Math.exp(-i / 600));
 out.flat = {male: ux.frameFlatness(vowel(110), R), female: ux.frameFlatness(vowel(210), R),
@@ -116,12 +121,8 @@ function room({kind = "pink", seed = 3, total = 400, swing = 8, jitter = 4, agc 
     if (sp) {
       const sa = Math.pow(10, (speechDb + agcDb) / 20) * 1.4, f0 = 120 + 15 * Math.sin(f / 5);
       const env = 0.18 + 0.82 * Math.abs(Math.sin(Math.PI * 4 * t));     // syllables, ~4 Hz
-      for (let i = 0; i < 2048; i++) {
-        const tt = (ph + i) / R; let y = 0;
-        for (let k = 1; k * f0 < 4000; k++) { const fr = k * f0;
-          y += (Math.exp(-((fr - 700) ** 2) / 45000) + 0.5 * Math.exp(-((fr - 1200) ** 2) / 80000) + 0.05 / k) * Math.sin(2 * Math.PI * fr * tt); }
-        c[i] += sa * env * y;
-      }
+      const tones = overtones(f0);
+      for (let i = 0; i < 2048; i++) c[i] += sa * env * voiceAt(tones, (ph + i) / R);
     }
     if (breath && f >= breath.from && f < (breath.to || total)) {
       // a breath every 1/rate s: soft raised-cosine in/out, ~60%% of the cycle
@@ -201,7 +202,7 @@ console.log(JSON.stringify(out));
 def _run() -> dict:
     mod = json.dumps((SRC / "chat-helpers.js").as_uri())
     r = subprocess.run(["node", "--input-type=module", "-e", SCRIPT % {"mod": mod}],
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True, timeout=120)    # seconds of arithmetic; a busy machine takes several times that
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 
