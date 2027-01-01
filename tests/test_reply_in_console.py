@@ -50,7 +50,25 @@ async def test_somebody_elses_thread_gets_theirs(cfg, monkeypatch, tmp_path) -> 
 async def test_a_thought_of_her_own_still_has_nobody_to_reply_to(cfg, monkeypatch, tmp_path) -> None:
     d, status, _, _ = _setup(cfg, monkeypatch, tmp_path, on=False)
     await _turn(d, monkeypatch, _surface(tmp_path), "in the chat")
-    assert d._current_chat_thread is None
+    assert d._current_chat is None
     with pytest.raises(RuntimeError, match="no inbound channel"):
         await d._send_message(SELF_RECIPIENT, "x")
     assert len(_rows(status / ".chat.jsonl")) == 1
+
+
+@pytest.mark.asyncio
+async def test_that_no_answer_comes_is_said_once_for_a_message(cfg, monkeypatch, tmp_path) -> None:
+    """A message that couldn't be answered is tried three times."""
+    d, status, _, _ = _setup(cfg, monkeypatch, tmp_path, on=False)
+
+    async def run(_prompt, **_kw):
+        await d._notify_turn_aborted("I can't reach the model", owner_only=True)
+
+    monkeypatch.setattr(d, "_run_turn", run)
+    for _ in range(3):
+        await _dispatch.handle_surface(d, SimpleNamespace(path=_surface(tmp_path)))
+    assert len(_rows(status / ".chat.jsonl")) == 1
+    later = _surface(tmp_path)
+    later.write_text(later.read_text().replace(_MSG_AT, "2027-01-01T12:00:00-05:00"))
+    await _dispatch.handle_surface(d, SimpleNamespace(path=later))
+    assert len(_rows(status / ".chat.jsonl")) == 2

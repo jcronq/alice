@@ -27,6 +27,10 @@ features, and the first one when an update needs real work from you.
 
 ### Fixed
 
+- **On ChatGPT or a model of your own, an answer no longer gets lost in the app or comes twice.** Alice sometimes used a tool
+  that didn't reach the app, and you saw no answer, or she sent the same message again because she was told it hadn't gone out.
+- **The app says when the model can't be reached** or your ChatGPT allowance is used up. Before, the question just stayed
+  unanswered there.
 - **Text you select in the chat stays selected** while Alice goes on writing, and when her finished answer takes the place of the
   one being written.
 - **A tap on a picture in a task opens the picture.** It used to take you to the chat. Pictures that didn't show in tasks
