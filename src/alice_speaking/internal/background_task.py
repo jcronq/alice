@@ -108,6 +108,8 @@ class BackgroundTaskCompleteEvent:
     unnoted: bool = False
     #: Who reads what comes of it (:mod:`..retrieval.readers`). ``None``: not told, so by ``noted``.
     readers: Optional[tuple[str, ...]] = None
+    #: The effort level its brief named (``core.effort.Level.name``), if any.
+    effort: Optional[str] = None
 
 
 def job_to_json(event: BackgroundTaskCompleteEvent) -> dict[str, Any]:

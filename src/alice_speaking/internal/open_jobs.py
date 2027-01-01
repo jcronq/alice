@@ -113,7 +113,7 @@ class OpenJobs:
             groups.setdefault(json.dumps(whose, sort_keys=True, default=str), []).append(job)
         return [
             dataclasses.replace(
-                group[0].event, kind=CUT_OFF, is_error=True, item_slug=None, stage=None, started_at="",
+                group[0].event, kind=CUT_OFF, is_error=True, item_slug=None, stage=None, started_at="", effort=None,
                 handle=", ".join(j.event.handle for j in group),
                 # A private one keeps its neutral name: other code knows it by that.
                 description=group[0].event.description if len(group) == 1 or group[0].brief is None else "jobs cut off by a restart",
@@ -150,7 +150,7 @@ class OpenJobs:
 
 
 #: The fields of an event that differ from job to job, and don't say whom it is for.
-_OF_ONE_JOB = {"handle", "description", "result_text", "is_error", "item_slug", "stage", "started_at", "kind"}
+_OF_ONE_JOB = {"handle", "description", "result_text", "is_error", "item_slug", "stage", "started_at", "kind", "effort"}
 
 
 def _write(path: pathlib.Path, text: str) -> None:

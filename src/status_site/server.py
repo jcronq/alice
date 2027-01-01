@@ -86,7 +86,7 @@ Anything else is a 404: dotfiles (``.replies.jsonl``, ``.item-state.json``, ``.c
 
 from __future__ import annotations
 
-from core import secret_net as _secret_net
+from core import effort as _effort, secret_net as _secret_net
 from core.forge_repos import primary_repo as _primary_repo, unless_unset as _unless_unset
 import base64
 import binascii
@@ -2054,7 +2054,9 @@ def render_surface(
     # first body line so Alice sees it before any other content. Her
     # own internal guess is suppressed when this line is present
     # (precedence rule: Jason > Alice). We omit the line entirely when
-    # effort is unset so absence stays unambiguous.
+    # effort is unset so absence stays unambiguous. Speaking's daemon reads
+    # the line too (``_dispatch.picked_effort``): a worker she starts in that
+    # turn gets this level if her brief names none.
     effort_line = f"effort={effort}\n\n" if effort else ""
     return f"""---
 priority: action
@@ -2084,6 +2086,20 @@ Attachments (Read them; stored privately, not served):
 ---
 {SPEAKING_FOOTER.format(url=cfg.page_url(), tid=tid)}
 """
+
+
+def _drop_reply_surface(cfg: Config, item: str, doc: str) -> None:
+    """Give Alice a turn about a message on an item."""
+    cfg.surface_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-reply-{slugify(item, 40) or 'item'}.md"
+    tmp = cfg.surface_dir / f".tmp-reply-{os.getpid()}-{time.time_ns()}"
+    tmp.write_text(doc)
+    dest = cfg.surface_dir / fname
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = cfg.surface_dir / fname.replace(".md", f"-{n}.md")
+    os.rename(tmp, dest)
 
 
 def handle_reply(cfg: Config, d: dict) -> dict:
@@ -2135,16 +2151,7 @@ def handle_reply(cfg: Config, d: dict) -> dict:
             files=files,
             effort=effort_level,
         )
-        cfg.surface_dir.mkdir(parents=True, exist_ok=True)
-        fname = f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-status-reply-{slugify(item, 40) or 'item'}.md"
-        tmp = cfg.surface_dir / f".tmp-reply-{os.getpid()}-{time.time_ns()}"
-        tmp.write_text(doc)
-        dest = cfg.surface_dir / fname
-        n = 1
-        while dest.exists():
-            n += 1
-            dest = cfg.surface_dir / fname.replace(".md", f"-{n}.md")
-        os.rename(tmp, dest)
+        _drop_reply_surface(cfg, item, doc)
 
         with open(cfg.reply_log, "a") as f:
             f.write(
@@ -4568,7 +4575,7 @@ WOY_STEER_MAX = 2000
 # wins on load. Empty / missing / unknown level clears the item back
 # to "unset" (no header line emitted to Alice — absence means she can
 # guess).
-WOY_EFFORT_LEVELS = ("spike", "prototype", "solid", "autonomous")
+WOY_EFFORT_LEVELS = tuple(level.key for level in _effort.LEVELS)
 WOY_EFFORT_FILE = ".woy-effort.jsonl"
 # Defensive bound for the on-disk log read per request. Each slug keeps
 # only its newest entry in memory, so the cap just limits the IO size.
@@ -5985,10 +5992,10 @@ TODO_MESSAGE_MAX_TEXT = MAX_TEXT
 TODO_MESSAGE_ID_MAX = 128
 # Legal effort body values. ``null`` clears the slug (matches
 # ``shared/src/effort.ts``'s ``SetEffortBody``).
-TODO_EFFORT_LEVELS = {1, 2, 3, 4}
+TODO_EFFORT_LEVELS = {level.number for level in _effort.LEVELS}
 # Level → word label so the existing ``.woy-effort.jsonl`` schema
 # (which stores words) stays the single source of truth.
-_EFFORT_LEVEL_TO_WORD = {1: "spike", 2: "prototype", 3: "solid", 4: "autonomous"}
+_EFFORT_LEVEL_TO_WORD = {level.number: level.key for level in _effort.LEVELS}
 TODO_RESOLUTIONS = ("resolved", "dismissed")
 
 
@@ -6037,21 +6044,26 @@ def _publish_todo_event(cfg: Config, ev: dict) -> None:
         print(f"status_site: todo event publish failed: {e!r}", flush=True)
 
 
-def build_todo_for(cfg: Config, record: dict) -> dict:
-    """Build the Todo dict for one ask record (used by upsert events)."""
-    tid = str(record.get("id") or "")
-    thread = _read_thread(cfg, tid)
+def _picked_effort(cfg: Config, record: dict) -> str | None:
+    """The effort level picked for an ask."""
     # The effort ledger keys on the WoY slug, which equals the ask id
     # for Phase 2 records (the frontend addresses them by id). Fall
     # back to the title slug when the ledger doesn't know the id (so
     # Phase 1 records still match).
     effort_map = read_woy_effort(cfg.status_dir)
-    raw = effort_map.get(tid)
+    raw = effort_map.get(str(record.get("id") or ""))
     if raw is None:
         title_slug = safe_slug(_todos.title_and_excerpt(str(record.get("text") or ""))[0])
         if title_slug:
             raw = effort_map.get(title_slug)
-    effort = _todos.effort_level(raw)
+    return raw
+
+
+def build_todo_for(cfg: Config, record: dict) -> dict:
+    """Build the Todo dict for one ask record (used by upsert events)."""
+    tid = str(record.get("id") or "")
+    thread = _read_thread(cfg, tid)
+    effort = _todos.effort_level(_picked_effort(cfg, record))
     effort_by = "user" if effort is not None else None
     return _todos.build_todo(
         record, thread=thread, effort=effort, effort_by=effort_by
@@ -6158,15 +6170,17 @@ def handle_todo_messages(
     Body: ``{key, text, messageId?, images?}``. Appends to the
     per-thread file and fires a ``thread.message`` event. Idempotent
     per ``messageId`` — a duplicate id is a no-op (same recent write
-    count, same response). Images are accepted in the body for schema
-    completeness; the stub doesn't persist them (the real Claude
-    backend lives in a separate slice).
+    count, same response). Alice gets a turn about it, as with
+    ``/api/reply``, with the effort level picked for the item. Images are
+    accepted in the body for schema completeness, but not kept.
     """
     if not isinstance(body, dict):
         raise ReplyError(400, "bad json")
     if not hmac.compare_digest(str(body.get("key", "")).encode(), cfg.key.encode()):
         raise ReplyError(403, "bad key")
-    text = str(body.get("text") or "").strip()[:TODO_MESSAGE_MAX_TEXT]
+    net = _secret_net.enabled(cfg.settings_dir)
+    text = str(body.get("text") or "").strip()
+    text = (_secret_net.clean(text) if net else text)[:TODO_MESSAGE_MAX_TEXT]
     message_id = str(body.get("messageId") or "").strip()[:TODO_MESSAGE_MAX_TEXT]
     images_raw = body.get("images") or []
     if images_raw and not isinstance(images_raw, list):
@@ -6200,6 +6214,14 @@ def handle_todo_messages(
         asks_file = _asks_path(cfg.status_dir)
         records = _read_asks(asks_file)
         ask = _find_ask(records, todo_id)
+        if ask is not None:
+            item = (_todos.title_and_excerpt(str(ask.get("text") or ""))[0] or todo_id)[:MAX_ITEM]
+            doc = render_surface(
+                cfg, item=item, tid=todo_id, page="index",
+                text=_with_note(text, _secret_note(cfg, text, []) if net else ""),
+                prior=existing[-12:], files=[], effort=_picked_effort(cfg, ask),
+            )
+            _drop_reply_surface(cfg, item, doc)
 
     # Fan ``thread.message`` + a ``todo.upsert`` so clients that
     # don't track thread state still see ``messageCount`` tick up.

@@ -225,6 +225,9 @@ in this repo: it is public.
 ## Where things live
 
 - Worker-report contract — `src/alice_speaking/worker_report.py`
+- The four effort levels (Spike, Prototype, Solid, Autonomous) and what a
+  worker is told at each — `src/core/effort.py`; a brief names one on a line
+  of its own, `Effort: Solid`
 - Sub-agent dispatch (bg-task flow) —
   `src/alice_speaking/daemon.py::_dispatch_subagent` +
   `src/alice_speaking/_dispatch.py::handle_background_task_complete`

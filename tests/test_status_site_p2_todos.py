@@ -367,6 +367,10 @@ def test_post_messages_appends_and_fires_thread_message(cfg, subscribe):
     assert resp["ok"] is True
     assert resp["messageId"] == "msg-aaa"
 
+    # Alice gets a turn about it.
+    (surface,) = cfg.surface_dir.glob("*-status-reply-*.md")
+    assert "actually yes" in surface.read_text() and "\nthread: m1\n" in surface.read_text()
+
     # Thread file has the message.
     thread = read_threads(cfg).get("m1") or []
     assert len(thread) == 1
@@ -380,6 +384,16 @@ def test_post_messages_appends_and_fires_thread_message(cfg, subscribe):
     assert tm["todoId"] == "m1"
     assert tm["message"]["role"] == "user"
     assert tm["message"]["text"] == "actually yes"
+
+
+def test_post_messages_carries_the_picked_effort(cfg):
+    from alice_speaking._dispatch import picked_effort
+
+    _write_ask(cfg, {"id": "e1", "text": "ping", "created": "2026-11-20T00:00:00+00:00", "resolved": False})
+    handle_todo_effort(cfg, "e1", {"key": KEY, "effort": 3})
+    handle_todo_messages(cfg, "e1", {"key": KEY, "text": "go ahead", "messageId": "m"})
+    (surface,) = cfg.surface_dir.glob("*-status-reply-*.md")
+    assert picked_effort(surface.read_text()).name == "Solid"
 
 
 def test_post_messages_idempotent_on_messageId(cfg, subscribe):
@@ -402,6 +416,7 @@ def test_post_messages_idempotent_on_messageId(cfg, subscribe):
     assert resp.get("deduped") is True
     thread = read_threads(cfg).get("dup") or []
     assert len(thread) == 1  # not double-written
+    assert len(list(cfg.surface_dir.glob("*-status-reply-*.md"))) == 1
     # No event emitted on dedup.
     assert drain() == []
 
