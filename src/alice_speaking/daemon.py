@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from .transports.discord import DiscordTransport
     from .transports.gmail import GmailTransport
 
+from core import effort as effort_module
 from core.config.auth import ensure_auth_env
 from core.config.model_aliases import CLAUDE_BACKENDS, resolve_model
 from core.kernel import KernelSpec, make_kernel
@@ -524,6 +525,8 @@ class SpeakingDaemon:
         # True while the current turn may see private vault notes (its
         # builder passed a ``cue_query``). Background jobs inherit it.
         self._turn_may_look_up: bool = False
+        # The effort level picked on the status page for what this turn is about.
+        self._turn_effort: Optional[effort_module.Level] = None
         # The same for ``search_notes``, which also needs a known voice.
         self._turn_may_search: bool = False
         # Who reads or hears the current turn's reply (soul pages), as the
@@ -2858,13 +2861,19 @@ class SpeakingDaemon:
                 }
             }
 
+        named = effort_module.named_in(prompt) or getattr(self, "_turn_effort", None)
+        level = (
+            f"Effort: {named.name}. " if named is not None
+            else f"The brief names no effort level: if it builds something, it works at {effort_module.DEFAULT.name}. "
+            "A line such as \"Effort: Solid\" in the brief sets another. "
+        )
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
                 "permissionDecisionReason": (
                     f"Task intercepted — sub-agent dispatched as "
-                    f"{handle} ({description!r}). It runs in the "
+                    f"{handle} ({description!r}). {level}It runs in the "
                     f"background; your parent turn is NOT blocked. "
                     f"You'll receive a fresh inbound turn with the "
                     f"result on the originating channel when it "
@@ -3185,6 +3194,10 @@ class SpeakingDaemon:
         correlate "this finish → that earlier promise."
         """
         handle = f"bg-{uuid.uuid4().hex[:12]}"
+        effort = effort_module.named_in(instructions)
+        if effort is None and (effort := getattr(self, "_turn_effort", None)) is not None:
+            # Into the brief itself: after a restart that is all that is left of it.
+            instructions = f"Effort: {effort.name}\n\n{instructions}"
         channel = self._current_reply_channel
         may_look_up = getattr(self, "_turn_may_look_up", False)
         may_search = getattr(self, "_turn_may_search", False)
@@ -3400,6 +3413,7 @@ class SpeakingDaemon:
             noted=noted,
             unnoted=unnoted,
             readers=readers,
+            effort=effort.name if effort is not None else None,
         )
         open_jobs = getattr(self, "_open_jobs", None)
         if open_jobs is not None:

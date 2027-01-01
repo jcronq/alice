@@ -116,6 +116,7 @@ def idle_turn_state() -> dict[str, Any]:
         "_turn_may_search": False,
         "_turn_began_with": None,
         "_turn_audience": None,
+        "_turn_effort": None,
         "_turn_other": None,
         "_turn_last_outbound": None,
         "_turn_reacted_ts": None,

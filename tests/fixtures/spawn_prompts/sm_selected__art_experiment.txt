@@ -10,7 +10,17 @@ Example issue body that the worker reads.
 
 Your task: produce the research note described above. Read prior art in the vault, write the note with proper frontmatter and wikilinks, then post the SM transition comment when finished.
 
-Effort: MEDIUM (ship + verify). Build to spec, add tests covering the spec's test plan, run the targeted suite, open the PR, and verify the CI delta before self-merging.
+Effort: Prototype, of Spike, Prototype, Solid and Autonomous: how deep you dig and how much you check before you write your note.
+
+At every level:
+- What the brief says on one of these points goes before the level's rule, but never before these four.
+- Nothing that is running for real is changed without isolation: work in a copy of your own. Restart, deploy or
+  reconfigure something live only if the brief asks for exactly that.
+- Deleting what you didn't make, publishing, sending, spending, and whatever else is hard to undo or leaves this
+  machine needs a yes: from the brief, or ask for it in your report. A branch or pull request of your own is fine.
+- Honest evidence: say what you ran and saw in this run, with numbers, and what you didn't check. A lower level
+  claims less; it doesn't claim more than it has. If you can't start a fresh agent, say that the review is missing.
+- Never raise the level yourself. If the task is larger than its level, do what fits, say so, and recommend one.
 
 ## Constraint: write-research-note-under-vault
 Produce a research note at ``~/alice-mind/cortex-memory/research/<date>-<slug>.md`` with YAML frontmatter. For ``art:experiment`` tasks the frontmatter must carry ``hypothesis``, ``null``, and ``verdict`` keys.

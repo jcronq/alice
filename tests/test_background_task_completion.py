@@ -200,7 +200,7 @@ class _CfgWithMindDir:
 
 def _ok_report_json() -> str:
     return (
-        '{"kind":"code","branch":"feat/x",'
+        '{"kind":"code","effort":"Solid","branch":"feat/x",'
         '"commit_sha":"0123456789abcdef0123456789abcdef01234567",'
         '"pr_url":"https://github.com/jcronq/alice/pull/999",'
         '"baseline_suite":{"passed":10,"failed":0,"errors":0,"skipped":0},'
@@ -232,6 +232,20 @@ def test_well_formed_report_does_not_emit_pending_verify(tmp_path) -> None:
         else []
     )
     assert pending_md == []
+
+
+def test_the_turn_hears_which_effort_level_it_was(tmp_path) -> None:
+    def told(**event) -> str:
+        ctx = _StubCtx()
+        ctx.cfg = _CfgWithMindDir(tmp_path)
+        asyncio.run(handle_background_task_complete(ctx, _make_event(**event)))
+        return ctx.run_turn_calls[0]["prompt"]
+
+    done = f"Summary.\n\n```json\n{_ok_report_json()}\n```"
+    assert "Effort: Solid.\n\nSummary." in told(result_text=done, effort="Solid")
+    assert "Effort: Solid, but the brief said Spike." in told(result_text=done, effort="Spike")
+    assert "the brief named none" in told(result_text=done)
+    assert "Effort:" not in told(kind="command")
 
 
 def test_missing_report_writes_pending_verify_note(tmp_path) -> None:

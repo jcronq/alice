@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Mapping, Optional, Sequence, TypedDict
 
+from core import effort as _effort
 from status_site.sources.common import (
     ask_details_markdown,
     ask_link,
@@ -46,12 +47,7 @@ TodoStatus = Literal[
 # the on-disk ``.woy-effort.jsonl`` ledger (which stores the UI's word
 # labels, e.g. ``"solid"``) can be lifted into the frontend's numeric
 # shape.
-EFFORT_WORD_TO_LEVEL: Mapping[str, int] = {
-    "spike": 1,
-    "prototype": 2,
-    "solid": 3,
-    "autonomous": 4,
-}
+EFFORT_WORD_TO_LEVEL: Mapping[str, int] = {level.key: level.number for level in _effort.LEVELS}
 
 
 class LastMessage(TypedDict, total=False):

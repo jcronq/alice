@@ -2384,10 +2384,10 @@ function TimelineDots({slug, refreshKey}) {
 // to segments 0/1/2/3 — and the levels must match the server-side
 // ``WOY_EFFORT_LEVELS`` tuple exactly.
 const EFFORT_SEGMENTS = [
-  {level: "spike", label: "Spike", title: "Spike — quickest; one-off probe"},
-  {level: "prototype", label: "Prototype", title: "Prototype — happy path, no polish"},
-  {level: "solid", label: "Solid", title: "Solid — tested, reviewed, shippable"},
-  {level: "autonomous", label: "Autonomous", title: "Autonomous — full gate, self-merged"},
+  {level: "spike", label: "Spike", title: "Spike: Find out whether the idea works."},
+  {level: "prototype", label: "Prototype", title: "Prototype: A draft people can use."},
+  {level: "solid", label: "Solid", title: "Solid: Finished work, ready to merge."},
+  {level: "autonomous", label: "Autonomous", title: "Autonomous: Built properly from start to end, without further questions."},
 ];
 
 // Slice-2 (#881 follow-up): inline-expand card for a Waiting-on-you
@@ -4628,17 +4628,14 @@ function HistoryRoot({itemId}) {
 //   POST /api/todos/<id>/reopen
 // A failed POST rolls the optimistic UI back in-place so a half-landed
 // backend doesn't strand a user with phantom state.
+// Names and texts as in ``core/effort.py`` (tests/test_effort_levels.py compares them).
 const EFFORT_SCALE = [
-  {level: 1, name: "Spike",
-   summary: "Spike: Does the idea work. Reviews: none, lead spot-checks; fix rounds: only what breaks the demo; integrate: branch only."},
-  {level: 2, name: "Prototype",
-   summary: "Prototype: Usable demo. Reviews: one Sonnet pass, blockers only; fix rounds: 1; integrate: branch or draft."},
-  {level: 3, name: "Solid",
-   summary: "Solid: Mergeable feature. Reviews: Sonnet lenses per package; fix rounds: up to 3; integrate: merge when green (idle)."},
-  {level: 4, name: "Autonomous",
-   summary: "Autonomous: Build it properly, unattended. Reviews: lenses + Opus final gate; fix rounds: up to 4 + leftovers filed; integrate: merge + docs + lessons."},
+  {level: 1, name: "Spike", summary: "Find out whether the idea works."},
+  {level: 2, name: "Prototype", summary: "A draft people can use."},
+  {level: 3, name: "Solid", summary: "Finished work, ready to merge."},
+  {level: 4, name: "Autonomous", summary: "Built properly from start to end, without further questions."},
 ];
-const EFFORT_UNSET_HINT = "Not set. Claude guesses for small asks (and says so) and asks for big ones.";
+const EFFORT_UNSET_HINT = "Not set. Alice picks one or asks; without one, building is a Prototype.";
 
 // Expanded rows survive remounting (section move, tab switch): the
 // open set is module-level so component-local state can seed from it.
@@ -4648,7 +4645,7 @@ function _todoPost(path, body) {
   return fetch(path, {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: JSON.stringify({...body, key: KEY}),
   });
 }
 function _todoBase(id) { return "/api/todos/" + encodeURIComponent(id); }

@@ -130,6 +130,7 @@ def test_parse_worker_report_tolerates_trailing_whitespace() -> None:
 def _ok_code_report() -> dict:
     return {
         "kind": "code",
+        "effort": "Solid",
         "branch": "feat/x",
         "commit_sha": "a" * 40,
         "pr_url": "https://github.com/jcronq/alice/pull/999",
@@ -218,6 +219,7 @@ def test_validate_worker_report_allows_null_baseline_for_tactical_diff() -> None
 def _host_only_config_report(live_verified: str) -> dict:
     return {
         "kind": "config",
+        "effort": "Solid",
         "branch": None,
         "commit_sha": None,
         "pr_url": None,

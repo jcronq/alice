@@ -37,6 +37,7 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
+from core import effort
 from core.note_fields import NOBODY_KNOWS, NoteFields
 
 
@@ -62,6 +63,12 @@ note at the end of your report flagging the gap and proceed with
 best judgement.
 
 ## Baseline counts
+
+These two paragraphs are for the levels Solid and Autonomous (your
+level is under "Effort level" below). At Spike and Prototype the tests
+your level asks for are enough: put their counts, and what you tried
+yourself, into `live_verified`, and set `baseline_suite` and
+`full_suite_after` to null unless you ran the whole suite.
 
 Before changing code, run the test suite and record the pass / fail
 / errors / skipped counts as `baseline_suite` in the REQUIRED-REPORT
@@ -123,6 +130,7 @@ it. Non-code tasks (research, config-only) can omit `commit_sha` /
 ```json
 {{
   "kind": "code",
+  "effort": "Solid",
   "branch": "feat/example-branch",
   "commit_sha": "0123456789abcdef...",
   "pr_url": "https://github.com/jcronq/alice/pull/123",
@@ -139,10 +147,13 @@ it. Non-code tasks (research, config-only) can omit `commit_sha` /
 }}
 ```
 
-Allowed `kind` values: `code` (required: `commit_sha`,
-`full_suite_after`), `config` (required: `commit_sha`,
-`full_suite_after`), `research` (no `commit_sha` / suite counts
+Allowed `kind` values: `code` (required: `effort`, `commit_sha`, and
+from Solid on `full_suite_after`), `config` (the same
+without `effort`), `research` (no `commit_sha` / suite counts
 required — `live_verified` points to the vault path you wrote).
+
+`effort` is the level you worked at: Spike, Prototype, Solid or
+Autonomous; "none" if you only looked something up.
 
 If a required field genuinely does not apply, write `null` and
 explain in `lessons`. Do NOT invent values — the parent turn checks
@@ -156,8 +167,9 @@ synthesised.
 
 
 def wrap_instructions(instructions: str) -> str:
-    """Prepend :data:`WORKER_REPORT_PREAMBLE` to the caller-supplied
-    sub-agent instructions.
+    """Prepend :data:`WORKER_REPORT_PREAMBLE` and the rules of the effort
+    level the instructions name (:mod:`core.effort`) to the
+    caller-supplied sub-agent instructions.
 
     The preamble is deliberately prepended (not appended) so the
     worker reads the protocol before it reads the task. Idempotent on
@@ -167,7 +179,22 @@ def wrap_instructions(instructions: str) -> str:
     text = instructions or ""
     if WORKER_REPORT_PREAMBLE in text:
         return text
-    return f"{WORKER_REPORT_PREAMBLE}\n\n---\n\n{text}"
+    rules = effort.rules_for(effort.named_in(text))
+    return f"{WORKER_REPORT_PREAMBLE}\n\n{rules}\n\n---\n\n{text}"
+
+
+def effort_line(asked: Optional[effort.Level], report: Optional[dict[str, Any]]) -> str:
+    """For the completion message: the level a worker had, by its brief and by its report."""
+    said = effort.in_report((report or {}).get("effort"))
+    if asked is None:
+        if said is None:
+            return "Effort: no level named."
+        return f"Effort: {said.name}, assumed by the worker: the brief named none."
+    if said is None:
+        return f"Effort: {asked.name}, as briefed. Its report names none."
+    if said is not asked:
+        return f"Effort: {said.name}, but the brief said {asked.name}."
+    return f"Effort: {asked.name}."
 
 
 # ---------------------------------------------------------------------------
@@ -260,7 +287,7 @@ _LIVE_VERIFIED_MIN_CHARS = 20
 _SUITE_SUBFIELDS: tuple[str, ...] = ("passed", "failed", "errors", "skipped")
 
 
-def validate_worker_report(report: dict[str, Any]) -> list[str]:
+def validate_worker_report(report: dict[str, Any], *, asked: Optional[effort.Level] = None) -> list[str]:
     """Return a list of human-readable validation issues against
     :func:`parse_worker_report`'s output. Empty list == report is
     acceptable for its declared ``kind``.
@@ -277,6 +304,10 @@ def validate_worker_report(report: dict[str, Any]) -> list[str]:
     is accepted on the grounds that host-only config work has no
     git + no test suite to point at. See the
     ``_CONFIG_LIVE_VERIFIED_SUBSTITUTE`` block above.
+
+    ``asked``: the effort level the brief named. Below Solid no full
+    suite is asked for, so there such a ``live_verified`` stands in for
+    it. The higher of ``asked`` and the report's own level counts.
     """
     issues: list[str] = []
     kind = report.get("kind")
@@ -299,8 +330,19 @@ def validate_worker_report(report: dict[str, Any]) -> list[str]:
         and len(live_verified_text) >= _LIVE_VERIFIED_MIN_CHARS
     )
 
+    levels = [x for x in (asked, effort.in_report(report.get("effort"))) if x is not None]
+    if not levels and kind == "code":
+        issues.append("effort is required for kind='code': the level it was built at")
+    no_suite_needed = (
+        bool(levels)
+        and max(x.number for x in levels) < effort.SOLID.number
+        and len(live_verified_text) >= _LIVE_VERIFIED_MIN_CHARS
+    )
+
     for field in required:
         value = report.get(field)
+        if value is None and field == "full_suite_after" and no_suite_needed:
+            continue
         if value in (None, "", [], {}):
             if (
                 config_substitute_active

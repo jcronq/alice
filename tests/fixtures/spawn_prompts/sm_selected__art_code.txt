@@ -10,7 +10,17 @@ Example issue body that the worker reads.
 
 Your task: produce a concise design doc for the issue above. Read the referenced code with Read / Grep / Glob, write the design note to ``~/alice-mind/cortex-memory/designs/<date>-issue<N>-<slug>.md`` with YAML frontmatter, and post exactly one audit comment on the issue: ``[SM] design-ready note=[[<slug>]]``. Do NOT open a PR, do NOT create a branch, do NOT edit source files. The build phase is a separate worker that reads your design note.
 
-Effort: MEDIUM (ship + verify). Build to spec, add tests covering the spec's test plan, run the targeted suite, open the PR, and verify the CI delta before self-merging.
+Effort: Prototype, of Spike, Prototype, Solid and Autonomous: how deep you dig and how much you check before you write your note.
+
+At every level:
+- What the brief says on one of these points goes before the level's rule, but never before these four.
+- Nothing that is running for real is changed without isolation: work in a copy of your own. Restart, deploy or
+  reconfigure something live only if the brief asks for exactly that.
+- Deleting what you didn't make, publishing, sending, spending, and whatever else is hard to undo or leaves this
+  machine needs a yes: from the brief, or ask for it in your report. A branch or pull request of your own is fine.
+- Honest evidence: say what you ran and saw in this run, with numbers, and what you didn't check. A lower level
+  claims less; it doesn't claim more than it has. If you can't start a fresh agent, say that the review is missing.
+- Never raise the level yourself. If the task is larger than its level, do what fits, say so, and recommend one.
 
 ## Constraint: read-project-profile-first
 Before starting, read ``PROJECT_PROFILE.md`` at the top of the repo you're working in. It tells you how to run tests, where the daemon lives, how to deploy, and which invariants are non-negotiable.

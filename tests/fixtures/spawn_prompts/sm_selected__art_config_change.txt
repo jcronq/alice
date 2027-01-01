@@ -10,7 +10,24 @@ Example issue body that the worker reads.
 
 Your task: implement the change described above. Read the relevant code first, write a focused diff, run tests, and open a PR.
 
-Effort: MEDIUM (ship + verify). Build to spec, add tests covering the spec's test plan, run the targeted suite, open the PR, and verify the CI delta before self-merging.
+Effort: Prototype. Build it to spec and verify it.
+- Design: a plan of a few lines.
+- Tests: what the spec's test plan asks for, and the targeted suite.
+- Review: none of your own; a reviewer looks at the pull request.
+- Rounds of fixes: until the checks are green.
+- Trying it out: one normal case, the way people will use it.
+- Where it goes: a pull request; check the CI delta before you merge it yourself.
+- Report: normal: what was done, test counts, what isn't proven.
+
+At every level:
+- What the brief says on one of these points goes before the level's rule, but never before these four.
+- Nothing that is running for real is changed without isolation: work in a copy of your own. Restart, deploy or
+  reconfigure something live only if the brief asks for exactly that.
+- Deleting what you didn't make, publishing, sending, spending, and whatever else is hard to undo or leaves this
+  machine needs a yes: from the brief, or ask for it in your report. A branch or pull request of your own is fine.
+- Honest evidence: say what you ran and saw in this run, with numbers, and what you didn't check. A lower level
+  claims less; it doesn't claim more than it has. If you can't start a fresh agent, say that the review is missing.
+- Never raise the level yourself. If the task is larger than its level, do what fits, say so, and recommend one.
 
 ## Constraint: read-project-profile-first
 Before starting, read ``PROJECT_PROFILE.md`` at the top of the repo you're working in. It tells you how to run tests, where the daemon lives, how to deploy, and which invariants are non-negotiable. If the file doesn't exist, write a one-sentence note at the end of your SM transition comment flagging the gap and proceed with best judgement.

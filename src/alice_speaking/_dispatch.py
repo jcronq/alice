@@ -24,6 +24,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any, Iterator, Optional
 
+from core import effort
 from core.mentions import own_mentions
 from core.note_fields import NoteFields
 from core.sdk_compat import _short
@@ -1858,6 +1859,18 @@ def _claim_chat_surface(path: pathlib.Path, body: str) -> bool:
         return True
 
 
+#: What the status page puts before its text when a level is picked for the item.
+_PICKED_EFFORT = re.compile(
+    r"\A---\n(?:(?!---$).*\n)*?type: status-reply\n(?:(?!---$).*\n)*?---\n\neffort=(\w+)$", re.M
+)
+
+
+def picked_effort(body: str) -> Optional[effort.Level]:
+    """The effort level picked on the status page for the item a reply is about."""
+    found = _PICKED_EFFORT.match(body)
+    return effort.by_name(found.group(1)) if found else None
+
+
 async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     path = event.path
     if not path.is_file():
@@ -1971,6 +1984,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         owner=activity_module.owner_name(ctx).lower(),
     )
     try:
+        ctx._turn_effort = picked_effort(body)
         ctx._current_turn_is_status_chat = is_chat_turn
         if is_chat_turn:
             message_at = _chat_message_at(body)
@@ -2016,6 +2030,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     finally:
         ctx._current_turn_kind = prev_kind
         ctx._activity_origin = prev_origin
+        ctx._turn_effort = None
         ctx._current_turn_is_status_chat = prev_is_chat
         if is_chat_turn:
             # Owner trace (status_chat_trace): flush + close the sidecar
@@ -2295,6 +2310,7 @@ async def handle_background_task_complete(
     # commit_sha + full_suite_after are allowed via the ``kind``
     # discriminator — the schema itself gates enforcement.
     report = worker_report_module.parse_worker_report(event.result_text or "")
+    asked = effort.by_name(getattr(event, "effort", None))
     report_issues: list[str] = []
     if is_command:
         pass  # a shell command owes no report
@@ -2305,7 +2321,7 @@ async def handle_background_task_complete(
                 "did not emit the REQUIRED-REPORT contract."
             )
     else:
-        report_issues = worker_report_module.validate_worker_report(report)
+        report_issues = worker_report_module.validate_worker_report(report, asked=asked)
     # Secondary prose-level check (self-directed-agents item 3): the
     # worker claimed completion (done | merged | fixed | complete)
     # but didn't cite a commit SHA, PR number, structured report
@@ -2416,10 +2432,11 @@ async def handle_background_task_complete(
 
     what = "command" if is_command else "task"
     output = "the result" if is_command else "the sub-agent's final output"
+    level = "" if is_command else f"{worker_report_module.effort_line(asked, report)}\n\n"
     prompt = (
         f"Background {what} `{event.handle}` ({event.description!r}) "
         f"{framing}. You dispatched it earlier on behalf of "
-        f"{event.principal_name}; here's {output}:\n\n"
+        f"{event.principal_name}; here's {output}:\n\n{level}"
         f"{body}\n\n"
         f"Decide what (if anything) to forward to "
         f"{event.principal_name}. Use send_message(recipient='self') "

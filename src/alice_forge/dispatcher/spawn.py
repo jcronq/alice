@@ -665,7 +665,7 @@ _RESEARCH_FRAMING_PERSONAS: frozenset[str] = frozenset({"research-writer"})
 _DESIGN_FRAMING_PERSONAS: frozenset[str] = frozenset({"designer-cli"})
 
 
-from alice_forge.dispatcher.effort import EFFORT_RULES, read_effort  # noqa: E402
+from alice_forge.dispatcher.effort import effort_rules  # noqa: E402
 
 
 def compose_spawn_prompt(
@@ -754,6 +754,7 @@ def compose_spawn_prompt(
     # Tail line varies by persona: design agents must NOT write code
     # or open PRs, so the "self-merge when CI is green" nudge would be
     # actively wrong for them.
+    builds = spec.persona not in _DESIGN_FRAMING_PERSONAS | _RESEARCH_FRAMING_PERSONAS
     if spec.persona in _DESIGN_FRAMING_PERSONAS:
         tail = (
             "Operate as a real engineer would: read the relevant code "
@@ -787,7 +788,7 @@ def compose_spawn_prompt(
         f"\n"
         f"{task_framing}\n"
         f"\n"
-        f"{EFFORT_RULES[read_effort(issue)]}\n"
+        f"{effort_rules(issue, builds=builds)}\n"
         f"\n"
         f"{trailer}\n"
         f"\n"
@@ -1404,6 +1405,10 @@ def compose_speaking_spawn_prompt(
         f"Operate as a real engineer would: the sub-agent must read the "
         f"relevant code first, test before opening the PR, and not "
         f"bypass CI hooks.\n"
+        f"\n"
+        f"The sub-agent works at this level; put these rules into its brief:\n"
+        f"\n"
+        f"{effort_rules(issue, goes_to='a draft pull request. Do not merge it: the dispatcher does.')}\n"
     )
 
 
