@@ -2,15 +2,29 @@
 # Write a new install's config/model.yml for the chosen way of paying for
 # models. Does nothing if there already is one.
 #
-#   _alice-model-yml.sh subscription|api|pi MIND_DIR
+#   _alice-model-yml.sh subscription|api|pi|local MIND_DIR [local-thinking]
+#
+# local: everything on a model of the owner's own (bin/_alice-local-model.py).
+# local-thinking: only thinking does, the rest goes by the first word.
 set -euo pipefail
 backend="$1"
 file="$2/config/model.yml"
 [ ! -e "$file" ] || exit 0
 
 harness=claude-code speaking=opus-latest thinking=sonnet-latest viewer=haiku-latest
-if [ "$backend" = pi ]; then
-    harness=pi-mono speaking=gpt-6.1-sol thinking=gpt-6.1-sol viewer=gpt-6.1-sol
+own=litellm/local-model
+case "$backend" in
+    pi)    harness=pi-mono speaking=gpt-6.1-sol thinking=gpt-6.1-sol viewer=gpt-6.1-sol ;;
+    local) harness=pi-mono backend=pi speaking=$own viewer=$own ;;
+esac
+# What thinking runs on, if not on the same.
+t_harness=$harness t_backend=$backend
+cost="uses your
+  # subscription. Switch: the console, Config > Background, or alice-parts."
+if [ "$1" = local ] || [ "${3:-}" = local-thinking ]; then
+    t_harness=pi-mono t_backend=pi thinking=$own
+    cost="keeps your
+  # own model busy. Switch: the console, Config > Background, or alice-parts."
 fi
 # Thinking uses the subscription around the clock, so a new Alice comes without.
 # It stays on in a mind where it has run, brought from another computer.
@@ -26,11 +40,10 @@ speaking:
   backend: $backend
   model: $speaking
 thinking:
-  # Thinking by herself, also when you aren't talking to her, which uses your
-  # subscription. Switch: the console, Config > Background, or alice-parts.
+  # Thinking by herself, also when you aren't talking to her, which $cost
   enabled: $think
-  harness: $harness
-  backend: $backend
+  harness: $t_harness
+  backend: $t_backend
   model: $thinking
 viewer:
   harness: $harness

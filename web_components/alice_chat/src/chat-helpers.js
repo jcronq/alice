@@ -2067,3 +2067,68 @@ export const STILL_LINES = ["Still looking.", "I'm still on it.", "This is takin
 export function stillDue(quietMs, said) {
   return quietMs >= STILL_MS[Math.min(said, STILL_MS.length - 1)];
 }
+
+// ── selected text stays selected ──
+// The two ends of what is selected inside ``root`` (a shadow root), as [node, offset] in the order
+// they were made, or null. Chromium asks the shadow root for it, others the page, told which root is meant.
+function selectedIn(root) {
+  const s = root.getSelection ? root.getSelection() : getSelection();
+  if (!s) return null;
+  let ends = [[s.anchorNode, s.anchorOffset], [s.focusNode, s.focusOffset]];
+  if (!root.getSelection && s.getComposedRanges) {
+    const r = s.getComposedRanges({shadowRoots: [root]})[0];
+    if (!r) return null;
+    ends = [[r.startContainer, r.startOffset], [r.endContainer, r.endOffset]];
+    if (s.direction === "backward") ends.reverse();
+  }
+  const [[a, i], [b, j]] = ends;
+  return a && b && root.contains(a) && root.contains(b) && !(a === b && i === j) ? ends : null;
+}
+
+// Place number ``n`` in the text of ``el``. Between two pieces of text an ``end`` belongs to the first.
+function placeInText(el, n, end) {
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let last = null;
+  for (let t; (t = w.nextNode()); n -= t.length) {
+    if (end ? n <= t.length : n < t.length) return [t, n];
+    last = t;
+  }
+  return last ? [last, last.length] : [el, 0];
+}
+
+// Do ``change()`` and leave selected what was. ``from``: the element whose content the change throws away,
+// ``to``: the one that has it afterwards (the same one, or what takes its place). Without them things only
+// move. A browser drops a selection when its text is replaced or moved, even by the very same text.
+// Words that are no longer there are not selected.
+export function keepSelection(root, change, from = null, to = from) {
+  const was = selectedIn(root);
+  if (!was) { change(); return; }
+  const textIn = (el) => el.querySelector(":scope > .body") || el;
+  const lost = was.map(([n]) => !!from && from.contains(n)), old = from && textIn(from);
+  const nr = was.map(([n, o], k) => {
+    if (!lost[k]) return 0;
+    const r = document.createRange();
+    r.setStart(old, 0);
+    r.setEnd(n, o);                                    // before the text: 0; after it: its end
+    return Math.min(r.toString().length, old.textContent.length);
+  });
+  const words = lost[0] && lost[1] ? old.textContent.slice(Math.min(...nr), Math.max(...nr)) : "";
+  change();
+  let shift = 0;
+  if (words) {
+    const now = textIn(to).textContent, at = Math.min(...nr);
+    let best = -1;                                     // the nearest: the text before it may have changed
+    for (let i = now.indexOf(words); i !== -1; i = now.indexOf(words, i + 1)) {
+      if (best === -1 || Math.abs(i - at) < Math.abs(best - at)) best = i;
+    }
+    if (best === -1) return;
+    shift = best - at;
+  } else if (lost[0] && lost[1]) return;               // only things around the text
+  const later = (k) => (lost[0] && lost[1] ? nr[k] > nr[1 - k]
+    : !!(was[1 - k][0].compareDocumentPosition(textIn(to)) & Node.DOCUMENT_POSITION_FOLLOWING));
+  const ends = was.map((e, k) => (lost[k] ? placeInText(textIn(to), nr[k] + shift, later(k)) : e));
+  if (!ends.every(([n]) => root.contains(n))) return;
+  const is = selectedIn(root);
+  if (is && is.every(([n, o], k) => n === ends[k][0] && o === ends[k][1])) return;
+  getSelection().setBaseAndExtent(...ends[0], ...ends[1]);
+}

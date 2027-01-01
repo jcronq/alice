@@ -75,7 +75,9 @@
   const setCount = (id, n) => { const el = $(id); if (el) el.textContent = n; };
 
   // ─── menus ───
+  const menuButtons = [];
   function wireMenu(btn, menu) {
+    menuButtons.push(btn);
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const open = menu.hidden;
@@ -86,7 +88,7 @@
   }
   function closeMenus() {
     document.querySelectorAll(".menu").forEach(m => { m.hidden = true; });
-    document.querySelectorAll("[aria-expanded]").forEach(b => b.setAttribute("aria-expanded", "false"));
+    menuButtons.forEach(b => b.setAttribute("aria-expanded", "false"));     // others on the page say what they open themselves
   }
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".menu")) closeMenus();
@@ -191,6 +193,9 @@
       const wrap = Object.assign(document.createElement("div"), { className: "md-table-wrap" });
       t.before(wrap); wrap.append(t);
     });
+    fixImages(body);
+  }
+  function fixImages(body) {
     body.querySelectorAll("img").forEach(img => {
       const m = /^(?:\.\/)?assets\/([A-Za-z0-9_./-]+)$/.exec(img.getAttribute("src") || "");
       if (m && !m[1].includes("..")) img.src = `/api/nav/asset/${m[1]}`;
@@ -344,6 +349,7 @@
     woyItems = new Map(d.waiting.filter(t => t.id).map(t => [`${t.kind === "ask" ? "ask" : "woy"}:${t.id}`, t]));
     document.body.classList.toggle("has-own-tasks", d.waiting.length > 0);
     $("#woyList").innerHTML = d.waiting.map(woyCard).join("") || `<li class="empty">Nothing waiting on you.</li>`;
+    fixImages($("#woyList"));
     $("#reviewGroup").hidden = !d.reviews.length; setCount("#reviewCount", d.reviews.length);
     $("#reviewList").innerHTML = d.reviews.map(reviewCard).join("");
     $("#notesGroup").hidden = !d.notes.length; setCount("#notesCount", d.notes.length);
@@ -736,6 +742,8 @@
       if (!card) return;
       if (e.target.closest("button[data-ask]")) { e.stopPropagation(); askAbout(card); return; }
       if (e.target.closest("a, button, input, textarea, select")) return;    // links open; other controls keep theirs
+      const pic = e.target.closest("img.md-thumb");
+      if (pic?.naturalWidth) { openLightbox(pic); return; }                  // a picture opens large, as on the pages
       if (String(window.getSelection?.() || "").trim()) return;              // selecting text isn't a tap
       askAbout(card);
     });

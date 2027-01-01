@@ -197,6 +197,10 @@ alice -p "ping"                   # one-shot
 alice                             # interactive CLI
 ```
 
+Alice is experimental, and new versions come often. We recommend always taking
+the newest one. `alice-update --rollback` takes you back to the version you had
+before.
+
 Later, `alice-update` moves her to a newer release: it backs up first and goes
 back by itself if something fails. See [`docs/user/updating.md`](docs/user/updating.md)
 and [`CHANGELOG.md`](CHANGELOG.md).

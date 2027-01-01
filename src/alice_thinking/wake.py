@@ -39,6 +39,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from core.config.auth import ensure_auth_env
+from core.env_setting import env_setting
 from core.config.model import load as load_model_config
 from core.config.personae import (
     PersonaeError,
@@ -693,11 +694,17 @@ def _run_wake_body(args: argparse.Namespace) -> int:
             or os.environ.get("ANTHROPIC_BASE_URL")
             or ""
         )
-        mcp_servers, _allowed = build_thinking_tools(
-            emitter=emitter,
-            api_key=subagent_key or None,
-            api_base_url=subagent_base_url or None,
-        )
+        if env_setting("ALICE_AUTH_MODE") == "local" and not subagent_key:
+            # Experiments are run by Claude Code, which needs an account. With only a
+            # model on the owner's own computer she isn't offered what can't work.
+            mcp_servers = None
+            emitter.emit("experiments_off", reason="they need a Claude account (ALICE_AUTH_MODE=local)")
+        else:
+            mcp_servers, _allowed = build_thinking_tools(
+                emitter=emitter,
+                api_key=subagent_key or None,
+                api_base_url=subagent_base_url or None,
+            )
 
     # Phase 5: every non-preempt wake routes through ActiveMode. QUICK /
     # DESIGN_COMMISSION reuse the wrapper because the runner handles

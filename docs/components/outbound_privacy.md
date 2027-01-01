@@ -102,6 +102,10 @@ group chats; for everybody else outside the household; and for the household its
 What is written to somebody after a call with them, the minutes, and what a job begun on
 that call found are such answers, also after a [private call](signal_calls.md#private-calls).
 
+`model` is a Claude model, or one on the owner's own computer: `litellm/…`, as in `model.yml`.
+The installer writes that, with 60 seconds, if Alice has [nothing else](../user/local-model.md).
+How good it is then depends on the model, and the table below says nothing about it.
+
 ## How good it is
 
 `python -m eval.outbound_privacy cases`, 28 December 2026, 150 invented messages, one run,

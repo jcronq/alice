@@ -17,6 +17,8 @@ import struct
 import subprocess
 import sys
 import threading
+import time
+import types
 from pathlib import Path
 
 import pytest
@@ -281,6 +283,22 @@ def test_nothing_changes_without_the_code_and_who_asked(tool):
     assert "doesn't fit" in tool.run(*add, "--apply", fits, "--asked", ASKED, code=2)
     tool.do(*add)
     assert tool.house.pages["lovelace"]["views"][0]["sections"][1]["cards"] == [{"type": "tile", "entity": "light.lamp"}]
+
+
+def test_records_stay_in_order_when_the_second_turns(tool, monkeypatch):
+    """The name of a record is its place in the order: read from one look at the clock, not from two."""
+    real, now = time, [1_800_000_000_999_996_000]
+
+    def tick():
+        now[0] += 1000
+        return now[0]
+    monkeypatch.setattr(tool.ui, "h", tool.main)
+    monkeypatch.setattr(tool.ui, "time", types.SimpleNamespace(
+        time_ns=tick, strftime=lambda form, at=None: real.strftime(form, at or real.localtime(tick() // 10**9)),
+        localtime=real.localtime))
+    at = [tool.ui.keep("pages", {"done": True, "n": n})["at"] for n in range(6)]
+    assert at == sorted(set(at))
+    assert [r["n"] for r in tool.ui.records("pages")] == [5, 4, 3, 2, 1, 0]
 
 
 def test_add_change_move_remove_and_all_the_way_back(tool):

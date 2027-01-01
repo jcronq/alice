@@ -52,6 +52,7 @@ services:
       ALICE_CONSOLE_CHAT_MODE: statussite
       ALICE_CONSOLE_STATUS_SITE_URL: http://alice-status:8095
       ALICE_CONSOLE_LITELLM_URL: http://alice-litellm:4000
+      ALICE_CONSOLE_LITELLM_MASTER_KEY: "${LITELLM_MASTER_KEY:-sk-alice-local}"
       ALICE_CONSOLE_VOICE: "off"
       # An https front on this computer (Tailscale) uses the second port, which is
       # published on this computer only; the first believes nobody about https.

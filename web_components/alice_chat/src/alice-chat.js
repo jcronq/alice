@@ -170,6 +170,7 @@ import {
   summarizeReactions,
   reactionsSignature,
   copyTextOf,
+  keepSelection,
   copyToClipboard,
   replyPreview,
   describeMutation,
@@ -2664,11 +2665,14 @@ export class AliceChatElement extends HTMLElement {
     };
     const order = rows.map(elOf).filter(el => el && el.parentNode === this._log);
     const moves = orderMoves(Array.from(this._log.children), order);
-    for (const [el, next] of moves) this._log.insertBefore(el, next);
+    if (moves.length) keepSelection(this._shadow, () => { for (const [el, next] of moves) this._log.insertBefore(el, next); });
     if (moves.length) this._repin();
   }
 
   // ── rendering ──
+  // One bubble in the place of another; text he has selected in it stays selected.
+  _swap(old, el) { keepSelection(this._shadow, () => old.replaceWith(el), old, el); }
+
   _renderRow(raw, {prepend = false, history = false} = {}) {
     if (raw && raw.from === "jason") {
       // A continuation of a message he carried on from (conversation mode):
@@ -2708,7 +2712,7 @@ export class AliceChatElement extends HTMLElement {
       el._row = row;
       this._convDecorateRow(el, row);
       this._rendered.set(key, el);
-      if (old && old.parentNode) old.replaceWith(el);
+      if (old && old.parentNode) this._swap(old, el);
       else this._log.appendChild(el);
       this._repin();
       return;
@@ -2724,7 +2728,7 @@ export class AliceChatElement extends HTMLElement {
       el._row = row;
       this._convDecorateRow(el, row);
       this._rendered.set(key, el);
-      draft.el.replaceWith(el);
+      this._swap(draft.el, el);
       this._repin();  // already counted when the draft bubble appeared
       // A reply mid-turn (Alice can send several) doesn't end the turn.
       if (!this._turnLive) this.setWorking(false);
@@ -2743,7 +2747,7 @@ export class AliceChatElement extends HTMLElement {
         el._row = row;
       this._convDecorateRow(el, row);
         this._rendered.set(key, el);
-        old.replaceWith(el);
+        this._swap(old, el);
       } else if (old && old._row && history) {
         this._syncReactions(old, row.reactions);
       }
@@ -2838,8 +2842,10 @@ export class AliceChatElement extends HTMLElement {
         const t = this._told && this._told.get(d.key);
         if (t) { this._told.write(t, d.text); this._drawSaid(t); continue; }
         if (this._holdBack(d.el, d.text, true)) continue;
-        d.body.innerHTML = renderBody(d.text, this._marked);
-        fixLinks(d.body, this.linkFixer);
+        keepSelection(this._shadow, () => {
+          d.body.innerHTML = renderBody(d.text, this._marked);
+          fixLinks(d.body, this.linkFixer);
+        }, d.body);
       }
       if (stick) this._log.scrollTop = this._log.scrollHeight;
       this._updateJump();
@@ -2875,11 +2881,12 @@ export class AliceChatElement extends HTMLElement {
   // steers, she keeps working — the block sat screens above).
   _placeLiveTrace(t, tid) {
     if (!t || !t.el || !this._log) return;
+    const put = (next) => keepSelection(this._shadow, () => this._log.insertBefore(t.el, next));
     const draft = Array.from(this._log.children).find(c => c !== t.el && c._draftTurn === tid);
     if (draft) {
-      if (t.el.nextSibling !== draft) this._log.insertBefore(t.el, draft);
+      if (t.el.nextSibling !== draft) put(draft);
     } else if (this._log.lastChild !== t.el) {
-      this._log.appendChild(t.el);
+      put(null);
     }
   }
 
@@ -3008,7 +3015,7 @@ export class AliceChatElement extends HTMLElement {
       e.textContent = "No steps yet.";
       frag.appendChild(e);
     }
-    t.body.replaceChildren(frag);
+    keepSelection(this._shadow, () => t.body.replaceChildren(frag), t.body);
     t.body.scrollTop = prevScroll;
   }
 
@@ -4438,7 +4445,7 @@ export class AliceChatElement extends HTMLElement {
       if (el._row === row || (el._row && row.voice_clip && el._row.voice_clip === row.voice_clip)) {
         const fresh = this._makeRowElement({...el._row, speaker: row.speaker, speaker_confirmed: true});
         fresh._row = {...el._row, speaker: row.speaker, speaker_confirmed: true};
-        el.replaceWith(fresh);
+        this._swap(el, fresh);
         this._rendered.set(k, fresh);
       }
     }
@@ -6399,8 +6406,10 @@ export class AliceChatElement extends HTMLElement {
     el.classList.toggle("nothing-yet", !t.whole && !t.upto);
     if (!t.whole) el.removeAttribute("aria-busy");
     if (!t.whole) body.setAttribute("aria-hidden", "true");
-    body.innerHTML = renderBody(t.whole ? t.text : visible(t.text, t.upto), this._marked);
-    fixLinks(body, this.linkFixer);
+    keepSelection(this._shadow, () => {
+      body.innerHTML = renderBody(t.whole ? t.text : visible(t.text, t.upto), this._marked);
+      fixLinks(body, this.linkFixer);
+    }, body);
     if (t.whole) body.removeAttribute("aria-hidden");
     if (stick) this._log.scrollTop = this._log.scrollHeight;
     this._updateJump();

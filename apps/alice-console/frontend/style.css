@@ -1694,6 +1694,8 @@ a.menu-item { text-decoration: none; }
 .task-main { flex: 1 1 auto; }
 .task-title, .task-ctx, .task-links { overflow-wrap: anywhere; word-break: break-word; }
 .task-title a, .task-ctx a { color: var(--accent); }
+.task-card img { max-width: min(100%, 512px); border-radius: 6px; }
+.task-card img.md-thumb { cursor: zoom-in; }
 /* Ask bodies are markdown (numbered steps, sub-bullets): no 2-line clamp. */
 .task-ctx.task-md { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .task-md p, .task-md ol, .task-md ul { margin: 0.25rem 0 0; }

@@ -1,6 +1,6 @@
 """The small model that reads a message before others do.
 
-It goes through the Agent SDK with the login the daemon already has, like every
+Unless it is one on the owner's own computer, it goes through the Agent SDK with the login the daemon already has, like every
 other Claude call here, in a process of its own per message: no tools, no
 settings, no memory, and nothing kept. It sees the message, who will read it and
 that chat's last lines, never a list of what is secret.
@@ -17,6 +17,7 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import Any
 
+from kernels.pi.plan_errors import OWN_MODEL
 from prompts import load as load_prompt
 
 log = logging.getLogger(__name__)
@@ -154,7 +155,21 @@ def options(model: str, system: str, cwd: str) -> Any:
 _closing: set[asyncio.Task] = set()
 
 
+async def _ask_own(model: str, q: Question) -> str:
+    """A model on the owner's own computer, named as in model.yml (``litellm/…``)."""
+    from core.llm_client import LLMClient, LLMUnreachable
+
+    try:
+        # The caller's time limit counts, not the client's.
+        client = LLMClient(model=model.removeprefix(OWN_MODEL), temperature=0.0, timeout_seconds=600)
+        return await client.complete_text(data(q), system_prompt=system_prompt(q))
+    except LLMUnreachable:
+        raise NoVerdict("the model on your own computer didn't answer") from None
+
+
 async def _ask(model: str, q: Question) -> str:
+    if model.startswith(OWN_MODEL):
+        return await _ask_own(model, q)
     from claude_agent_sdk import AssistantMessage, ClaudeSDKClient, ResultMessage, TextBlock
 
     cwd = pathlib.Path(tempfile.gettempdir()) / "alice-outbound-privacy"
