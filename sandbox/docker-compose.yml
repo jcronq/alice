@@ -377,6 +377,9 @@ services:
       # master key so the login isn't the raw API secret.
       UI_USERNAME: "${LITELLM_UI_USERNAME:-admin}"
       UI_PASSWORD: "${LITELLM_UI_PASSWORD:-alice-admin}"
+      # The key of the owner's own model server, if it has one. The list of
+      # models names it (bin/_alice-local-model.py writes that).
+      ALICE_LOCAL_MODEL_KEY: "${ALICE_LOCAL_MODEL_KEY:-none}"
       # Keep model config in the YAML (source of truth), not the DB.
       STORE_MODEL_IN_DB: "False"
     depends_on:
@@ -384,6 +387,10 @@ services:
         condition: service_healthy
     volumes:
       - ${ALICE_LITELLM_CONFIG:-./litellm/config.yaml}:/etc/litellm/config.yaml:ro
+    # A model server on this same computer: "localhost" would be the container.
+    # Docker Desktop knows this name by itself, Docker on Linux doesn't.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       # Published on ALL interfaces so the dashboard is reachable across
       # the LAN at http://<aimax1-ip>:4000/ui without an SSH tunnel.

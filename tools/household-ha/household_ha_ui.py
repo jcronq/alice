@@ -351,7 +351,8 @@ def check_asked(asked):
 def keep(folder, record, storage=()):
     """A record of a change, with what was there before it. Root only."""
     base = f"{h.KEEP}/{folder}"
-    stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() // 1000 % 1000000:06d}"
+    now = time.time_ns() // 1000       # one look at the clock: with two, the second can turn in between
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now // 1000000)) + f"-{now % 1000000:06d}"
     os.makedirs(f"{base}/{stamp}", mode=0o700)
     for name in storage:
         if os.path.isfile(f"{h.CONFIG}/{name}"):

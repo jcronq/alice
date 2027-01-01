@@ -276,6 +276,10 @@ $step. Authenticate to Claude — pick ONE of:
         ANTHROPIC_BASE_URL=         # blank = direct anthropic;
                                     # set to your proxy URL otherwise.
 
+   Or none of them, with a model on a computer of your own (Ollama, llama.cpp
+   and the like): ./install.sh asks for it and sets it up. More in
+   docs/user/local-model.md.
+
    (./install.sh prompts you for these; alice-init only scaffolds the file.)
 
 EOF
