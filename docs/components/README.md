@@ -13,6 +13,7 @@ Per-package documentation. One file per top-level package under `src/alice_*`. T
 - `memory_worker.md` — filing and tidying her notes: one run, its settings, how to see that it gets through.
 - `note_owner.md` — whose a note is, where it was heard and how far out it may go: the fields, who sets them, how they get into the vault.
 - `outbound_privacy.md` — the check on what Alice sends to others: rules, model, notices, limits.
+- `pages.md` — documents the owner and Alice write together: files, versions, whose words, comments, the pages from before, mounting one elsewhere.
 - `secrets.md` — keys and passwords for the server: how one gets there, who can read it, `alice-secret`.
 - `session_fork.md` — finished jobs and thoughts run in a copy of Alice's session (off): record, lock, restarts, what was measured.
 - `talk_session.md` — on a call, a copy of her session for that conversation, from the moment the line opens (off): the first page, sentences that join the running turn, private calls.

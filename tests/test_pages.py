@@ -230,8 +230,10 @@ def test_she_deletes_what_the_owner_is_typing_in(pages):
 def test_two_devices_of_the_owners(pages):
     old = rev(pages, "b2")
     types(pages, "b2", "Typed on the computer.", go="computer-1")
+    types(pages, "b2", "Typed on the pho", go="phone-0001", base=old, done=False)
     assert types(pages, "b2", "Typed on the phone, offline.", go="phone-0001", base=old) == {"saved": "beside"}
     assert md(pages, "b2") == "Typed on the computer."
+    assert len(pages.view("garden-plan")["offers"]) == 1
     offer = pages.view("garden-plan")["offers"][0]
     assert (offer["by"], offer["md"]) == ("owner", "Typed on the phone, offline.")
     # Alice's suggestion doesn't push it out.
@@ -554,6 +556,12 @@ def test_two_messages_of_one_thread_wait(pages):
     assert len(waiting(pages)) == 1 and "(c1.1): And how high" in waiting(pages)[0].read_text()
     turn(pages, waiting(pages)[0], lambda: pages.reply("garden-plan", "c1", "Two metres."))   # under the wrong message
     assert state(pages) == "done"
+
+
+def test_answered_from_the_chat_before_its_turn_came(pages):
+    comment(pages)
+    pages.reply("garden-plan", "c1", "The south one.")
+    assert state(pages) == "done" and not waiting(pages)
 
 
 def test_closing_takes_the_message_back(pages):

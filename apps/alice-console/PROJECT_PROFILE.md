@@ -108,11 +108,11 @@ elsewhere (Bazzite → aimax): service state is read with local `systemctl`.
 
 ## Navigation
 
-Top bar = daily use: **Chat · Tasks · Activity · Alice's published pages**. Everything
+Top bar = daily use: **Chat · Tasks · Activity · Pages**. Everything
 else sits behind the avatar menu (`#profileBtn`): Claude plan usage, Profile & sign-in,
 Secrets, What Alice knows about you, then **System** → Config / Services / Inference / Models /
 Credentials, then Sign out. Phones (≤720px): slim title bar + bottom tab bar
-(Chat / Tasks / Activity / Pages sheet), hidden while the keyboard is up.
+(the same four), hidden while the keyboard is up.
 Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`).
 - **Tasks / Activity are the status site's own Overview tiers**, not a second model: the
   backend reads the snapshot frame of status-site `GET /api/events?k=<status key>`
@@ -175,22 +175,22 @@ Code: `frontend/nav.js` (loaded before `app.js`), `backend/nav.py` (`/api/nav/*`
   Which address Alice's links carry in the first place: `inner/status-server/console-url` in
   the mind (`src/status_site/public_links.py`).
   Test: `python3 apps/alice-console/scripts/verify_review_pages.py --out /tmp/review-shots`.
-- **Pages** = status-site `pages.json` (hidden + `index` filtered; >4 → More) rendered from
-  `/<slug>.md` (markdown, active HTML stripped client-side). **Live:** the list and the open
-  page re-poll every 5 s while the tab is visible (none while hidden; at once on visible);
-  the nav re-renders only when slugs/titles change, the open page only when its markdown
-  changes (scroll kept, no "Loading…"). Rendering extras: inline-code `#RRGGBB` gets a colour
-  chip (▇ cells in that table row take the colour), tables scroll sideways, and relative
-  `assets/…` images load via `/api/nav/asset/<path>` (status-site `STATUS_DIR/assets/`,
-  images only) as thumbnails that open full size on tap. The status site's own tab row
-  polls `pages.json` the same way.
-  Test: `python3 apps/alice-console/scripts/verify_live_pages.py --out /tmp/live-pages`.
-- **Review pages in Pages**: every `status-review` item is listed by itself, in the More menu and
-  the phone sheet, never in the top bar: waiting ones first, then the pages, then answered or
-  closed ones, newest first. Five of each kind, the rest on request (`/api/nav/pages?done=<n>`).
-  Source: status-site `GET /api/review-items?k=` (`review_items.listing`); a status site without
-  it means no reviews here, nothing else changes. Owner only: household gets 403 on the route.
-  Test: `python3 apps/alice-console/scripts/verify_pages_reviews.py --out /tmp/pages-reviews`.
+- **Pages** is one list (`#pagesView`), one way in. From the top: reviews that wait, the **documents** the owner and
+  Alice write together, pages a program keeps up, settled reviews (five of each kind of review, the rest on request:
+  `/api/nav/pages?done=<n>`). `GET /api/nav/pages` has all of it, documents marked `doc`; they come from the mind and need no
+  status site. `/#page/<slug>` opens either kind.
+  - **Documents**: `backend/pages.py`, `frontend/page.js` + `page.css` (the part by itself), `pages.js` (its place here), rules
+    and files in `src/core/pages.py`. Written status pages are among them. How it all works: `docs/components/pages.md`. A host with
+    only the app's own files (Bazzite) has none. Test: `python3 apps/alice-console/scripts/verify_pages.py --out /tmp/pages`;
+    to click: `scripts/pages_demo.py`.
+  - **Pages programs keep up** (`nav.js`): status-site `pages.json` (hidden + `index` filtered), rendered read-only from
+    `/<slug>.md` (active HTML stripped client-side), not shown in an owner's app. **Live:** the list and the open page re-poll every
+    5 s while the tab is visible (at once on visible); the open page only changes when its markdown does (scroll kept). Inline-code
+    `#RRGGBB` gets a colour chip, tables scroll sideways, and relative `assets/…` images load via `/api/nav/asset/<path>`.
+    Test: `python3 apps/alice-console/scripts/verify_live_pages.py --out /tmp/live-pages`.
+  - **Reviews**: status-site `GET /api/review-items?k=` (`review_items.listing`); a status site without it means no reviews here.
+    Test: `python3 apps/alice-console/scripts/verify_pages_reviews.py --out /tmp/pages-reviews`.
+  All of it owner only: household gets 403 on the routes.
 - **About you** = `$ALICE_MIND/cortex-memory/people/<user>.md`, read-only.
 - **Usage** = Anthropic `/api/oauth/usage`, fetched server-side (token never reaches the browser).
   Token: first non-expired (`expiresAt`) of `ALICE_CONSOLE_CLAUDE_CREDENTIALS` (default

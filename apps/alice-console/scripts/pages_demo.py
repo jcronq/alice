@@ -52,6 +52,8 @@ Water every evening with the long hose, about ten minutes for each bed.
 
 ![The beds from above](files/beds.png)
 
+The path between the beds is only as wide as a wheelbarrow. In wet weeks it turns to mud, and then nobody gets to the beans without boots. We tried gravel last year. It was gone by June, trodden into the soil. A few boards helped for a while, but they got slippery. Whatever we put there has to stay, and it has to be cheap.
+
 ## What to buy
 
 1. Two rain barrels
@@ -81,6 +83,30 @@ def passage(pages: core.Pages, page: str, quote: str) -> dict:
                        "behind": b["md"][at + len(quote):][:32]}]}
 
 
+STYLE = """# House style
+
+Short sentences. One thought in each.
+
+| Use | Colour | Code |
+|---|---|---|
+| Headings | ▇ | `#C9A35B` |
+| Links | ▇ | `#3E7C6A` |
+
+- No jargon
+- No shouting
+"""
+
+
+def old_pages(mind: Path) -> None:
+    """A page somebody wrote before there were these, and one a program keeps up, both files of the status site."""
+    folder = mind / "inner/status"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "house-style.md").write_text(STYLE)
+    (folder / "bugs.md").write_text("# Bugs\n\nNone today.\n")
+    (folder / "pages.json").write_text(json.dumps([{"slug": "index", "title": "Overview"}, {"slug": "bugs", "title": "Bugs"},
+                                                   {"slug": "house-style", "title": "House style"}]))
+
+
 def garden(mind: Path) -> core.Pages:
     """A page with a history: both have written, a comment is done, one is open, and Alice has changed things since."""
     pages = core.Pages(mind)
@@ -108,9 +134,36 @@ def garden(mind: Path) -> core.Pages:
     ], base=pages.read(page)["version"], note="Courgettes need less room than sweetcorn")
     pages.write(page, [{"do": "set", "block": goal["id"], "md": goal["md"] + " No lawn, but a narrow path of bark."}],
                 base=pages.read(page)["version"], note="So you can reach the beds after rain")
-    asks("Is it really dry there? After rain the water stands by the fence.", "the soil there dries out quickly")
+    path = block(pages, page, "The path between")
+    boards = path["md"].replace("A few boards helped for a while, but they got slippery.", "A few boards helped, until they got slippery with moss.")
+    pages.edit(page, path["id"], boards, base=path["rev"], edit="demo-edit-2", done=True)
+    pages.write(page, [{"do": "set", "block": path["id"], "md": boards.replace("slippery with moss", "slippery; wire mesh on top stops that")}],
+                base=pages.read(page)["version"], note="Mesh costs little and holds for years")
+    dry = asks("Is it really dry there? After rain the water stands by the fence.", "the soil there dries out quickly")
+    thread(pages, page, dry, mind)
     pages.create("Packing list for the lake", "- Tent and pegs\n- Lamp\n- Rain jackets")
     return pages
+
+
+def thread(pages: core.Pages, page: str, comment: str, mind: Path) -> None:
+    """Back and forth in two branches; the last word waits for her."""
+    def says(text: str, to: str) -> str:
+        m = pages.comment(page, text, key=f"demo-{abs(hash(text))}", to=to)["message"]
+        for waiting in pages.load(page)["comments"][-1]["turns"].values():
+            (mind / "inner/surface" / waiting).unlink(missing_ok=True)
+        return m
+
+    def answers(text: str, to: str) -> str:
+        pages.reply(page, to, text)
+        return pages.load(page)["comments"][-1]["replies"][-1]["id"]
+
+    a = answers("By the fence it stands, higher up it is dry by noon. The soil under the fence is clay.", comment)
+    b = says("Then put the tomatoes higher up?", a)
+    c = answers("They would get the evening wind there. The beans don't mind it.", b)
+    d = says("How strong is that wind?", c)
+    answers("Strong enough to lay tomatoes flat twice last summer.", d)
+    says("Could we drain the clay instead?", comment)
+    pages.turn_begins(page, comment)
 
 
 class FakeAlice(threading.Thread):
@@ -148,7 +201,7 @@ class FakeAlice(threading.Thread):
         base = re.search(r"the page is at version (\d+)", said)[1]
         if turn.blocks and "?" not in said.split("\n===")[0]:
             old = re.search(rf"\[{turn.blocks[0]} [^\]]*\]\n(.*?)\n(?:\[b\d|===)", said.split("The source of that part")[1], re.S)[1].strip()
-            self.command("change", turn.page, "--base", base, "--comment", turn.comment, "--block", turn.blocks[0], text=f"{old} Checked with the almanac.")
+            self.command("change", turn.page, "--base", base, "--comment", turn.comment.split(".")[0], "--block", turn.blocks[0], text=f"{old} Checked with the almanac.")
         self.command("reply", turn.page, turn.comment, text="I've looked at it, and this is my answer.")
 
 
@@ -158,15 +211,17 @@ async def sign_in(page, base: str, route: str) -> None:
     await login(page, base)
     await page.goto(f"{base}/{route}")
     await page.reload()
+    await page.wait_for_selector("#profileBtn")
 
 
 def start(root: Path, parts: str | None = None) -> tuple[subprocess.Popen, str]:
-    from verify_local_backends import fake_llama, fake_status_site, free_port, serve, start_console
+    from verify_live_pages import console_status_app
+    from verify_local_backends import fake_llama, free_port, serve, start_console
 
     (root / "bin").mkdir()
     (root / "state").mkdir()
     ports = {"status": free_port(), "llama": free_port()}
-    serve(fake_status_site([], []), ports["status"])
+    serve(console_status_app(root / "mind/inner/status"), ports["status"])
     serve(fake_llama(), ports["llama"])
     proc, base = start_console(root, "statussite", ports, root / "bin", {
         "ALICE_CONSOLE_WORKER_STATE_DIR": str(root / "state"), "ALICE_UPDATE_NOTICE": "off",
@@ -209,32 +264,48 @@ async def shots(base: str, out: Path) -> None:
                 await sign_in(page, base, "#page/garden-plan")
                 await page.wait_for_selector(".sp-block")
                 await page.wait_for_timeout(600)
-                # As high as the page: in a picture of the whole page, what sticks to the screen's edge would stand in the middle.
-                width = 390 if phone else 1280
-                await page.set_viewport_size({"width": width, "height": await page.evaluate("document.documentElement.scrollHeight")})
-                await page.wait_for_timeout(300)
-                await shoot(page, f"1-page-{size}-{scheme}", full=False)
-                await page.set_viewport_size({"width": width, "height": 844 if phone else 900})
+
+                async def high(name: str) -> None:
+                    # As high as the page: in a picture of the whole page, what sticks to the screen's edge would stand in the middle.
+                    width = 390 if phone else 1280
+                    await page.set_viewport_size({"width": width, "height": max(844, await page.evaluate("document.documentElement.scrollHeight"))})
+                    await page.wait_for_timeout(300)
+                    await shoot(page, f"{name}-{size}-{scheme}", full=False)
+                    await page.set_viewport_size({"width": width, "height": 844 if phone else 900})
+
+                await high("page")
                 await page.locator(".sp-block", has_text="The beds lie along").locator(".sp-body").click(position={"x": 20, "y": 12})
                 await page.wait_for_timeout(300)
-                await shoot(page, f"2-actions-{size}-{scheme}", full=False)
+                await shoot(page, f"actions-{size}-{scheme}", full=False)
                 await select(page, "sun from ten until six")
                 await page.get_by_role("button", name="Comment", exact=True).click()
                 await page.locator(".sp-saying textarea").fill("Say how deep the beds should be.")
                 await page.wait_for_timeout(500)
-                await shoot(page, f"2-comment-{size}-{scheme}", full=False)
-                await page.get_by_role("button", name="Cancel").click()
+                await shoot(page, f"comment-{size}-{scheme}", full=False)
+                await page.locator(".sp-saying").get_by_role("button", name="Cancel").click()
+                await page.locator(".sp-count").first.click()
+                await page.wait_for_timeout(2600)
+                await shoot(page, f"thread-{size}-{scheme}", full=False)
+                await page.locator('[data-message="c2.3"] > .sp-turns .sp-answer').click()
+                await page.wait_for_timeout(700)
+                await shoot(page, f"reply-{size}-{scheme}", full=False)
+                await page.locator(".sp-block", has_text="The timer needs").locator(".sp-body").click()
+                await page.get_by_role("button", name="Edit", exact=True).click()
+                await page.wait_for_timeout(700)
+                await shoot(page, f"edit-{size}-{scheme}", full=False)
+                await page.get_by_role("button", name="Done", exact=True).click()
+                await page.evaluate("scrollTo(0, 0)")
                 await page.get_by_role("button", name="History").click()
                 await page.wait_for_selector(".sp-version")
-                await shoot(page, f"3-history-{size}-{scheme}")
+                await high("history")
                 await page.locator(".sp-version").nth(1).click()
                 await page.wait_for_selector(".sp-past")
-                await page.wait_for_timeout(300)
-                await shoot(page, f"3-old-version-{size}-{scheme}")
+                await high("old-version")
                 await page.goto(f"{base}/#pages")
                 await page.reload()
                 await page.wait_for_selector(".sp-card")
-                await shoot(page, f"4-list-{size}-{scheme}", full=False)
+                await page.wait_for_selector('#pagesRest [data-slug="bugs"]')
+                await high("list")
                 await ctx.close()
         await browser.close()
 
@@ -242,10 +313,12 @@ async def shots(base: str, out: Path) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--shots", type=Path)
+    ap.add_argument("--author", action="store_true", help="with every part of the app, as on the author's hosts")
     args = ap.parse_args()
     root = Path(tempfile.mkdtemp(prefix="pages-demo-"))
-    proc, base = start(root, APP)
+    proc, base = start(root, None if args.author else APP)
     try:
+        old_pages(root / "mind")
         garden(root / "mind")
         if args.shots:
             asyncio.run(shots(base, args.shots))

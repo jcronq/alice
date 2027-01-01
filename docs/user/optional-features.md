@@ -103,6 +103,16 @@ your own computer, because its licence (AGPL) doesn't let us simply include it.
 The steps, what she does and doesn't do on the phone, and how to switch it off
 again are in [Signal voice calls](../components/signal_calls.md).
 
+## Pages
+
+Under **Pages** in the app are texts you and Alice write together: a plan, a list, a draft. Ask her to write something down
+with you, or begin one with "New page". Tap a paragraph to change it or to say something about it; on a computer you can also
+select a few words. What she changes is marked until you have seen it, your own words she only suggests to change, and the
+history has every version.
+
+It is on in every install. To do without it, put `"pages": false` under `speaking` in `config/alice.config.json`. The pages are
+files in `~/alice/data/alice-mind/inner/pages/`. Like everything she reads, their text goes to the AI model she uses.
+
 ## Soul pages
 
 Short texts about who Alice is and how she is with whoever she is talking to.

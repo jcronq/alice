@@ -7,6 +7,24 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
+## 0.45.0 - not released yet
+
+### What's new
+
+- **Pages: texts you and Alice write together.** A plan, a list, a draft: she writes in it and so do you, on the phone or the
+  computer. Tap a paragraph to change it or to comment on it; she answers under your comment, and you can go back and forth there.
+  What she changed is marked word by word until you have seen it. Words you wrote yourself she doesn't change, she suggests.
+  Every version is kept and can be brought back. What you write without a connection is kept on the device and sent later.
+  It is on; `"pages": false` under `speaking` in `config/alice.config.json` switches it off. See `docs/user/optional-features.md`.
+
+### What changes for you
+
+- **Pages** is a place of its own in the app, beside Chat, Tasks and Activity. Pages Alice wrote for you before are in it.
+
+### What you have to do
+
+Nothing. If you have set `ALICE_APP_PARTS` yourself, add `pages` to it.
+
 ## 0.44.0 - 2026-12-30
 
 ### The app

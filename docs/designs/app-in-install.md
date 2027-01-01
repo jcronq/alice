@@ -90,7 +90,7 @@ Installs without that line stay as they are; the changelog says how to add it.
 ## 6. Nothing of the author's house
 
 `ALICE_CONSOLE_PARTS` lists the parts the app shows. Unset means all, which is what the author's
-hosts have. The compose service sets chat, tasks, activity, about, config, services (the four an owner can make
+hosts have. The compose service sets chat, tasks, activity, pages, about, config, services (the four an owner can make
 sense of), credentials. Off: inference and GPUs, model notes, secrets (its list names the author's devices), and the pages for things only the author's
 house has. A part that is off has no menu entry **and** its routes answer 404. Names, the
 author's domain and "production" don't appear when the list is set; the installer asks for

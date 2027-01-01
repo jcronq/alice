@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE.parent))
 from verify_local_backends import fake_llama, fake_status_site, free_port, serve, start_console  # noqa: E402
 from verify_nav_redesign import login  # noqa: E402
 
-PARTS = "chat,tasks,activity,about,config,services,credentials"
+PARTS = "chat,tasks,activity,pages,about,config,services,credentials"
 
 #: The lowest contrast of a text in the line against what is behind it (WCAG).
 CONTRAST = """() => {

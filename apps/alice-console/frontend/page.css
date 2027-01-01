@@ -23,7 +23,7 @@
 .sp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.5rem 0 0; }
 .sp-hint { color: var(--sp-soft); font-size: 0.88rem; }
 .sp-narrow .sp-handle:not(:focus-visible) { display: none; }
-@media (pointer: coarse) { .sp-btn, .sp summary { min-height: 44px; } }
+@media (pointer: coarse) { .sp .sp-btn, .sp summary, .sp .sp-more > summary { min-height: 44px; min-width: 44px; } }
 
 /* top */
 .sp-bar { display: flex; align-items: center; gap: 0.5rem; }
@@ -33,7 +33,7 @@
 .sp-title, .sp-title-in { font-size: 1.65rem; line-height: 1.25; font-weight: 700; margin: 0.6rem 0 0.1rem; }
 .sp-title-in { width: 100%; }
 .sp-sub, .sp-meta { color: var(--sp-soft); font-size: 0.85rem; margin: 0 0 0.4rem; }
-.sp-sub:empty { display: none; }
+.sp-sub:empty { visibility: hidden; margin: 0; }
 .sp-problem { background: var(--sp-up); border: 1px solid var(--sp-warn); border-radius: 8px; padding: 0.5rem 0.75rem; margin: 0.6rem 0; }
 .sp-problem pre { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
 .sp-more { position: relative; }
@@ -74,7 +74,7 @@
 /* Small to look at, and as big as the others to a finger. */
 .sp-seen, .sp-count { position: relative; border-radius: 999px; padding: 0.05rem 0.6rem; min-height: 0; }
 .sp-seen, .sp-count, .sp-v { color: var(--sp-soft); font-size: 0.82rem; }
-@media (pointer: coarse) { .sp .sp-seen, .sp .sp-count, .sp .sp-v { min-height: 0; } .sp-side { margin: 0.6rem 0; gap: 0.5rem 1rem; }
+@media (pointer: coarse) { .sp .sp-seen, .sp .sp-count { min-height: 24px; } .sp .sp-v { min-height: 0; min-width: 0; } .sp-side { margin: 0.6rem 0; gap: 0.5rem 1rem; }
   .sp-seen::after, .sp-count::after { content: ""; position: absolute; inset: -11px -8px; } }
 .sp-v { border: 0; padding: 0 0.2rem; min-height: 0; text-decoration: underline; text-underline-offset: 2px; }
 .sp-handle { position: absolute; right: -2.2rem; top: 0.2rem; opacity: 0; min-height: 0; padding: 0 0.5rem; background: var(--sp-up); pointer-events: none; }
@@ -129,7 +129,7 @@
 .sp-kids { border-left: 2px solid var(--sp-line); padding-left: 0.7rem; margin: 0.5rem 0 0 0.1rem; display: grid; gap: 0.7rem; }
 .sp-kids.sp-flat { border: 0; padding: 0; margin-left: 0; }
 .sp-kids > .sp-msg { min-width: 0; }
-.sp-turns { margin: 0; gap: 0.2rem 1rem; }
+.sp-turns { margin: -0.15rem 0 -0.35rem; gap: 0.2rem 1rem; }
 .sp-fold, .sp-answer { border: 0; color: var(--sp-soft); font-size: 0.88rem; padding-left: 0; padding-right: 0; }
 .sp-answer { color: var(--sp-accent); font-weight: 600; }
 .sp-narrow .sp-answer { margin-left: auto; padding: 0.3rem 0.6rem; }   /* where the thumb is */
@@ -146,6 +146,7 @@
 .sp-dock .sp-hint { padding: 0 0.4rem; flex: 1; }
 .sp-left { white-space: nowrap; }
 .sp-narrow .sp-dock { width: 100%; }
+.sp-narrow { padding-inline: 0.45rem; }
 .sp-narrow :is(.sp-block, .sp-gone) { margin-left: -0.45rem; margin-right: -0.45rem; padding-left: 0.45rem; padding-right: 0.45rem; }
 .sp-narrow .sp-dock > .sp-btn:not([aria-label="Close"]) { flex: 1 1 auto; text-align: center; padding: 0.3rem 0.5rem; }
 .sp-tools { position: absolute; z-index: 5; display: flex; align-items: center; gap: 0.35rem; padding: 0.35rem; background: var(--sp-up); border: 1px solid var(--sp-line); border-radius: 10px; box-shadow: 0 4px 24px rgba(0,0,0,0.3); }

@@ -551,7 +551,9 @@ class Pages:
                 p["gone"].pop(block, None)
             elif b["md"] != md and b["rev"] > int(base) and b["edit"] != edit:
                 if b["by"] == OWNER:
-                    _offer(p, OWNER, "set", block, md, why="Typed on another device, on an older state of the page.")
+                    # The words of one go at typing are one offer, however often they are saved.
+                    p["offers"] = [o for o in p["offers"] if o.get("edit") != edit]
+                    _offer(p, OWNER, "set", block, md, why="Typed on another device, on an older state of the page.", edit=edit)
                     return {"saved": "beside"}
                 _offer(p, ALICE, "set", block, b["md"], why="She changed this while you were writing here.")
             if b["md"] != md or not md.strip() and done:
@@ -841,7 +843,10 @@ class Pages:
             _reply(c, to, ALICE, text, p["version"], **({"made": made} if made and made > max([c["version"], *told]) else {}))
             if not working:
                 # Done is the whole thread, so not while another message of it waits for her.
-                c["turns"].pop(to, None) or len(c["turns"]) == 1 and c["turns"].clear()
+                over = to if to in c["turns"] else next(iter(c["turns"]), "") if len(c["turns"]) == 1 else ""
+                name = c["turns"].pop(over, "")
+                if name and c["state"] == WAITING:       # answered before its turn came: there needn't be one
+                    (self.mind / "inner/surface" / name).unlink(missing_ok=True)
             c.update(state=WORKING if working else WAITING if c["turns"] else DONE, since=now())
 
     def picture(self, page: str, name: str, data: bytes) -> str:
@@ -1021,7 +1026,7 @@ def _remove(p: dict[str, Any], block: str) -> None:
         p["gone"][block] = None
 
 
-def _offer(p: dict[str, Any], by: str, do: str, block: str, md: str, *, comment: str = "", why: str = "") -> str:
+def _offer(p: dict[str, Any], by: str, do: str, block: str, md: str, *, comment: str = "", why: str = "", edit: str = "") -> str:
     """Words that wait beside a block. A newer offer of Alice's takes the place of her last one there."""
     if by == ALICE and do != "add":
         p["offers"] = [o for o in p["offers"] if not (o["by"] == ALICE and o["block"] == block and o["do"] != "add")]
@@ -1029,7 +1034,7 @@ def _offer(p: dict[str, Any], by: str, do: str, block: str, md: str, *, comment:
     oid = f"o{p['next_offer']}"
     p["next_offer"] += 1
     p["offers"].append({"id": oid, "by": by, "do": do, "block": block, "md": md, "at": now(), "why": one_line(why, 200),
-                        "after": p["blocks"][at - 1]["id"] if at else "", **({"comment": comment} if comment else {})})
+                        "after": p["blocks"][at - 1]["id"] if at else "", **({"comment": comment} if comment else {}), **({"edit": edit} if edit else {})})
     return oid
 
 

@@ -697,7 +697,7 @@
     }
     function box(to, label, placeholder, send) {
       const t = el("textarea", { class: "sp-text", rows: "2", maxlength: String(MAX_COMMENT), "data-to": to, "aria-label": label, placeholder });
-      const go = button("Send", () => { if (send(t.value)) { t.value = ""; grow(t); } }, { class: "sp-btn sp-main-btn" });
+      const go = button("Send", () => { const text = t.value; t.value = ""; if (send(text)) grow(t); else t.value = text; }, { class: "sp-btn sp-main-btn" });
       t.addEventListener("input", () => grow(t));
       t.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go.click(); } });
       return [t, go];
@@ -827,7 +827,7 @@
       let kids = [];
       if (narrow && row.length) kids = row;
       else if (note) kids = [el("span", { class: "sp-hint" }, note.text), note.undo && button("Undo", note.undo, { class: "sp-btn sp-main-btn" })];
-      else if (left && !writing && !saying) {
+      else if (left && !writing && !saying && !answering) {
         kids = [el("span", { class: "sp-hint sp-left" }, most > left ? `${left} of ${most} left` : plural(left, "change")),
           button("Next", next, { "aria-label": "To the next change" }),
           button(marks ? "Hide" : "Show", () => { marks = !marks; draw(); }, { "aria-label": marks ? "Show the page without marks" : "Show what changed" }),
@@ -983,6 +983,7 @@
           if (s !== sig && !dead) {
             sig = s;
             const here = pages.filter((x) => !x.away), away = pages.filter((x) => x.away), was = list.querySelector("details")?.open;
+            what.textContent = pages.length ? `Documents you and ${her} write together.` : "";
             list.replaceChildren(here.length ? el("ul", {}, here.map(card)) : el("p", { class: "sp-quiet" }, `A page is a text you and ${her} write together: a plan, a list, a draft. Ask her to write something down with you, or begin one with “New page”.`),
               ...(away.length ? [el("details", { open: was }, el("summary", {}, `Put away (${away.length})`), el("ul", {}, away.map(card)))] : []));
           }
@@ -990,7 +991,8 @@
       }
       if (!dead) timer = setTimeout(load, POLL_MS);
     }
-    root.append(el("div", { class: "sp-bar" }, el("p", { class: "sp-sub" }, `Documents you and ${her} write together.`),
+    const what = el("p", { class: "sp-sub" });
+    root.append(el("div", { class: "sp-bar" }, what,
       button("New page", () => { make.hidden = !make.hidden; if (!make.hidden) title.focus(); })), make, err, list);
     host.replaceChildren(root);
     load();
