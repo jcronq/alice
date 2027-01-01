@@ -340,7 +340,6 @@ def test_no_vault_lookup_in_a_group(home, monkeypatch, group, looked_up) -> None
 def test_owners_private_chat_waits_for_a_guest_turn_to_end(home, tmp_path) -> None:
     d = home.daemon
     d._live_turns, d._current_turn_kind = 1, "signal"
-    d._current_turn_replied = False
     d._current_group_acl = _acl()
     inj = chat_inject.ChatInject(surface=tmp_path / "s.md", message_at="t", text="private")
     assert d.inject_chat_message(inj) == "next-turn"

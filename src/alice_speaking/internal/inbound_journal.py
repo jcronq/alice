@@ -238,6 +238,21 @@ class JournaledQueue(asyncio.Queue):
         if entry_id is not None:
             self._entries[id(item)] = entry_id
 
+    def put_back(self, events: Iterable[Any]) -> None:
+        """Messages a running turn held but didn't deal with: ahead of whatever
+        came after them. Never drops one: these were already accepted, so
+        ``maxsize`` doesn't apply."""
+        waiting: list[Any] = []
+        while not self.empty():
+            waiting.append(self.get_nowait())
+            self.task_done()
+        limit, self._maxsize = self._maxsize, 0
+        try:
+            for item in [*events, *waiting]:
+                self.put_nowait(item)
+        finally:
+            self._maxsize = limit
+
     def _ids(self, events: Iterable[Any]) -> list[str]:
         return [self._entries[id(e)] for e in events if id(e) in self._entries]
 

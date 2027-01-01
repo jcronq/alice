@@ -112,6 +112,9 @@ def idle_turn_state() -> dict[str, Any]:
     """The daemon's fields that belong to a turn, as they are when none is running."""
     return {
         "_turn_did_send": False,
+        "_turn_from": None,
+        "_turn_follow_ups": [],
+        "_turn_chat_joined": [],
         "_turn_may_look_up": False,
         "_turn_may_search": False,
         "_turn_began_with": None,
@@ -127,7 +130,6 @@ def idle_turn_state() -> dict[str, Any]:
         "_react_target": None,
         "_current_turn_kind": None,
         "_current_turn_is_status_chat": False,
-        "_current_turn_replied": False,
         "_current_reply_channel": None,
         "_current_group_acl": None,
         "_current_principal_display_name": None,

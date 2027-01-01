@@ -25,6 +25,7 @@ import pytest
 
 from alice_speaking import _dispatch as dispatch_mod
 from alice_speaking.daemon import SpeakingDaemon
+from alice_speaking.other_people import OtherPerson
 from alice_speaking.domain.turn_log import TurnLog
 from alice_speaking.internal import inbound_journal as ij
 from alice_speaking.internal import mid_turn_store as mts
@@ -80,19 +81,22 @@ class _MidTurnDaemon:
     _push_pi_steer = SpeakingDaemon._push_pi_steer
     _ack_mid_turn_queued = SpeakingDaemon._ack_mid_turn_queued
     divert_to_mid_turn = SpeakingDaemon.divert_to_mid_turn
+    _may_join = SpeakingDaemon._may_join
+    _put_back = SpeakingDaemon._put_back
     _flush_mid_turn_inbox = SpeakingDaemon._flush_mid_turn_inbox
 
     def __init__(self, store_root) -> None:
         self.events = _StubEvents()
         self._queue = types.SimpleNamespace(items=[])
-        self._queue.put_nowait = self._queue.items.append
+        self._queue.put_back = self._queue.items.extend
         self._mid_turn_inbox: dict = {}
         self._mid_turn_store = mts.MidTurnStore(store_root)
         self._pi_steer = None
         self.cli_transport = None
         self._current_reply_channel = None
         self._current_principal_display_name = "Jason"
-        self._current_turn_replied = False
+        # No address book here, so everybody is "unknown": the same person.
+        self._turn_from, self._turn_other = ("signal", "+1435"), OtherPerson("unknown")
         self._current_turn_kind = None
 
 
@@ -124,6 +128,7 @@ async def test_background_task_completion_turn_retires_mid_turn_records(
         item_slug=None,
         stage=None,
         started_at=None,
+        other=stub._turn_other,
     )
     await dispatch_mod.handle_background_task_complete(stub, event)
     assert stub._mid_turn_store.load_all() == []

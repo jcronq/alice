@@ -166,6 +166,7 @@ from . import context_rewind
 from . import note_owner as note_owner_module
 from . import private_notes as private_notes_module
 from . import media as media_module
+from . import follow_ups as follow_ups_module
 from . import other_people as other_people_module
 from . import soul as soul_module
 from .transports.ws import resolve_token as resolve_ws_token
@@ -410,6 +411,7 @@ class SpeakingDaemon:
                 inbound_journal=self._inbound_journal,
                 group_store_dir=cfg.state_dir / "signal-groups",
                 reaction_log_path=cfg.state_dir / "signal-reactions.json",
+                waiting_icons_path=cfg.state_dir / "signal-waiting-icons.json",
             )
             self.signal_transport._outbound_only = cfg.signal_outbound_only
         self.dedup = DedupStore(cfg.seen_path)
@@ -521,6 +523,12 @@ class SpeakingDaemon:
         # call to _run_turn(); flipped to True by _send_message when Alice
         # explicitly sends. Used to flag missed_reply events.
         self._turn_did_send: bool = False
+        # Who started the turn, as (transport, native id), when that was a
+        # message; and the follow-ups that turn has read so far.
+        self._turn_from: Optional[tuple[str, str]] = None
+        self._turn_follow_ups: list[follow_ups_module.FollowUp] = []
+        # Console messages a running console turn has read (``_take_chat_follow_ups``).
+        self._turn_chat_joined: list[follow_ups_module.FollowUp] = []
         # True while the current turn may see private vault notes (its
         # builder passed a ``cue_query``). Background jobs inherit it.
         self._turn_may_look_up: bool = False
@@ -666,14 +674,6 @@ class SpeakingDaemon:
         # turn lock) — still undelivered, still retractable.
         self._retracted_events: list[Any] = []
         self._consumer_waiting: Any = None
-        # Drain-stopper flag — flipped True by ``_send_message`` when
-        # Alice replies on the inbound channel. Once she's emitted the
-        # user-visible reply, further mid-turn injections would land
-        # context the model can't act on ("here's a follow-up" after
-        # the conversation already rolled). So once replied, producers
-        # stop diverting and the hook stops injecting for this turn.
-        # Reset to False on turn entry.
-        self._current_turn_replied: bool = False
         # Whether the turn is spoken, and so perhaps heard by others (a voice
         # mode), and what a fork had done of its work (``Forks.hand_over``).
         self._turn_voice: Optional[str] = None
@@ -1156,7 +1156,10 @@ class SpeakingDaemon:
             summary_path=self._summary_path,
             compaction=self.compaction,
             cli_transport=self.cli_transport,
-            turn_did_send_getter=lambda: self._turn_did_send or self._answered_by_ringing(),
+            turn_did_send_getter=lambda: (
+                (self._turn_did_send or self._answered_by_ringing())
+                and not follow_ups_module.open_ones(self._turn_follow_ups)
+            ),
             may_stay_silent_getter=lambda: (
                 self._current_turn_kind == "signal" and not self._turn_unanswered_ask
             ),
@@ -1272,6 +1275,8 @@ class SpeakingDaemon:
         """
         self._turn_did_send = False
         self._turn_last_outbound = None
+        self._turn_follow_ups = []
+        self._turn_chat_joined = []
         self._turn_may_look_up = bool(cue_query)
         self._turn_may_search = bool(cue_query) and not cue_query.stranger
         self._turn_began_with = self._turn_audience = audience
@@ -1452,6 +1457,7 @@ class SpeakingDaemon:
                 if writer is not None and writer.id == self._calls.rung_last:
                     # That is her answer. A question read after it is still open.
                     self._turn_rang_them, self._turn_unanswered_ask = True, False
+                    follow_ups_module.answered(self._turn_follow_ups)
         self.events.emit("call_placed" if ok else "call_refused", person=person[:40], detail=detail)
         return ok, detail
 
@@ -2145,29 +2151,20 @@ class SpeakingDaemon:
         # No in-flight turn, no channel to inject into.
         if self._current_reply_channel is None:
             return False
-        # Once Alice has replied on the channel, the conversation has
-        # logically rolled — drained messages would be acting on a
-        # finished thread. Queue as a new turn instead. Exception: a
-        # live pi steer inbox means the turn is still working after an
-        # early "on it" reply (e.g. waiting on a long tool) — steer the
-        # follow-up in so it isn't stuck in silence behind the turn.
-        # Undelivered steers still roll over via the turn-end flush.
-        if self._current_turn_replied:
-            steer = getattr(self, "_pi_steer", None)
-            if steer is None or not steer.active:
-                return False
+        # A reply doesn't close this: she says "on it" first and then works,
+        # so most of a longer turn comes after its first message. What the
+        # turn never reads rolls over via the turn-end flush.
         cur_key = self._channel_key(self._current_reply_channel)
         new_key = self._channel_key(channel)
-        if cur_key != new_key:
+        if cur_key != new_key or not self._may_join(original_event):
             return False
         if isinstance(original_event, CLIEvent) and original_event.message.metadata.get(
             "voice_mode"
         ):
             self._others_may_hear()
-        if getattr(self, "_current_group_acl", None) is None:
-            self._turn_other = other_people_module.joined(
-                getattr(self, "_turn_other", None), other_people_module.for_event(self, original_event)
-            )
+        self._turn_other = other_people_module.joined(
+            getattr(self, "_turn_other", None), other_people_module.for_event(self, original_event)
+        )
         self._turn_inbound = [*getattr(self, "_turn_inbound", ()), text or ""]
         entry_id = uuid.uuid4().hex[:12]
         self._mid_turn_inbox.setdefault(cur_key, []).append(
@@ -2200,6 +2197,31 @@ class SpeakingDaemon:
         )
         self._ack_mid_turn_queued(original_event)
         return True
+
+    def _may_join(self, event: Any) -> bool:
+        """Whether the message may go into the running turn: only if whoever
+        wrote it is who the turn is for. The turn has that person's tools, and
+        a conversation id or an e-mail thread can have more people in it. Never
+        into or from a group. Anything unclear gets a turn of its own."""
+        sender = follow_ups_module.sender_of(event)
+        if sender is None or getattr(self, "_current_group_acl", None) is not None:
+            return False
+        now = getattr(self, "_turn_other", None)
+        who = other_people_module.for_event(self, event)
+        if (now and now.person) != (who and who.person):
+            return False
+        started = getattr(self, "_turn_from", None)
+        if started is None:
+            # Not begun by a message (a finished job): the owner's, or theirs.
+            return who is not None or _dispatch_module._from_owner(self, *sender)
+        if started == sender:
+            return True
+        try:
+            a, b = (self.address_book.lookup_by_native(*s) for s in (started, sender))
+        except Exception:  # noqa: BLE001 — unsure means no
+            log.debug("sender check failed", exc_info=True)
+            return False
+        return a is not None and b is not None and a.id == b.id
 
     async def _notify_turn_aborted(self, text: str, *, owner_only: bool = False) -> None:
         """TurnRunner's ``turn_aborted_notifier``: reply on the running
@@ -2244,6 +2266,11 @@ class SpeakingDaemon:
                 "while you were working on this turn ---"
             )
         body_lines = [f"{principal}: {text}" for text in texts]
+        if getattr(self, "_turn_did_send", False):
+            body_lines.append(
+                "--- You hadn't read this when you wrote your last message, so "
+                "that doesn't answer it. If it needs an answer, send one. ---"
+            )
         return "\n".join([header, *body_lines])
 
     # -- pi steering -----------------------------------------------------
@@ -2277,7 +2304,7 @@ class SpeakingDaemon:
             on_close=self._on_pi_steer_closed,
         ).open()
         self._pi_steer = inbox
-        if self._current_reply_channel is not None and not self._current_turn_replied:
+        if self._current_reply_channel is not None:
             key = self._channel_key(self._current_reply_channel)
             for text, evt, entry_id in self._mid_turn_inbox.get(key, []):
                 inbox.push(
@@ -2396,6 +2423,8 @@ class SpeakingDaemon:
         for text, event, eid in entries:
             if isinstance(event, chat_inject_module.ChatInject):
                 self._chat_inject_delivered(event, eid, text)
+            else:
+                follow_ups_module.read(self, event)
         if store is not None:
             for _text, _evt, eid in entries:
                 # Keep the record until the turn ends: if the process
@@ -2440,10 +2469,7 @@ class SpeakingDaemon:
                 if silent_ack_module.asks(env.body):
                     self._turn_unanswered_ask = True
             with contextlib.suppress(RuntimeError):
-                asyncio.get_running_loop().create_task(
-                    sig.set_message_state(channel, env.timestamp, "received"),
-                    name="sig-steered-ack",
-                )
+                sig.show_read(channel, env.timestamp)
 
     # -- Chat-tab "Send now" (see internal/chat_inject.py) -------------
 
@@ -2453,10 +2479,9 @@ class SpeakingDaemon:
         Signal follow-up), framed as a correction.
 
         Returns ``"injected"``, or ``"next-turn"`` when there is no turn to
-        inject into (none in flight, a no-conversation turn, the window is
-        closed because she already replied) — the surface stays queued and
-        runs as its own turn, as if Send now was never tapped — or
-        ``"gone"`` when its own turn already claimed it (or Edit did).
+        inject into (none in flight, a no-conversation turn) — the surface
+        stays queued and runs as its own turn, as if Send now was never
+        tapped — or ``"gone"`` when its own turn already claimed it (or Edit did).
         Runs on the event loop, so it can't interleave with a drain.
         """
         kind = getattr(self, "_current_turn_kind", None)
@@ -2475,11 +2500,6 @@ class SpeakingDaemon:
         elif getattr(self, "_others_locked", False) and getattr(getattr(self, "_turn_other", None), "held", False):
             # In somebody else's turn what the owner asks for would be refused.
             reason = "other-person"
-        elif self._current_turn_replied:
-            # Same window rule as ``divert_to_mid_turn``.
-            steer = getattr(self, "_pi_steer", None)
-            if steer is None or not steer.active:
-                reason = "replied"
         if reason is not None:
             self.events.emit(
                 "chat_inject_fallback", message_at=inj.message_at, reason=reason
@@ -2546,11 +2566,63 @@ class SpeakingDaemon:
             "chat_inject_delivered", message_at=inj.message_at, entry_id=entry_id
         )
 
+    def _take_chat_follow_ups(self) -> str:
+        """What the owner has written on the Chat tab while his own console turn
+        runs, for after the tool call that just ended; "" if nothing. Until this
+        moment he can still take a waiting message back (Edit)."""
+        if (
+            not getattr(self, "_current_turn_is_status_chat", False)
+            or getattr(self, "_live_turns", 0) <= 0
+            or getattr(self, "_fork", None) is not None
+            or getattr(self, "_turn_voice", None)
+            or getattr(self, "_current_group_acl", None) is not None
+            or getattr(self, "_turn_other", None) is not None
+            or _knows_private(self)
+        ):
+            return ""
+        found = chat_inject_module.claim_follow_ups(self._surface_watcher.surface_dir)
+        if not found:
+            return ""
+        note_owner_module.joined(self, found)
+        block = _soul_page_for_joined(self, *found) + chat_inject_module.format_follow_ups(
+            [inj.text for inj in found]
+        )
+        for inj in found:
+            self._turn_chat_joined.append(follow_ups_module.FollowUp(inj, inj.words))
+            self._turn_inbound = [*getattr(self, "_turn_inbound", ()), inj.words]
+            with contextlib.suppress(Exception):
+                self.turn_runner.mark_chat_read(inj.message_at)
+            self.events.emit("chat_follow_up_read", message_at=inj.message_at)
+        return block
+
+    def _settle_chat_follow_ups(self) -> None:
+        """Turn-end: console messages the turn has read and dealt with are done.
+        A question she didn't answer after reading it stays where it is and gets
+        its own turn, and so does all of it when the turn broke off."""
+        joined, self._turn_chat_joined = getattr(self, "_turn_chat_joined", []), []
+        went_through = getattr(self.turn_runner, "clean_end", True) is not False if joined else True
+        for f in joined:
+            if f.answered or (went_through and not f.asks):
+                chat_inject_module.archive_delivered(f.event)
+            else:
+                self.events.emit("chat_follow_up_unanswered", message_at=f.event.message_at)
+
+    def _put_back(self, events: list[Any]) -> None:
+        """Messages a turn held: next in line, on the queue they belong to.
+        The dispatcher has no handler for Signal's and would throw them away."""
+        signal_events = [e for e in events if isinstance(e, SignalEvent)]
+        others = [e for e in events if not isinstance(e, SignalEvent)]
+        if others:
+            self._queue.put_back(others)
+        if signal_events:
+            self.signal_transport.requeue(signal_events)
+
     def _flush_chat_injects(self) -> None:
         """Turn-end (called by both consumers, under the turn lock, before
         the next turn can start). Send-now messages the turn never drained
         fall back to their own queued surface turn; delivered records are
         retired (the turn that saw them completed)."""
+        self._settle_chat_follow_ups()
         key = chat_inject_module.INJECT_KEY
         pending = self._mid_turn_inbox.pop(key, [])
         steer = getattr(self, "_pi_steer", None)
@@ -2603,23 +2675,7 @@ class SpeakingDaemon:
             )
         if not pending:
             return
-        # Signal has its own queue and consumer; the dispatcher has no
-        # handler for its events and would throw them away.
-        signal_events: list[SignalEvent] = []
-        for entry in pending:
-            event = entry[1]
-            if isinstance(event, SignalEvent):
-                signal_events.append(event)
-                continue
-            try:
-                self._queue.put_nowait(event)
-            except asyncio.QueueFull:
-                log.warning(
-                    "mid_turn flush: queue full; dropping message on %s",
-                    key,
-                )
-        if signal_events:
-            self.signal_transport.requeue(signal_events)
+        self._put_back([event for _text, event, _eid in pending])
         self.events.emit(
             "mid_turn_inbox_flushed",
             channel=key,
@@ -3051,11 +3107,9 @@ class SpeakingDaemon:
         :func:`cron_hook.record_cron_tool_outcome` so a broken sidecar
         can't regress the mid-turn drain or Task interception.
 
-        Stops draining once Alice has replied on the channel for this
-        turn (``_current_turn_replied`` set by ``_send_message``).
-        Drained-but-too-late messages would land in context that the
-        model can't act on; better to let them queue as the next turn
-        from the user's POV. (Alice's design call.)
+        Goes on after Alice has sent something: she says "on it" first
+        and works after that. What she reads then needs an answer of its
+        own (:mod:`.follow_ups`).
         """
         note_owner_module.stamp_written(self, input_data)
         # Cron sidecar mirror — fire regardless of channel / reply
@@ -3075,8 +3129,10 @@ class SpeakingDaemon:
             # A record, or that a fork has told the same person something.
             if brief := forks.brief(voice=bool(self._turn_voice)):
                 blocks.append(brief)
-        if self._current_turn_replied:
-            return _more_context(blocks)
+        if follow_ups_module.answers_in_console(cron_tool_name, input_data.get("tool_input")):
+            follow_ups_module.answered(getattr(self, "_turn_chat_joined", ()))
+        if block := self._take_chat_follow_ups():
+            blocks.append(block)
         # Send-now chat corrections (any in-flight turn, channel or not).
         inject_key = chat_inject_module.INJECT_KEY
         injected = self._mid_turn_inbox.pop(inject_key, [])
@@ -4035,9 +4091,7 @@ class SpeakingDaemon:
                 # already shows Alice's text. Skip the Signal RPC but
                 # still flip the did-send / replied flags so the turn
                 # doesn't fire a ``missed_reply`` event.
-                self._turn_last_outbound = text
-                self._turn_did_send = True
-                self._current_turn_replied = True
+                self._has_sent(text)
                 return ""
             if reading.error:
                 # Fail-open path. Emit so we can see if presence is
@@ -4064,14 +4118,7 @@ class SpeakingDaemon:
             )
         if after_call is not None:
             after_call.sent = True
-        self._turn_last_outbound = text
-        self._turn_did_send = True
-        # Drain-stopper for mid-turn injection. Once the user-visible
-        # reply has landed, further mid-turn injections would surface
-        # context the model can't act on (conversation has rolled).
-        # Producers stop diverting and the PostToolUse hook stops
-        # draining once this flips. Reset to False on turn entry.
-        self._current_turn_replied = True
+        self._has_sent(text)
 
         peer_inbox = getattr(self, "_current_a2a_peer_inbox", None)
         if (
@@ -4082,6 +4129,13 @@ class SpeakingDaemon:
         ):
             self._deliver_status_to_peer_inbox(peer_inbox, text)
         return remark or ""
+
+    def _has_sent(self, text: str) -> None:
+        """A message of this turn is out. It answers what she had read by then."""
+        self._turn_last_outbound = text
+        self._turn_did_send = True
+        follow_ups_module.answered(getattr(self, "_turn_follow_ups", ()))
+        follow_ups_module.answered(getattr(self, "_turn_chat_joined", ()))
 
     async def _react(self, emoji: str) -> None:
         """The ``react`` tool: react to the Signal message this turn is
@@ -4104,6 +4158,7 @@ class SpeakingDaemon:
         if not ok:
             raise RuntimeError("Signal didn't accept the reaction")
         self._turn_unanswered_ask = False
+        follow_ups_module.answered(self._turn_follow_ups)
 
     def _deliver_status_to_peer_inbox(self, inbox: ChannelRef, text: str) -> None:
         """Also deliver a STATUS reply to a scoped peer's A2A inbox.

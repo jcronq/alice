@@ -90,7 +90,7 @@ def _daemon(inbox):
     d._peer_inbox_tasks = set()
     d._turn_did_send = False
     d._turn_last_outbound = None
-    d._current_turn_replied = False
+    d._has_sent = types.MethodType(SpeakingDaemon._has_sent, d)
     d.events = MagicMock()
     d._dispatch_outbound = AsyncMock()
 

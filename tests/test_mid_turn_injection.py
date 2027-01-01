@@ -17,7 +17,10 @@ import asyncio
 from typing import Any, Optional
 
 from alice_speaking.daemon import SpeakingDaemon
+from alice_speaking.other_people import OtherPerson
+from alice_speaking.infra.signal_rpc import SignalEnvelope
 from alice_speaking.transports.base import ChannelRef
+from alice_speaking.transports.signal import SignalEvent
 
 
 # ---------------------------------------------------------------------------
@@ -33,13 +36,13 @@ class _StubEvents:
 
 
 class _StubQueue:
-    """Bare-bones asyncio.Queue.put_nowait surface."""
+    """Bare-bones ``JournaledQueue.put_back`` surface."""
 
     def __init__(self) -> None:
         self.items: list[Any] = []
 
-    def put_nowait(self, x: Any) -> None:
-        self.items.append(x)
+    def put_back(self, events: list[Any]) -> None:
+        self.items.extend(events)
 
 
 class _StubDaemon:
@@ -60,6 +63,9 @@ class _StubDaemon:
     _on_pi_steer_closed = SpeakingDaemon._on_pi_steer_closed
     _open_pi_steer = SpeakingDaemon._open_pi_steer
     _ack_mid_turn_queued = SpeakingDaemon._ack_mid_turn_queued
+    _may_join = SpeakingDaemon._may_join
+    _put_back = SpeakingDaemon._put_back
+    _take_chat_follow_ups = SpeakingDaemon._take_chat_follow_ups
 
     def __init__(self) -> None:
         self.events = _StubEvents()
@@ -70,7 +76,8 @@ class _StubDaemon:
         self.cli_transport = None
         self._current_reply_channel: Optional[ChannelRef] = None
         self._current_principal_display_name: Optional[str] = None
-        self._current_turn_replied: bool = False
+        # No address book here, so everybody is "unknown": the same person.
+        self._turn_from, self._turn_other = ("signal", "+15551234567"), OtherPerson("unknown")
 
 
 def _bind(stub: _StubDaemon):
@@ -83,6 +90,10 @@ def _bind(stub: _StubDaemon):
         "post_hook": SpeakingDaemon._posttooluse_hook.__get__(stub, _StubDaemon),
         "channel_key": SpeakingDaemon._channel_key,
     }
+
+
+def _message(body: str = "hi", source: str = "+15551234567") -> SignalEvent:
+    return SignalEvent(envelope=SignalEnvelope(timestamp=1, source=source, body=body), sender_name="Jason")
 
 
 def _signal_channel(addr: str = "+15551234567") -> ChannelRef:
@@ -105,7 +116,7 @@ def test_divert_returns_true_for_same_channel_in_flight() -> None:
     stub = _StubDaemon()
     stub._current_reply_channel = _signal_channel("+15551234567")
     fns = _bind(stub)
-    sentinel = object()
+    sentinel = _message()
     diverted = fns["divert_to_mid_turn"](
         _signal_channel("+15551234567"), "follow-up", sentinel
     )
@@ -121,7 +132,7 @@ def test_divert_returns_false_for_different_channel() -> None:
     stub._current_reply_channel = _signal_channel("+15551234567")
     fns = _bind(stub)
     diverted = fns["divert_to_mid_turn"](
-        _signal_channel("+15559999999"), "from someone else", object()
+        _signal_channel("+15559999999"), "from someone else", _message(source="+15559999999")
     )
     assert diverted is False
     assert stub._mid_turn_inbox == {}
@@ -142,25 +153,23 @@ def test_divert_returns_false_for_different_transport() -> None:
     assert diverted is False
 
 
-def test_divert_stops_after_send_message_flag_flips() -> None:
-    """Once Alice has replied on the channel, conversation has rolled.
-    Further inbound queues as next turn, doesn't inject."""
+def test_divert_goes_on_after_she_has_sent_something() -> None:
+    """She says "on it" first and works after that."""
     stub = _StubDaemon()
     stub._current_reply_channel = _signal_channel()
-    stub._current_turn_replied = True  # _send_message already fired
+    stub._turn_did_send = True
     fns = _bind(stub)
-    diverted = fns["divert_to_mid_turn"](_signal_channel(), "late follow-up", object())
-    assert diverted is False
-    assert stub._mid_turn_inbox == {}
+    diverted = fns["divert_to_mid_turn"](_signal_channel(), "late follow-up", _message())
+    assert diverted is True
 
 
 def test_divert_accumulates_multiple_messages() -> None:
     stub = _StubDaemon()
     stub._current_reply_channel = _signal_channel()
     fns = _bind(stub)
-    fns["divert_to_mid_turn"](_signal_channel(), "first", object())
-    fns["divert_to_mid_turn"](_signal_channel(), "second", object())
-    fns["divert_to_mid_turn"](_signal_channel(), "third", object())
+    fns["divert_to_mid_turn"](_signal_channel(), "first", _message())
+    fns["divert_to_mid_turn"](_signal_channel(), "second", _message())
+    fns["divert_to_mid_turn"](_signal_channel(), "third", _message())
     key = "signal:+15551234567"
     assert [t for t, _e, _i in stub._mid_turn_inbox[key]] == ["first", "second", "third"]
 
@@ -169,7 +178,7 @@ def test_divert_emits_event_per_message() -> None:
     stub = _StubDaemon()
     stub._current_reply_channel = _signal_channel()
     fns = _bind(stub)
-    fns["divert_to_mid_turn"](_signal_channel(), "msg", object())
+    fns["divert_to_mid_turn"](_signal_channel(), "msg", _message())
     kinds = [k for k, _ in stub.events.emitted]
     assert "mid_turn_inbound_diverted" in kinds
 
@@ -231,22 +240,18 @@ def test_hook_drains_multiple_messages_in_order() -> None:
     assert 0 < idx_first < idx_second < idx_third
 
 
-def test_hook_skips_drain_after_send_message_replied() -> None:
-    """Once Alice replied for this turn, the hook must NOT drain
-    even if messages are sitting in the inbox (would be context the
-    model can't act on)."""
+def test_hook_drains_after_a_reply_and_says_it_is_still_open() -> None:
     stub = _StubDaemon()
     stub._current_reply_channel = _signal_channel()
-    stub._current_turn_replied = True
+    stub._turn_did_send = True
     stub._mid_turn_inbox["signal:+15551234567"] = [
         ("stranded message", object(), "id-1"),
     ]
     fns = _bind(stub)
     result = asyncio.run(fns["post_hook"]({"tool_name": "Bash"}, "toolu_1", None))
-    assert result == {}
-    # Messages stay in the inbox — turn-end flush will push them back to
-    # the dispatcher queue as a fresh next-turn.
-    assert len(stub._mid_turn_inbox["signal:+15551234567"]) == 1
+    context = result["hookSpecificOutput"]["additionalContext"]
+    assert "stranded message" in context and "hadn't read this" in context
+    assert not stub._mid_turn_inbox
 
 
 # ---------------------------------------------------------------------------
@@ -347,8 +352,8 @@ def test_signal_steer_delivery_swaps_reaction_to_eyes() -> None:
     calls: list[tuple] = []
 
     class _Sig:
-        async def set_message_state(self, channel, ts, state):
-            calls.append((channel.address, ts, state))
+        def show_read(self, channel, ts):
+            calls.append((channel.address, ts))
 
     stub.signal_transport = _Sig()
     ev = SignalEvent(
@@ -361,7 +366,7 @@ def test_signal_steer_delivery_swaps_reaction_to_eyes() -> None:
         await asyncio.sleep(0)
 
     asyncio.run(run())
-    assert calls == [("+15551234567", 4242, "received")]
+    assert calls == [("+15551234567", 4242)]
 
 
 def test_stitch_ack_default_is_hourglass_and_received_is_eyes() -> None:

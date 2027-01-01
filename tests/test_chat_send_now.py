@@ -11,7 +11,7 @@ correction, and must never drop it:
   to ``SpeakingDaemon.inject_chat_message``;
 * the PostToolUse hook / pi steer inbox drains it (delivered → surface
   archived, bubble's Queued cleared);
-* no turn / replied / undrained → the surface runs as its own next turn.
+* no turn / undrained → the surface runs as its own next turn.
 
 Fakes only: stub daemon objects bound to the real methods, a real
 asyncio.Lock for "turn in flight", tmp dirs. No live LLM, no live site.
@@ -72,6 +72,8 @@ class _Stub:
     inject_chat_message = SpeakingDaemon.inject_chat_message
     _chat_inject_delivered = SpeakingDaemon._chat_inject_delivered
     _flush_chat_injects = SpeakingDaemon._flush_chat_injects
+    _settle_chat_follow_ups = SpeakingDaemon._settle_chat_follow_ups
+    _take_chat_follow_ups = SpeakingDaemon._take_chat_follow_ups
     _posttooluse_hook = SpeakingDaemon._posttooluse_hook
     _mid_turn_delivered = SpeakingDaemon._mid_turn_delivered
     _format_mid_turn_block = SpeakingDaemon._format_mid_turn_block
@@ -87,7 +89,6 @@ class _Stub:
         self._current_turn_kind = None
         self._current_reply_channel = None
         self._current_principal_display_name = None
-        self._current_turn_replied = False
         self._mid_turn_inbox: dict[str, list] = {}
         self._mid_turn_store = MidTurnStore(tmp_path / "mid-turn-inbox")
         self._pi_steer = None
@@ -264,18 +265,18 @@ def test_signal_turn_gets_both_its_follow_up_and_the_chat_correction(tmp_path):
     assert stub._mid_turn_inbox == {}
 
 
-def test_replied_turn_falls_back(tmp_path):
+def test_a_turn_that_has_replied_still_takes_it(tmp_path):
     cfg = _cfg(tmp_path)
     _seed(cfg)
     stub = _Stub(tmp_path)
 
     async def turn(s):
-        s._current_turn_replied = True
-        return s.inject_chat_message(_inj(cfg))
+        s._turn_did_send = True
+        assert s.inject_chat_message(_inj(cfg)) == "injected"
+        return await _post(s)
 
-    assert _in_turn(stub, "signal", turn) == "next-turn"
-    assert chat_claim.claimed_as(cfg.surface_dir, AT) is None
-    assert (cfg.surface_dir / SURFACE).exists()
+    out = _in_turn(stub, "signal", turn)
+    assert "Jason: bible" in out["hookSpecificOutput"]["additionalContext"]
 
 
 def test_idle_flush_turn_never_takes_a_correction(tmp_path):

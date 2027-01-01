@@ -66,6 +66,10 @@ features, and the first one when an update needs real work from you.
 
 ### What's new
 
+- **Write on while she works.** She often answers "on it" and only then does the work. What you wrote after that used to wait, without a sign, until she
+  was done. Now it gets the ⏳ at once, she reads it after her next step (👀), and a question among it gets an answer of its own. On Signal and in the
+  console chat. A message that waits behind another chat shows the ⏳ after five seconds, and none keeps it for good, not even after a restart.
+  In an e-mail thread or a shared conversation nobody else's message gets into a turn that is yours: it gets its own.
 - **In a conversation her words appear as she says them,** like a live transcript, not before. If you interrupt her, they stop where her voice stopped; when the
   conversation is over, the chat has all of the answer, as always. If the sound fails, the text comes all the same. In the phone app too, with its next
   install, and there the conversation screen is empty again afterwards. See `docs/components/words_as_spoken.md`.

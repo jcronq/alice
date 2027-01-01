@@ -29,6 +29,7 @@ from core.note_fields import NoteFields
 from core.sdk_compat import _short
 
 from . import call_private
+from . import follow_ups as follow_ups_module
 from . import missed_reply as missed_reply_module
 from . import missed_reply_recovery as missed_reply_recovery_module
 from . import note_owner
@@ -238,6 +239,7 @@ async def _fire_missed_reply_guardrail(
     sender_name: str,
     turn_id: str,
     turn_start_ms: int,
+    since_call: int = 0,
 ) -> bool:
     """Send the missed-reply fallback + drop a fault surface + (grand-alice)
     A2A-notify main-alice.
@@ -289,7 +291,7 @@ async def _fire_missed_reply_guardrail(
     #    audit surface so thinking can track the flake rate, emit
     #    ``guardrail_suppressed``, and return True so the caller marks
     #    the turn ``"replied"``.
-    tool_calls = _tool_calls_with_input_snapshot(ctx)
+    tool_calls = _tool_calls_with_input_snapshot(ctx)[since_call:]
     signal_log_path = getattr(
         getattr(ctx, "cfg", None), "signal_log_path", None
     )
@@ -427,6 +429,33 @@ async def _fire_missed_reply_guardrail(
             )
 
     return sent_ok
+
+
+def _starts(ctx: DaemonContext, msg: Any) -> None:
+    """Whose turn begins with ``msg``. Before the reply channel is set: from
+    then on a follow-up may join, if it is theirs."""
+    who = msg.principal
+    ctx._turn_from = (who.transport, who.native_id)
+    ctx._turn_other = other_people.for_message(ctx, transport=who.transport, native_id=who.native_id)
+
+
+def _write_up(
+    ctx: DaemonContext, *, error: Optional[str] = None, requeue: bool = False
+) -> tuple[Optional[str], Any]:
+    """The turn is over: the answer to what began it, for the turn log, and
+    a function that logs the follow-ups after that. ``requeue``, for a turn
+    without a missed-reply check: questions it read on the way and left
+    without an answer get a turn of their own. After :func:`_retire_mid_turn`,
+    so that they come before what the turn never read."""
+    joined = getattr(ctx, "_turn_follow_ups", [])
+    ctx._turn_follow_ups, ctx._turn_from, ctx._turn_other = [], None, None
+    first, *rest = follow_ups_module.outbounds(joined, getattr(ctx, "_turn_last_outbound", None))
+    left = follow_ups_module.open_ones(joined) if requeue else []
+    if left:
+        ctx._put_back([f.event for f in left])
+        ctx.events.emit("follow_up_unanswered", count=len(left))
+    done = [(f, answer) for f, answer in zip(joined, rest) if f not in left]
+    return first, lambda: follow_ups_module.log_turns(ctx, done, error=error)
 
 
 def _retire_mid_turn(ctx: DaemonContext) -> None:
@@ -678,13 +707,14 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
     )
     note_owner.expect(ctx, turn_id, note_owner.of_message, "signal", source, group=group_id or "",
                       channel=("signal", channel.address))
+    # Before the channel: from then on a follow-up may join, if it is theirs.
+    ctx._turn_from = None if is_group else ("signal", source)
+    ctx._turn_other = None if is_group else other_people.for_message(
+        ctx, transport="signal", native_id=source, attachments=all_attachments
+    )
     ctx._current_reply_channel = channel
     ctx._turn_inbound = [ev.envelope.body or "" for ev in batch]
     ctx._current_principal_display_name = sender_name
-    # Reset the drain-stopper for this turn — Alice hasn't replied
-    # yet, so mid-turn injection is open. Flips True once she fires
-    # send_message; reset here for the NEXT turn's allow-window.
-    ctx._current_turn_replied = False
     # Replies to inbound bypass quiet hours — the user expects an
     # answer when they ask something, regardless of the clock. Typing
     # indicator fires too so they see Alice working.
@@ -705,6 +735,8 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 channel, ev.envelope.timestamp, "received"
             )
     terminal_state = "abandoned"
+    sent = False
+    unanswered: list[follow_ups_module.FollowUp] = []
     # The message a reaction goes on: the sender's last one. In a group,
     # the last one that was meant for Alice, if any.
     for_alice = [
@@ -778,15 +810,17 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 transport="signal",
                 native_id=source,
             ),
-            **other_people.kwargs(
-                None if is_group else other_people.for_message(
-                    ctx, transport="signal", native_id=source, attachments=all_attachments
-                )
-            ),
+            # With the files of whoever joined while it was being prepared.
+            **other_people.kwargs(ctx._turn_other),
         )
-        if ctx._turn_did_send or getattr(ctx, "_answered_by_ringing", bool)():
+        sent = ctx._turn_did_send or getattr(ctx, "_answered_by_ringing", bool)()
+        # What she read after her last message can't have been answered by it.
+        unanswered = follow_ups_module.open_ones(getattr(ctx, "_turn_follow_ups", ())) if sent else []
+        if sent:
             terminal_state = "replied"
-        elif getattr(
+        if sent and not unanswered:
+            pass
+        elif not sent and getattr(
             getattr(ctx, "turn_runner", None), "last_silence_deliberate", False
         ):
             # Nothing to say, on purpose: not a missed reply. The sender
@@ -834,9 +868,17 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                 source=source,
                 sender_name=sender_name,
                 turn_id=turn_id,
-                turn_start_ms=turn_start_ms,
+                # What went out before she read the question is no answer to it.
+                turn_start_ms=int(unanswered[0].read_at * 1000) if unanswered else turn_start_ms,
+                since_call=unanswered[0].calls_before if unanswered else 0,
             ):
                 terminal_state = "replied"
+            else:
+                for f in unanswered:
+                    with contextlib.suppress(Exception):
+                        await ctx.signal_transport.set_message_state(
+                            channel, f.event.envelope.timestamp, "abandoned"
+                        )
     except Exception as exc:  # noqa: BLE001
         log.exception("turn failed for %s", sender_name)
         error = f"{type(exc).__name__}: {exc}"
@@ -862,6 +904,8 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         ctx._current_group_acl = prev_group_acl
+        ctx._turn_from = ctx._turn_other = None
+        joined, ctx._turn_follow_ups = getattr(ctx, "_turn_follow_ups", []), []
         react_target, ctx._react_target = ctx._react_target, prev_react_target
         reacted_ts = getattr(ctx, "_turn_reacted_ts", None)
         if (
@@ -888,6 +932,18 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                     reason="silent_turn",
                     turn_id=turn_id,
                 )
+        elif (
+            joined
+            and error is None
+            and (sent or reacted_ts is not None)
+            and not joined[-1].answered
+            and not follow_ups_module.open_ones(joined)
+        ):
+            # She had answered before, and had nothing to say to what came after.
+            with contextlib.suppress(Exception):
+                await ctx.signal_transport.acknowledge(
+                    ctx, channel, source, joined[-1].event.envelope.timestamp, reason="silent_follow_up", turn_id=turn_id
+                )
         for ev in written:
             if terminal_state == "silent" or (
                 terminal_state == "replied" and ev.envelope.timestamp == reacted_ts
@@ -910,6 +966,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
         interrupted = _interrupted_snapshot(
             ctx, [(sender_name, ev.envelope.body or "") for ev in batch]
         )
+        answers = follow_ups_module.outbounds(joined, ctx._turn_last_outbound)
         for i, ev in enumerate(batch):
             is_last = i == len(batch) - 1
             ctx.turns.append(
@@ -917,7 +974,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                     sender_number=ev.envelope.source,
                     sender_name=sender_name,
                     inbound=ev.envelope.body,
-                    outbound=(ctx._turn_last_outbound if is_last else None),
+                    outbound=(answers[0] if is_last else None),
                     error=error,
                     # Only the last envelope drove the actual SDK turn,
                     # so only it carries the vault retrieval that fed
@@ -929,6 +986,7 @@ async def handle_signal(ctx: DaemonContext, batch: list["SignalEvent"]) -> None:
                     channel="group" if ev.envelope.group_id else "direct",
                 )
             )
+        follow_ups_module.log_turns(ctx, zip(joined, answers[1:]), error=error, channel="direct")
         ctx.events.emit(
             "signal_turn_end",
             turn_id=turn_id,
@@ -960,7 +1018,9 @@ async def _deliver_unsent_final_text(
     Never raises; returns True when a reply was delivered.
     """
     text = (final_text or "").strip()
-    if not text or getattr(ctx, "_turn_did_send", False):
+    # A follow-up she read after her last message is answered by this text.
+    waiting = any(not f.answered for f in getattr(ctx, "_turn_follow_ups", ()))
+    if not text or (getattr(ctx, "_turn_did_send", False) and not waiting):
         return False
     try:
         from .tools.messaging import SELF_RECIPIENT
@@ -1038,10 +1098,10 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
     ctx._current_turn_kind = "cli"
     _about(ctx, turn_id, turn_id, speaking_to=("cli", msg.principal.native_id))
     note_owner.expect(ctx, turn_id, note_owner.of_cli, msg, channel=("cli", msg.principal.native_id))
+    _starts(ctx, msg)
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
-    ctx._current_turn_replied = False
     _set_trace_requested(ctx, bool(msg.metadata.get("trace")))
     error: Optional[str] = None
     try:
@@ -1084,9 +1144,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
                 native_id=msg.principal.native_id,
                 voice_mode=msg.metadata.get("voice_mode"),
             ),
-            **other_people.kwargs(
-                other_people.for_message(ctx, transport="cli", native_id=msg.principal.native_id)
-            ),
+            **other_people.kwargs(ctx._turn_other),
         )
         await _deliver_unsent_final_text(ctx, final_text, turn_id=turn_id, kind="cli")
     except Exception as exc:  # noqa: BLE001
@@ -1111,6 +1169,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
         # the model roll over as the next turn (mirrors handle_signal).
         ctx._current_turn_kind = prev_kind
         _retire_mid_turn(ctx)
+        answer, log_follow_ups = _write_up(ctx, error=error)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
@@ -1123,7 +1182,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
                 sender_number=msg.principal.native_id,
                 sender_name=msg.principal.display_name,
                 inbound=msg.text,
-                outbound=ctx._turn_last_outbound,
+                outbound=answer,
                 error=error,
                 vault_context=vault_context,
                 vault_candidates=vault_candidates,
@@ -1131,6 +1190,7 @@ async def handle_cli(ctx: DaemonContext, event: "CLIEvent") -> None:
                 interrupted=interrupted,
             )
         )
+        log_follow_ups()
         ctx.events.emit(
             "cli_turn_end",
             turn_id=turn_id,
@@ -1400,10 +1460,10 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
     prev_display_name = ctx._current_principal_display_name
     ctx._current_turn_kind = "gmail"
     _notes_of(ctx, turn_id, msg, address=thread_id)
+    _starts(ctx, msg)
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
-    ctx._current_turn_replied = False
     error: Optional[str] = None
     try:
         now = datetime.datetime.now().astimezone()
@@ -1418,9 +1478,7 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
             prompt,
             turn_id=turn_id,
             outbound_recipient=f"gmail:{msg.principal.native_id}",
-            **other_people.kwargs(
-                other_people.for_message(ctx, transport="gmail", native_id=msg.principal.native_id)
-            ),
+            **other_people.kwargs(ctx._turn_other),
             **soul.kwargs(
                 ctx,
                 soul.for_message,
@@ -1453,6 +1511,7 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
     finally:
         ctx._current_turn_kind = prev_kind
         _retire_mid_turn(ctx)
+        answer, log_follow_ups = _write_up(ctx, error=error, requeue=True)
         ctx._current_reply_channel = prev_channel
         ctx._current_principal_display_name = prev_display_name
         vault_context, vault_candidates = _vault_snapshot(ctx)
@@ -1465,7 +1524,7 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
                 sender_number=msg.principal.native_id,
                 sender_name=msg.principal.display_name,
                 inbound=msg.text,
-                outbound=ctx._turn_last_outbound,
+                outbound=answer,
                 error=error,
                 vault_context=vault_context,
                 vault_candidates=vault_candidates,
@@ -1473,6 +1532,7 @@ async def handle_gmail(ctx: DaemonContext, event: "GmailEvent") -> None:
                 interrupted=interrupted,
             )
         )
+        log_follow_ups()
         ctx.events.emit(
             "gmail_turn_end",
             turn_id=turn_id,
@@ -1520,10 +1580,6 @@ async def handle_viewer_chat(ctx: DaemonContext, event: "ViewerChatEvent") -> No
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
     ctx._current_principal_display_name = msg.principal.display_name
-    # Same drain-stopper reset as signal/cli/discord — viewer-chat
-    # participates in mid-turn injection just like the other
-    # durable-channel transports.
-    ctx._current_turn_replied = False
     error: Optional[str] = None
     try:
         # Lifecycle: notify subscribers the turn has been dispatched
@@ -2134,6 +2190,7 @@ async def handle_emergency(ctx: DaemonContext, event: "EmergencyEvent") -> None:
     note_owner.expect(ctx, turn_id, note_owner.BY_SYSTEM)
     # Emergency reply channel = the address book's emergency
     # recipient. recipient='self' on an emergency turn routes here.
+    ctx._turn_from, ctx._turn_other = (emergency_channel.transport, recipient), None
     ctx._current_reply_channel = emergency_channel
     verdict = "unknown"
     action = "none"
@@ -2181,6 +2238,7 @@ async def handle_emergency(ctx: DaemonContext, event: "EmergencyEvent") -> None:
         ctx._emergency_bypass = was_emergency
         ctx._current_turn_kind = prev_kind
         _retire_mid_turn(ctx)
+        _write_up(ctx, requeue=True)[1]()
         ctx._current_reply_channel = prev_channel
         if path.is_file():
             ctx._emergency_watcher.archive(path, verdict=verdict, action=action)
@@ -2214,6 +2272,9 @@ def where_it_came_from(ctx: DaemonContext, event: Any, *, otherwise: Optional[st
     kind, acl = ctx._current_turn_kind, getattr(ctx, "_current_group_acl", None)
     reply_channel, name = ctx._current_reply_channel, ctx._current_principal_display_name
     if channel is not None:
+        # A direct Signal chat has one person in it; elsewhere it isn't said who asked.
+        ctx._turn_from = ("signal", channel.address) if channel.transport == "signal" and group_id is None else None
+        ctx._turn_other = getattr(event, "other", None)
         ctx._current_reply_channel = channel
         ctx._current_turn_kind = channel.transport
     elif otherwise is not None:
@@ -2234,6 +2295,7 @@ def where_it_came_from(ctx: DaemonContext, event: Any, *, otherwise: Optional[st
         # channel (if any) belongs to someone else.
         if channel is not None:
             _retire_mid_turn(ctx)
+            _write_up(ctx, requeue=True)[1]()
         ctx._current_reply_channel = reply_channel
         ctx._current_principal_display_name = name
 

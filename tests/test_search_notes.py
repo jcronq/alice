@@ -351,7 +351,7 @@ def test_message_joining_a_running_cli_turn(alice, voice_mode, ok):
     )
 
     def join():
-        d._current_reply_channel, d._current_turn_replied = here, False
+        d._current_reply_channel, d._turn_from = here, ("cli", "1000")
         assert d.divert_to_mid_turn(here, "and this", CLIEvent(message=message))
 
     alice.during = join
