@@ -572,6 +572,7 @@ async def watch_loop(
     store: SubscriptionStore,
     fetch_rows: Callable[[], Awaitable[list[dict[str, Any]]]],
     interval: float = POLL_S,
+    *,
     answers: Any = None,  # backend.pages.Answers
 ) -> None:
     w = Watcher()
