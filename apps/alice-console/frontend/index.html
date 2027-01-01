@@ -117,6 +117,9 @@
         <button class="config-section-btn" data-section="parts">
           Background <span class="dim">· thinking, memory</span>
         </button>
+        <button class="config-section-btn" data-section="links">
+          Another Alice <span class="dim">· messages between two homes</span>
+        </button>
         <button class="config-section-btn" data-section="providers">
           Providers <span class="dim">· pi-models.json</span>
         </button>
@@ -156,6 +159,69 @@
           </div>
         </header>
         <div id="partsList" class="parts"></div>
+      </section>
+
+      <!-- ANOTHER ALICE: messages between two households (links.js, backend/links_page.py) -->
+      <section class="config-section" data-section="links">
+        <header class="config-section-head">
+          <div>
+            <h2>Connect with another Alice</h2>
+            <p class="muted">Yours and somebody else's can send each other messages, and nothing else.</p>
+          </div>
+        </header>
+        <p class="err" id="linksTrouble" role="alert" hidden></p>
+        <div id="linksRoot" class="links">
+          <section class="part" id="linksMain">
+            <div class="part-head">
+              <h3>Connections</h3>
+              <span class="part-state" id="linksState">…</span>
+              <button type="button" class="part-switch" id="linksSwitch" role="switch" aria-checked="false" aria-label="Connections with another Alice"></button>
+            </div>
+            <p>While this is off, nobody can reach your Alice and she calls nobody. Each message that comes in is one turn for her, so it uses your subscription; 30 an hour at most.</p>
+            <p class="link-say" role="status"></p>
+          </section>
+          <div id="linksPartners" class="links"></div>
+          <div id="linksNew" class="links" hidden>
+            <section class="part" id="linkInvite">
+              <div class="part-head"><h3>Invite somebody</h3></div>
+              <form class="sec-form" id="linkInviteForm" autocomplete="off">
+                <p>For the one of you whose home can be reached from outside. The other needs nothing for it.</p>
+                <label for="linkInviteName">They see you as</label>
+                <input id="linkInviteName" type="text" maxlength="40" required>
+                <label for="linkAddress">Your home's address on the internet</label>
+                <input id="linkAddress" type="text" placeholder="home.example.org" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+                <details>
+                  <summary>What has to be set up for that?</summary>
+                  <p>In your router, forward TCP port <b id="linkPort">7878</b> to the computer your Alice runs on. If your address changes now and then, use a name that follows it (dynamic DNS; many routers can do that).</p>
+                  <p>From in here nobody can test whether it works. If it doesn't, the other owner is told so when they enter the code.</p>
+                  <p>Can neither of you do this? Then it doesn't work yet.</p>
+                </details>
+                <button type="submit" class="btn-primary sec-save">Make an invitation</button>
+              </form>
+              <div id="linkCode" hidden>
+                <p>Send this code to the other owner, by a way you trust. They enter it in their app, under Config, Another Alice.</p>
+                <p class="link-code" id="linkCodeText"></p>
+                <p class="muted" id="linkCodeLeft"></p>
+                <div class="link-acts">
+                  <button type="button" class="btn-primary" id="linkCopy">Copy</button>
+                  <button type="button" class="btn-link" id="linkWithdraw">Withdraw it</button>
+                </div>
+              </div>
+              <p class="link-say" role="status"></p>
+            </section>
+            <section class="part" id="linkJoin">
+              <div class="part-head"><h3>I have a code</h3></div>
+              <form class="sec-form" id="linkJoinForm" autocomplete="off">
+                <label for="linkJoinName">They see you as</label>
+                <input id="linkJoinName" type="text" maxlength="40" required>
+                <label for="linkJoinCode">The code</label>
+                <textarea id="linkJoinCode" rows="3" placeholder="alice1-…" autocapitalize="off" autocorrect="off" spellcheck="false" required></textarea>
+                <button type="submit" class="btn-primary sec-save">Connect</button>
+              </form>
+              <p class="link-say" role="status"></p>
+            </section>
+          </div>
+        </div>
       </section>
 
       <!-- PROVIDERS (pi-models.json) -->
@@ -669,6 +735,7 @@
 <script src="/nav.js"></script>
 <script src="/model_notes.js"></script>
 <script src="/pi_models_form.js"></script>
+<script src="/links.js"></script>
 <script src="/app.js"></script>
 <script src="/inference_cache.js"></script>
 <script src="/passkey.js"></script>

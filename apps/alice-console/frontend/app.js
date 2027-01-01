@@ -167,6 +167,7 @@
       $$(".config-section").forEach(s => s.classList.toggle("active", s.dataset.section === name));
       if (name === "models") loadModelsSection();
       if (name === "parts") loadPartsSection();
+      if (name === "links") window.aliceLinks.load();
       if (name === "providers") loadProvidersSection();
       if (name === "principals") loadPrincipalsSection();
       if (name === "voice") window.aliceVoiceConfig?.load();
@@ -2019,6 +2020,7 @@
       const active = $(".config-section-btn.active")?.dataset.section || "models";
       if (active === "models") loadModelsSection();
       else if (active === "parts") loadPartsSection();
+      else if (active === "links") window.aliceLinks.load();
       else if (active === "providers") loadProvidersSection();
       else if (active === "principals") loadPrincipalsSection();
       else if (active === "voice") window.aliceVoiceConfig?.load();

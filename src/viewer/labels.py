@@ -29,6 +29,8 @@ KIND_LABELS: dict[str, str] = {
     "viewer_chat_turn_end": "viewer-chat done",
     "a2a_turn_start": "a2a in",
     "a2a_turn_end": "a2a done",
+    "link_turn_start": "partner in",
+    "link_turn_end": "partner done",
     "surface_dispatch": "surface in",
     "surface_turn_end": "surface done",
     "emergency_dispatch": "emergency in",
@@ -118,6 +120,8 @@ KIND_FAMILIES: dict[str, str] = {
     "viewer_chat_turn_end": "turn",
     "a2a_turn_start": "turn",
     "a2a_turn_end": "turn",
+    "link_turn_start": "turn",
+    "link_turn_end": "turn",
     "turn_log": "turn",
     # artifacts
     "surface_dispatch": "artifact",

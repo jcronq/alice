@@ -151,7 +151,7 @@ async def visit(p, base: str, root: Path, out: Path, label: str, phone: bool, sc
 
     wide = await page.evaluate("document.documentElement.scrollWidth - innerWidth")
     bad(wide <= 0, f"{wide}px too wide")
-    small = await page.evaluate("""() => [...document.querySelectorAll('.part-switch')].filter(b => {
+    small = await page.evaluate("""() => [...document.querySelectorAll('#partsList .part-switch')].filter(b => {
         const r = b.getBoundingClientRect(); return r.height < 44 || r.width < 44; }).length""")
     bad(not small, "a switch is too small for a finger")
     await browser.close()

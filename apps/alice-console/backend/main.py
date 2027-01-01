@@ -3344,6 +3344,11 @@ async def model_notes_js() -> Response:
     return FileResponse(FRONTEND_DIR / "model_notes.js", media_type="application/javascript")
 
 
+@app.get("/links.js", include_in_schema=False)
+async def links_js() -> Response:
+    return FileResponse(FRONTEND_DIR / "links.js", media_type="application/javascript")
+
+
 @app.get("/in_app.js", include_in_schema=False)
 async def in_app_js() -> Response:
     return FileResponse(FRONTEND_DIR / "in_app.js", media_type="application/javascript")
@@ -6771,6 +6776,11 @@ _secrets_page.register(app, _sys_ic.modules[__name__])
 from . import parts_page as _parts_page  # noqa: E402
 
 _parts_page.register(app, _sys_ic.modules[__name__])
+
+# ---------- messages with another household's Alice (backend/links_page.py) ----------
+from . import links_page as _links_page  # noqa: E402
+
+_links_page.register(app, _sys_ic.modules[__name__])
 
 # ---------- account: profile picture (backend/avatar.py) ----------
 from . import avatar as _avatar  # noqa: E402

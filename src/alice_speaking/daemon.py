@@ -167,6 +167,8 @@ from . import note_owner as note_owner_module
 from . import private_notes as private_notes_module
 from . import media as media_module
 from . import other_people as other_people_module
+from .links import rules as links_rules
+from .transports.link import LinkTransport
 from . import soul as soul_module
 from .transports.ws import resolve_token as resolve_ws_token
 
@@ -201,6 +203,16 @@ __all__ = [
     "SurfaceEvent",
     "ViewerChatEvent",
 ]
+
+
+def _link_classifier(cfg: Config) -> Any:
+    """The model that reads what other agents write, if there is one (``ALICE_A2A_CONTENT_FILTER_MODEL``)."""
+    if not cfg.a2a_content_filter_model:
+        return None
+    from .infra.a2a_content_filter import build_classifier
+
+    return build_classifier(cfg.a2a_content_filter_model, cfg.a2a_content_filter_endpoint,
+                            api_key=os.environ.get("LITELLM_MASTER_KEY", ""))
 
 
 def _a2a_outbound_tokens(
@@ -777,6 +789,21 @@ class SpeakingDaemon:
                 ),
             )
 
+        # Another household's Alice. Always there, and does nothing until the
+        # owner switches it on in the app (docs/components/links.md).
+        self.link_transport = LinkTransport(
+            path=cfg.state_dir.parent / "link" / "link.json",
+            port=cfg.link_port,
+            book=lambda: self.address_book,
+            emit=self.events.emit,
+            own_name=self._name_for_others,
+            classifier=_link_classifier(cfg),
+            unfit=(
+                "It needs the harness Claude Code or pi: on Hermes nothing would keep the other side's messages to talking."
+                if self._model_config.speaking.harness == "hermes-agent" else ""
+            ),
+        )
+
         # Viewer-chat transport — local HTTP loopback ingress that the
         # viewer's chat panel POSTs to and subscribes to via SSE.
         # Construction here mirrors the other transports; the daemon
@@ -926,6 +953,7 @@ class SpeakingDaemon:
                 self.discord_transport,
                 self.gmail_transport,
                 self.a2a_transport,
+                self.link_transport,
                 self.viewer_chat_transport,
                 self.ws_transport,
                 self.modern_mud_transport,
@@ -962,6 +990,7 @@ class SpeakingDaemon:
                 "discord": self.discord_transport,
                 "gmail": self.gmail_transport,
                 "a2a": self.a2a_transport,
+                "link": self.link_transport,
                 "viewer-chat": self.viewer_chat_transport,
                 "ws": self.ws_transport,
                 "modern-mud": self.modern_mud_transport,
@@ -1159,6 +1188,7 @@ class SpeakingDaemon:
             turn_did_send_getter=lambda: self._turn_did_send or self._answered_by_ringing(),
             may_stay_silent_getter=lambda: (
                 self._current_turn_kind == "signal" and not self._turn_unanswered_ask
+                or self._current_turn_kind == "link"
             ),
             current_reply_channel_getter=lambda: self._current_reply_channel,
             # Resolve transport name → instance for the lifecycle handler.
@@ -1171,6 +1201,7 @@ class SpeakingDaemon:
                 "discord": self.discord_transport,
                 "gmail": self.gmail_transport,
                 "a2a": self.a2a_transport,
+                "link": self.link_transport,
                 "viewer-chat": self.viewer_chat_transport,
                 "ws": self.ws_transport,
                 "modern-mud": self.modern_mud_transport,
@@ -1277,7 +1308,7 @@ class SpeakingDaemon:
         self._turn_began_with = self._turn_audience = audience
         self._turn_voice = voice_mode
         self._turn_other = other
-        if other is not None and other.held and self._others_locked:
+        if other_people_module.holds(other, getattr(self, "_others_locked", False)) and not other.partner:      # their prompt says it
             name = getattr(getattr(getattr(self, "_personae", None), "user", None), "name", "")
             prompt = other_people_module.notice(other, self.cfg.speaking, name) + prompt
         # A fork deals with one thing; what is new goes to the live session.
@@ -1402,6 +1433,12 @@ class SpeakingDaemon:
         other = other or getattr(self, "_turn_other", None)
         if other is None or not other.held:
             return ""
+        if other.partner:
+            refusal = links_rules.refused(tool, given, other_people_module.recipient(self, other.person))
+            if refusal:
+                with contextlib.suppress(Exception):
+                    self.events.emit("other_person_tool", person=other.person, tool=tool, activity="partner", refused=True)
+            return refusal
         try:
             activity = other_people_module.needed(
                 tool, given, cwd=cwd, files=other.files, whom=other_people_module.recipient(self, other.person)
@@ -1503,9 +1540,16 @@ class SpeakingDaemon:
         console's "Edit" on a queued bubble (see :meth:`_retract_queued`)."""
         if isinstance(payload, dict) and payload.get("action") == "retract_queued":
             return self._retract_queued(payload)
+        if isinstance(payload, dict) and payload.get("action") == "link":
+            return await self.link_transport.owner_asks(payload)
         return await context_rewind.handle_request(
             self.context_editor, self._turn_lock, payload, emit=self.events.emit
         )
+
+    def _name_for_others(self) -> str:
+        """How another household's Alice would call this one, until the owner says otherwise."""
+        user, agent = self._personae.user.name, self._personae.agent.name
+        return f"{user}'s {agent}" if user else agent
 
     def _prime_bootstrap_preamble(self) -> None:
         """Facade so :class:`CompactionTrigger.run` can reach the
@@ -1930,6 +1974,7 @@ class SpeakingDaemon:
                 await _stop_with_timeout(
                     "a2a_transport", self.a2a_transport.stop
                 )
+            await _stop_with_timeout("link_transport", self.link_transport.stop)
             if self.modern_mud_transport is not None:
                 await _stop_with_timeout(
                     "modern_mud_transport", self.modern_mud_transport.stop
@@ -2472,7 +2517,7 @@ class SpeakingDaemon:
             # Someone else's group turn: what the owner typed in private
             # must not land in it.
             reason = "group-turn"
-        elif getattr(self, "_others_locked", False) and getattr(getattr(self, "_turn_other", None), "held", False):
+        elif other_people_module.holds(getattr(self, "_turn_other", None), getattr(self, "_others_locked", False)):
             # In somebody else's turn what the owner asks for would be refused.
             reason = "other-person"
         elif self._current_turn_replied:
@@ -2759,6 +2804,8 @@ class SpeakingDaemon:
                 }
             }
         refusal = _refuse_exit(self, tool_name, input_data.get("tool_input"))
+        if not refusal and (link := getattr(self, "link_transport", None)) is not None:
+            refusal = links_rules.owners_only(tool_name, input_data.get("tool_input"), link.folder)
         if not refusal:
             refusal = soul_module.refuse_edit(
                 self, tool_name, input_data.get("tool_input"), input_data.get("cwd")
@@ -3695,7 +3742,7 @@ class SpeakingDaemon:
         """May this turn know of that job? In a turn for somebody else only
         the ones they started, once that is switched on."""
         other = getattr(self, "_turn_other", None)
-        if other is None or not other.held or not getattr(self, "_others_locked", False):
+        if not other_people_module.holds(other, getattr(self, "_others_locked", False)):
             return True
         return (self._subagent_meta.get(handle) or {}).get("other") == other.person
 
@@ -3947,6 +3994,10 @@ class SpeakingDaemon:
         if acl is not None and not acl.send_allowed(attachments):
             raise PermissionError(signal_group_module.ATTACHMENT_REFUSAL)
 
+        turn_of = getattr(self, "_turn_other", None)
+        if turn_of is not None and turn_of.partner and channel.transport != "link" and self._told_in_app(channel, text):
+            return ""
+
         forks = getattr(self, "forks", None)
         line = _about_to_say(self, forks.who(channel), text) if forks is not None else None
         try:
@@ -3958,6 +4009,17 @@ class SpeakingDaemon:
         if line is not None and getattr(self, "_fork", None) is None:
             forks.main_told(line.to, line.text)
         return remark
+
+    def _told_in_app(self, channel: ChannelRef, text: str) -> bool:
+        """What a partner's Alice wrote, passed on to an owner whom only the app reaches. (Elsewhere in the
+        daemon that goes by a command, and in a partner's turn there are none.)"""
+        if channel.transport == "signal" and self.signal_transport is not None:
+            return False
+        from status_site.cli import post_in_thread
+
+        post_in_thread(self.turn_runner.chat_status_dir, "", text, reply=False)
+        self._turn_last_outbound, self._turn_did_send = text, True
+        return True
 
     async def _deliver(
         self,

@@ -513,12 +513,12 @@ def _speaking_summary(event: str, rec: dict[str, Any]) -> str:
         err = rec.get("error")
         dur = rec.get("duration_ms")
         return f"modern-mud end · {dur}ms" + (f" · error={err}" if err else "")
-    if event == "a2a_turn_start":
-        return f"a2a · {rec.get('display_name')} → {_trim(rec.get('inbound') or '', 120)}"
-    if event == "a2a_turn_end":
+    if event in ("a2a_turn_start", "link_turn_start"):
+        return f"{event.removesuffix('_turn_start')} · {rec.get('display_name')} → {_trim(rec.get('inbound') or '', 120)}"
+    if event in ("a2a_turn_end", "link_turn_end"):
         err = rec.get("error")
         dur = rec.get("duration_ms")
-        return f"a2a end · {dur}ms" + (f" · error={err}" if err else "")
+        return f"{event.removesuffix('_turn_end')} end · {dur}ms" + (f" · error={err}" if err else "")
     if event in ("signal_send", "cli_send", "discord_send"):
         transport = event.removesuffix("_send")
         chunks = rec.get("chunk_count")
@@ -2357,6 +2357,7 @@ _SPEAKING_KIND_LABELS = {
     "cli": "cli",
     "discord": "discord",
     "a2a": "a2a",
+    "link": "partner",
     "viewer_chat": "viewer-chat",
     "modern_mud": "modern-mud",
     "viewer-chat": "viewer-chat",

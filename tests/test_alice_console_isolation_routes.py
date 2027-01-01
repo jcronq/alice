@@ -39,7 +39,7 @@ CONSOLE = {
         GET /login  POST /login  POST /logout  GET /setup  GET /healthz
         POST /login/passkey/options  POST /login/passkey/verify  POST /setup/passkey/options  POST /setup/passkey/verify
         GET /shared/alice-chat/alice-chat.js  MOUNT /shared/alice-chat
-        GET /app.js  GET /in_app.js  GET /nav.js  GET /review.js  GET /read_aloud.js  GET /model_notes.js  GET /connection.js  GET /pi_models_form.js
+        GET /app.js  GET /in_app.js  GET /links.js  GET /nav.js  GET /review.js  GET /read_aloud.js  GET /model_notes.js  GET /connection.js  GET /pi_models_form.js
         GET /voice_config.js  GET /inference_cache.js  GET /login.js  GET /passkey.js  GET /account.js  GET /setup.js  GET /secrets.js
         GET /push.js  GET /sw.js  GET /style.css  GET /inference_cache.css  GET /favicon.ico  GET /manifest.webmanifest
         GET /apple-touch-icon.png  GET /icons/icon-192.png  GET /icons/icon-512.png  GET /icons/icon-maskable-512.png
@@ -71,6 +71,7 @@ CONSOLE = {
         GET /api/config/principals/structured  POST /api/config/principals/apply
         GET /api/model-options  GET /api/models  GET /api/credentials  POST /api/credentials/{key}
         GET /api/parts  POST /api/parts/{part}
+        GET /api/links  POST /api/links
         GET /api/secrets  POST /api/secrets/save  POST /api/secrets/delete
         POST /api/secrets/service/save  POST /api/secrets/service/test  POST /api/secrets/service/delete  POST /api/secrets/service/old
         POST /api/account/fresh/options  POST /api/account/fresh/verify  POST /api/account/fresh/password

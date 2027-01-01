@@ -133,6 +133,8 @@ class OtherPerson:
     held: bool = True
     #: Somebody else has written into this turn. Nothing is asked for in their name any more.
     mixed: bool = False
+    #: Another household's Alice. Held whatever the lock says, and to less (:mod:`.links.rules`).
+    partner: bool = False
 
 
 def locked(speaking: Any) -> bool:
@@ -169,6 +171,8 @@ def for_message(ctx: Any, *, transport: str, native_id: str, attachments: Iterab
     try:
         if transport in cue_query.OWNER_ONLY_TRANSPORTS:
             return None
+        if transport == "link":
+            return OtherPerson(native_id, partner=True)     # also if somebody put them on a list of trusted people
         book = ctx.address_book
         record = book.lookup_by_native(transport, native_id)
         if record is None and transport == "a2a":
@@ -223,9 +227,16 @@ def joined(now: Optional[OtherPerson], new: Optional[OtherPerson]) -> Optional[O
     """Whose turn it is once ``new`` has written into it. It never opens up again."""
     if now is None or new is None:
         return now or new
+    if new.partner and not now.partner:
+        return replace(new, mixed=True)
     if new.held and not now.held:
         return replace(new, mixed=True)
     return replace(now, files=now.files | new.files) if now.person == new.person else replace(now, mixed=True)
+
+
+def holds(other: Optional[OtherPerson], locked: bool) -> bool:
+    """Is this turn held to talking? ``locked``: what :func:`locked` said when the daemon started."""
+    return other is not None and other.held and (locked or other.partner)
 
 
 def kwargs(other: Optional[OtherPerson]) -> dict[str, OtherPerson]:

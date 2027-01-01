@@ -35,6 +35,9 @@ dependencies = [
     # protocol_version="1.0") and ship a workaround for issue #1011
     # specific to 1.0.x — must match the worker Dockerfile pin.
     "a2a-sdk[http-server]>=1.0.2",
+    # The certificates of the line to another household's Alice (alice_speaking.links).
+    # mcp and a2a-sdk bring it along anyway.
+    "cryptography>=42",
     # Stage B workflow runtime (alice_thinking.workflows.stage_b).
     # google-adk's SequentialAgent / ParallelAgent / LiteLlm wrap the
     # workflow shape; litellm pinned explicitly so the local Qwen

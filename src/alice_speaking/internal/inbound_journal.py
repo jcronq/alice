@@ -140,6 +140,10 @@ def _describe(event: Any) -> Optional[dict[str, Any]]:
     if msg is None or principal is None or not hasattr(msg, "text"):
         return None
     origin = getattr(msg, "origin", None)
+    if getattr(origin, "transport", "") == "link":
+        # After a restart it would come back as a note, in a turn that is nobody's and
+        # may do everything. Better that another household's Alice gets no answer.
+        return None
     return {
         "sender_number": str(getattr(principal, "native_id", "") or ""),
         "sender_name": str(getattr(principal, "display_name", "") or ""),

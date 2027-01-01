@@ -147,6 +147,7 @@ if TYPE_CHECKING:
     from .internal.background_task import BackgroundTaskCompleteEvent
     from .internal.cozyhem import CozyHemEvent
     from .internal.idle import IdleEvent
+    from .transports.link import LinkEvent
     from .transports.ws import WSEvent
 
 
@@ -1638,12 +1639,21 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
     only for the duration of the request), the daemon must always
     signal_done so the client's stream closes cleanly."""
     assert ctx.a2a_transport is not None
-    msg = event.message
+    await _agent_turn(ctx, event.message, ctx.a2a_transport, "a2a")
+
+
+async def handle_link(ctx: DaemonContext, event: "LinkEvent") -> None:
+    """One turn for a message from another household's Alice (:mod:`.links`)."""
+    await _agent_turn(ctx, event.message, ctx.link_transport, "link")
+
+
+async def _agent_turn(ctx: DaemonContext, msg: Any, transport: Any, kind: str) -> None:
+    """A turn another agent's message starts, over ``transport`` (A2A or a link)."""
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
 
     ctx.events.emit(
-        "a2a_turn_start",
+        f"{kind}_turn_start",
         turn_id=turn_id,
         principal_id=msg.principal.native_id,
         display_name=msg.principal.display_name,
@@ -1656,7 +1666,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
     prev_channel = ctx._current_reply_channel
     prev_display_name = ctx._current_principal_display_name
     prev_peer_inbox = getattr(ctx, "_current_a2a_peer_inbox", None)
-    ctx._current_turn_kind = "a2a"
+    ctx._current_turn_kind = kind
     _notes_of(ctx, turn_id, msg)
     ctx._current_reply_channel = msg.origin
     ctx._turn_inbound = [msg.text]
@@ -1666,7 +1676,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
     try:
         now = datetime.datetime.now().astimezone()
         stamp = now.strftime("%A, %B %-d, %Y at %-I:%M %p %Z")
-        prompt = ctx.a2a_transport.build_prompt(
+        prompt = transport.build_prompt(
             principal_name=msg.principal.display_name,
             stamp=stamp,
             text=msg.text,
@@ -1675,17 +1685,17 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
         await ctx._run_turn(
             prompt,
             turn_id=turn_id,
-            outbound_recipient=f"a2a:{msg.origin.address}",
+            outbound_recipient=f"{kind}:{msg.origin.address}",
             **other_people.kwargs(
-                other_people.for_message(ctx, transport="a2a", native_id=msg.principal.native_id)
+                other_people.for_message(ctx, transport=kind, native_id=msg.principal.native_id)
             ),
             **soul.kwargs(ctx, soul.PUBLIC),
         )
     except Exception as exc:  # noqa: BLE001
-        log.exception("a2a turn failed for %s", msg.principal.display_name)
+        log.exception("%s turn failed for %s", kind, msg.principal.display_name)
         error = f"{type(exc).__name__}: {exc}"
         with contextlib.suppress(Exception):
-            await ctx.a2a_transport.signal_error(msg.origin, error)
+            await transport.signal_error(msg.origin, error)
     finally:
         # Always close the SSE stream by emitting a terminal status —
         # the SDK won't return from execute() until we do, and a hung
@@ -1693,7 +1703,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
         # path closes here.
         if error is None:
             with contextlib.suppress(Exception):
-                await ctx.a2a_transport.signal_done(msg.origin)
+                await transport.signal_done(msg.origin)
         ctx._current_turn_kind = prev_kind
         _retire_mid_turn(ctx)
         ctx._current_reply_channel = prev_channel
@@ -1718,7 +1728,7 @@ async def handle_a2a(ctx: DaemonContext, event: "A2AEvent") -> None:
             )
         )
         ctx.events.emit(
-            "a2a_turn_end",
+            f"{kind}_turn_end",
             turn_id=turn_id,
             principal_id=msg.principal.native_id,
             task_id=msg.origin.address,
