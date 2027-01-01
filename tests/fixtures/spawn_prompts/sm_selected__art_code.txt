@@ -10,14 +10,7 @@ Example issue body that the worker reads.
 
 Your task: produce a concise design doc for the issue above. Read the referenced code with Read / Grep / Glob, write the design note to ``~/alice-mind/cortex-memory/designs/<date>-issue<N>-<slug>.md`` with YAML frontmatter, and post exactly one audit comment on the issue: ``[SM] design-ready note=[[<slug>]]``. Do NOT open a PR, do NOT create a branch, do NOT edit source files. The build phase is a separate worker that reads your design note.
 
-Effort: Prototype. Build it to spec and verify it.
-- Design: a plan of a few lines.
-- Tests: what the spec's test plan asks for, and the targeted suite.
-- Review: none of your own; a reviewer looks at the pull request.
-- Rounds of fixes: until the checks are green.
-- Trying it out: one normal case, the way people will use it.
-- Where it goes: a note, as said above. No branch, no pull request.
-- Report: normal: what was done, test counts, what isn't proven.
+Effort: Prototype, of Spike, Prototype, Solid and Autonomous: how deep you dig and how much you check before you write your note.
 
 At every level:
 - What the brief says on one of these points goes before the level's rule, but never before these four.

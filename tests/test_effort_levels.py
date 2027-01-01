@@ -33,6 +33,9 @@ from tests.test_status_site_review_items import KEY, site  # noqa: F401
     ("## Effort level\n\nSolid", "Solid"),
     ("Do it well. Effort: Solid.", "Solid"),
     ("Effort: Solid, not Autonomous", "Solid"),
+    ("Effort: Solid and merge it when green", "Solid"),
+    ("Effort: Solid | Repo: x", "Solid"),
+    ("Effort: Solid\r\n", "Solid"),
 ])
 def test_a_brief_names_its_level_on_a_line(line, name):
     assert effort.named_in(f"Fix the thing.\n\n{line}\nMore words.").name == name
@@ -42,7 +45,7 @@ def test_a_brief_names_its_level_on_a_line(line, name):
     "", "Fix the thing.", "Effort: high", "Effort: not Solid", "Effort: Solidify the wall",
     'Parse a line such as "Effort: Solid" from the brief.', "> Effort: Solid", "Best effort: none",
     "Effort: Prototype was not enough last time, go Solid", "Effort: Spike, Prototype, Solid or Autonomous",
-    "Effort: Spike / Solid", "Effort: Spike or Solid", "It took effort.\nSolid work.",
+    "Effort: Spike / Solid", "Effort: Spike -> Solid", "Effort: Prototype - was not enough", "Effort: Spike or Solid", "It took effort.\nSolid work.",
 ])
 def test_anything_else_names_none(text):
     assert effort.named_in(text) is None
@@ -225,7 +228,7 @@ def test_who_builds_nothing_is_not_told_to_open_a_pull_request():
 
     for key in (("sm:selected", "art:code"), ("sm:selected", "art:research_note")):
         text = spawn.compose_spawn_prompt({"number": 1}, constants.SPAWN_MAP[key])
-        assert "Where it goes: a note" in text
+        assert "how deep you dig" in text and "Where it goes" not in text and effort.ALWAYS in text
 
 
 def test_the_build_lane_gets_the_level_too():
@@ -303,6 +306,7 @@ def test_a_worker_gets_no_cheaper_by_naming_a_lower_level():
     ("Solid", "Prototype", "Effort: Prototype, but the brief said Solid."),
     (None, "prototype", "Effort: Prototype, assumed by the worker: the brief named none."),
     (None, "Prototype (assumed)", "Effort: Prototype, assumed by the worker: the brief named none."),
+    ("Solid", "high", "Effort: Solid."),
     (None, None, "Effort: no level named."),
 ])
 def test_what_the_completion_message_says(asked, said, expected):

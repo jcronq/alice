@@ -26,6 +26,10 @@ _VERB_RE = re.compile(rf"^\s*\[SM\]\s+effort=({_WORDS})\b", re.I | re.M)
 #: meant work that is ready to merge.
 _LANE: dict[str, dict[str, str]] = {
     "low": {
+        "goal": "Ship the smallest slice that works.",
+        "tests": "the main path of that slice.",
+        "reviews": "none of your own; a reviewer looks at the pull request.",
+        "fix_rounds": "only what keeps the slice from working.",
         "goes_to": (
             "a pull request with the smallest slice that works (ready at once "
             "if obvious); fix forward in the next one."
@@ -57,9 +61,15 @@ _LANE: dict[str, dict[str, str]] = {
 _LEVELS = {level.old_name: replace(level, **_LANE[level.old_name]) for level in effort.LEVELS}
 
 
-def effort_rules(issue: dict[str, Any], *, goes_to: str = "") -> str:
-    """The rules for the worker on ``issue``. ``goes_to``: where its work goes, if it merges nothing."""
+def effort_rules(issue: dict[str, Any], *, goes_to: str = "", builds: bool = True) -> str:
+    """The rules for the worker on ``issue``. ``goes_to``: where its work goes, if it
+    merges nothing. One that only writes a note (not ``builds``) hears how deep to dig."""
     level = _LEVELS[read_effort(issue)]
+    if not builds:
+        return (
+            f"Effort: {level.name}, of Spike, Prototype, Solid and Autonomous: how deep you dig and "
+            f"how much you check before you write your note.\n\n{effort.ALWAYS}"
+        )
     return f"{(replace(level, goes_to=goes_to) if goes_to else level).rules()}\n\n{effort.ALWAYS}"
 
 

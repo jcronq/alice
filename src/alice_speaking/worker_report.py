@@ -148,8 +148,8 @@ it. Non-code tasks (research, config-only) can omit `commit_sha` /
 ```
 
 Allowed `kind` values: `code` (required: `effort`, `commit_sha`, and
-from Solid on `full_suite_after`), `config` (required: `commit_sha`,
-`full_suite_after`), `research` (no `commit_sha` / suite counts
+from Solid on `full_suite_after`), `config` (the same
+without `effort`), `research` (no `commit_sha` / suite counts
 required — `live_verified` points to the vault path you wrote).
 
 `effort` is the level you worked at: Spike, Prototype, Solid or

@@ -754,9 +754,7 @@ def compose_spawn_prompt(
     # Tail line varies by persona: design agents must NOT write code
     # or open PRs, so the "self-merge when CI is green" nudge would be
     # actively wrong for them.
-    goes_to = ""
-    if spec.persona in _DESIGN_FRAMING_PERSONAS | _RESEARCH_FRAMING_PERSONAS:
-        goes_to = "a note, as said above. No branch, no pull request."
+    builds = spec.persona not in _DESIGN_FRAMING_PERSONAS | _RESEARCH_FRAMING_PERSONAS
     if spec.persona in _DESIGN_FRAMING_PERSONAS:
         tail = (
             "Operate as a real engineer would: read the relevant code "
@@ -790,7 +788,7 @@ def compose_spawn_prompt(
         f"\n"
         f"{task_framing}\n"
         f"\n"
-        f"{effort_rules(issue, goes_to=goes_to)}\n"
+        f"{effort_rules(issue, builds=builds)}\n"
         f"\n"
         f"{trailer}\n"
         f"\n"

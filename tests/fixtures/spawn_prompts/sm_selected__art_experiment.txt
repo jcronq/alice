@@ -10,14 +10,7 @@ Example issue body that the worker reads.
 
 Your task: produce the research note described above. Read prior art in the vault, write the note with proper frontmatter and wikilinks, then post the SM transition comment when finished.
 
-Effort: Prototype. Build it to spec and verify it.
-- Design: a plan of a few lines.
-- Tests: what the spec's test plan asks for, and the targeted suite.
-- Review: none of your own; a reviewer looks at the pull request.
-- Rounds of fixes: until the checks are green.
-- Trying it out: one normal case, the way people will use it.
-- Where it goes: a note, as said above. No branch, no pull request.
-- Report: normal: what was done, test counts, what isn't proven.
+Effort: Prototype, of Spike, Prototype, Solid and Autonomous: how deep you dig and how much you check before you write your note.
 
 At every level:
 - What the brief says on one of these points goes before the level's rule, but never before these four.

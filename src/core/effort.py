@@ -131,10 +131,11 @@ _LINE = re.compile(
     rf"(?:^[ \t]*(?:(?:[-*#]+|\d+[.)])[ \t]+)?|(?<=[.!?;])[ \t]+)[*_]*effort(?:[ \t]+level)?"
     rf"(?:[ \t]+(?:of|for)[ \t]+this[ \t]+(?:task|job|work))?"
     rf"(?:[*_]*[ \t]*[:=]|(?<=level)[*_]*[ \t]*\n)[\s*_`\"']*({_NAMES})\b"
-    rf"(?![ \t]*(?:,|/|\||or\b)[ \t]*(?:or[ \t]+)?(?:{_NAMES})\b)(?=[*_`\"']*[ \t]*(?:$|[.,;:(!–—-]))",
+    rf"(?![ \t]*(?:,|/|\||or\b)[ \t]*(?:or[ \t]+)?(?:{_NAMES})\b)"
+    r"(?![ \t]*(?:[-–—>→]+[ \t]*)?(?:was|were|is|isn|wasn|or|then|to|spike|prototype|solid|autonomous)\b)",
     re.IGNORECASE | re.MULTILINE,
 )
-_STARTS_WITH = re.compile(rf"\W*({_NAMES})\b", re.IGNORECASE)
+_STARTS_WITH = re.compile(rf"\W*({_NAMES}|{'|'.join(level.old_name for level in LEVELS)})\b", re.IGNORECASE)
 
 
 def by_name(word: Any) -> Optional[Level]:
