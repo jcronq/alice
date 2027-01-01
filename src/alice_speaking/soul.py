@@ -174,7 +174,7 @@ def for_owner(ctx: Any) -> Audience:
         person = _owner(ctx)
         return Audience("person", person.id, cue_query.may_see_chat(ctx, None)) if person is not None else PUBLIC
     except Exception:  # noqa: BLE001
-        log.debug("soul: owner lookup failed", exc_info=True)
+        log.debug("soul: couldn't tell who reads the page", exc_info=True)
         return PUBLIC
 
 
