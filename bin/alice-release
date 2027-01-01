@@ -115,7 +115,11 @@ publish() {
     fi
     step "Creating the release page"
     notes="$(mktemp)"
-    notes_for "$version" > "$notes"
+    {
+        echo "Alice is experimental, and new versions come often. We recommend always taking the newest one. \`alice-update --rollback\` takes you back to the version you had before."
+        echo
+        notes_for "$version"
+    } > "$notes"
     if gh release view "$tag" >/dev/null 2>&1; then
         echo "The release page already exists."
     else
