@@ -91,10 +91,12 @@ echo
 mkdir -p "$(dirname "$TARGET")"
 
 # ----- mind source -----
-echo "Where should Alice's mind live?"
-echo "  1) git clone an existing repo"
-echo "  2) use an existing local directory"
-echo "  3) create a fresh one from the default scaffold"
+if [ "$NON_INTERACTIVE" -eq 0 ]; then
+    echo "Where should Alice's mind live?"
+    echo "  1) git clone an existing repo"
+    echo "  2) use an existing local directory"
+    echo "  3) create a fresh one from the default scaffold"
+fi
 choice=$(ask "Pick 1/2/3" "3")
 
 case "$choice" in
@@ -197,10 +199,12 @@ if [ -f "$cfg_file" ]; then
 else
     signal_account=""
     allowed_senders=""
-    echo "=== Transports (stored in $cfg_file) ==="
-    echo "Signal is optional. Skip this step if you only want the CLI"
-    echo "transport (alice / alice -p '...') — you can wire Signal later."
-    echo
+    if [ "$NON_INTERACTIVE" -eq 0 ]; then
+        echo "=== Transports (stored in $cfg_file) ==="
+        echo "Signal is optional. Skip this step if you only want the CLI"
+        echo "transport (alice / alice -p '...') — you can wire Signal later."
+        echo
+    fi
     if confirm "Configure Signal now?" "n"; then
         echo "(You'll still need to register the account via 'signal-cli link' afterwards.)"
         signal_account=$(ask "SIGNAL_ACCOUNT (E.164, e.g. +15555550100)")

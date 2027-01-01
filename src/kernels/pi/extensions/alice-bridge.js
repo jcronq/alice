@@ -89,8 +89,9 @@ export default async function aliceBridgeExtension(pi) {
 	for (const server of hello.servers) {
 		const { tools } = await rpc(server, "tools/list", {});
 		for (const tool of tools) {
-			pi.registerTool({
-				name: `mcp__${server}__${tool.name}`,
+			const name = `mcp__${server}__${tool.name}`;
+			const definition = {
+				name,
 				label: tool.name,
 				description: tool.description || tool.name,
 				parameters: tool.inputSchema || { type: "object", properties: {} },
@@ -103,7 +104,12 @@ export default async function aliceBridgeExtension(pi) {
 					}
 					return { content, details: { server, tool: tool.name } };
 				},
-			});
+			};
+			pi.registerTool(definition);
+			// Alice's instructions use the short name (_SEND_MESSAGE in kernel.py).
+			if (name === "mcp__alice__send_message") {
+				pi.registerTool({ ...definition, name: tool.name, description: `The same as ${name}.` });
+			}
 		}
 	}
 	await post("/ready", {});

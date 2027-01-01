@@ -127,6 +127,7 @@ def idle_turn_state() -> dict[str, Any]:
         "_react_target": None,
         "_current_turn_kind": None,
         "_current_turn_is_status_chat": False,
+        "_current_chat": None,
         "_current_turn_replied": False,
         "_current_reply_channel": None,
         "_current_group_acl": None,

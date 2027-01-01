@@ -1953,6 +1953,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     # isn't a "status-chat turn" for presence suppression — Jason's
     # focused tab must never swallow a Signal meant for her.
     is_chat_turn = _is_chat_surface(body) and _chat_surface_thread(body) is None
+    prev_chat = getattr(ctx, "_current_chat", None)
     turn_ok = False
     thread = _chat_surface_thread(body) if _is_chat_surface(body) else None
     ctx._current_turn_kind = "surface"
@@ -1972,6 +1973,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
     )
     try:
         ctx._current_turn_is_status_chat = is_chat_turn
+        # Where send_message(recipient='self') goes. Not when she answers by voice.
+        ctx._current_chat = (thread or "", _chat_message_at(body)) if _is_chat_surface(body) and on_call is None else None
         if is_chat_turn:
             message_at = _chat_message_at(body)
             ctx.turn_runner.begin_chat_status(turn_id, message_at)
@@ -2017,6 +2020,7 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         ctx._current_turn_kind = prev_kind
         ctx._activity_origin = prev_origin
         ctx._current_turn_is_status_chat = prev_is_chat
+        ctx._current_chat = prev_chat
         if is_chat_turn:
             # Owner trace (status_chat_trace): flush + close the sidecar
             # streamer before the trace's ``end`` row lands.
