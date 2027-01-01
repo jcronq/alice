@@ -148,7 +148,10 @@
 .sp-narrow .sp-dock { width: 100%; }
 .sp-narrow { padding-inline: 0.45rem; }
 .sp-narrow :is(.sp-block, .sp-gone) { margin-left: -0.45rem; margin-right: -0.45rem; padding-left: 0.45rem; padding-right: 0.45rem; }
-.sp-narrow .sp-dock > .sp-btn:not([aria-label="Close"]) { flex: 1 1 auto; text-align: center; padding: 0.3rem 0.5rem; }
+.sp-dock .sp-btn { white-space: nowrap; }
+.sp-narrow .sp-dock { gap: 0.35rem; }
+.sp-narrow .sp-dock > .sp-btn { text-align: center; padding: 0.3rem 0.4rem; }
+.sp-narrow .sp-dock > .sp-btn:not([aria-label="Close"]) { flex: 1 1 auto; }
 .sp-tools { position: absolute; z-index: 5; display: flex; align-items: center; gap: 0.35rem; padding: 0.35rem; background: var(--sp-up); border: 1px solid var(--sp-line); border-radius: 10px; box-shadow: 0 4px 24px rgba(0,0,0,0.3); }
 .sp-tools .sp-menu { left: 0; right: auto; bottom: auto; top: calc(100% + 6px); }
 

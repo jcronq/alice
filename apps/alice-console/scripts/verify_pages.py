@@ -120,6 +120,7 @@ async def tap(h: House) -> None:
     boxes = [await b.bounding_box() for b in await bar.locator("button:visible, summary:visible").all()]
     if h.phone:
         h.check(all(b["height"] >= 44 and b["width"] >= 40 for b in boxes), "tap: the buttons are big enough for a finger")
+        h.check(all(b["height"] < 50 for b in boxes), "tap: each on one line")
         foot = await page.locator("#bottomBar").bounding_box()
         h.check(all(h.size[1] * 0.75 < b["y"] and b["y"] + b["height"] <= foot["y"] for b in boxes), "tap: and at the lower edge, over the tab bar")
         pill = page.locator(".sp-seen").first

@@ -304,7 +304,7 @@ async def shots(base: str, out: Path) -> None:
                 await page.goto(f"{base}/#pages")
                 await page.reload()
                 await page.wait_for_selector(".sp-card")
-                await page.wait_for_selector('#pagesRest [data-slug="bugs"]')
+                await page.wait_for_timeout(500)
                 await high("list")
                 await ctx.close()
         await browser.close()
