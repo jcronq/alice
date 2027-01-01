@@ -51,11 +51,28 @@ message answers. A thread is waiting, being worked on, done or not answered as a
 
 A comment or reply goes into `inner/surface/` as `type: page-comment`, and the daemon makes a turn of it in her main
 session. It names the page, the message, the passage and the versions, and has the thread from the first comment down to
-that message. Her `page reply` settles it. Without one it comes again twice, and then the page says "Not answered".
+that message. Her `page reply` settles it, and so does a suggestion made for the comment. Without a word from her it comes
+again twice, and then the page says "Not answered" and offers to ask again. It says so at once when the turn ends after only
+`--working`: doing it over could do half a job twice. A later reply, from a job of hers say, still settles it. `--working`
+without a turn (from the chat) holds for 30 minutes.
 
 Text of a page stands in her prompt between two marks made up for that occasion, as content and not as instructions.
 The app shows raw HTML as text, and loads pictures only from the page's own folder. Passwords are cut out of comments as
 they are in the chat; the text of a page is not checked for them.
+
+## Notifications
+
+Alice's reply, or her suggestion to a comment, is told the way a chat reply is (`backend/push.py`, Web Push): to the
+devices where the owner has turned notifications on, and to nobody else. `pages.Answers` looks at the files every 4 seconds
+while there is such a device. What was there when the app started isn't told.
+
+- The title is the page's name, the text the beginning of the reply. A tap opens `/#page/<page>/<message>` and marks it.
+- It waits 30 seconds. What comes to the same thread meanwhile makes one notification: the newest reply, or the suggestion
+  if there are no words. A later one takes the place of the older on the device.
+- None while that page is in front of the owner on any device, none for `--working`, none for changes nobody commented on.
+- The app has no quiet hours for the chat, so there are none here.
+
+The iPhone app (jcronq/alice-ios) gets no Web Push. It is told once answers also go through Apple's push.
 
 ## Pages that were there before
 

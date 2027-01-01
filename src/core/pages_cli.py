@@ -33,7 +33,7 @@ USAGE = """page: documents you and the owner write together, in the app under Pa
   --comment c4   with change: the comment it is for
   --note "…"     with change: why, in a few words, for the history
   --offer        with change: only suggest it
-  --working      with reply: more is coming, the comment stays open
+  --working      with reply: more is coming, the comment stays open. Without the answer by the end of your turn it counts as not answered
 
 Give every block its text as Markdown without HTML. A change that touches the owner's own words isn't made:
 it waits beside them as a suggestion, and the command says so.

@@ -69,6 +69,8 @@ FILE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,60}\.(?:png|jpg|gif|webp)")
 KEY = re.compile(r"[A-Za-z0-9_-]{6,64}")
 
 WAITING, WORKING, DONE, FAILED = "waiting", "working", "done", "failed"
+#: So long "she is on it" holds without a turn about it: marked from the chat, say, or by a job of hers.
+WORKING_S = 30 * 60
 
 
 class PageError(ValueError):
@@ -722,9 +724,10 @@ class Pages:
         return any((self.mind / "inner/surface" / name).is_file() for mid, name in c["turns"].items() if mid != but)
 
     def _state(self, c: dict[str, Any]) -> str:
-        """Waiting, and the message to her is gone: that turn never was."""
-        if c["state"] == WAITING and not self._on_its_way(c):
-            return FAILED if _seconds_since(c["since"]) > 20 else WAITING
+        """Waiting, and the message to her is gone: that turn never was. Working, and there is no turn: for a while only."""
+        for state, most in ((WAITING, 20), (WORKING, WORKING_S)):
+            if c["state"] == state and _seconds_since(c["since"]) > most and not self._on_its_way(c):
+                return FAILED
         return c["state"]
 
     def turn_begins(self, page: str, comment: str) -> None:
@@ -740,12 +743,12 @@ class Pages:
                 c.update(state=WAITING if again or self._on_its_way(c, comment) else FAILED, since=now())
 
     def turn_answered(self, page: str, comment: str) -> None:
-        """…with an answer, wherever in the thread she has put it."""
+        """…with an answer, wherever in the thread she has put it. It can be a suggestion without a word."""
         with self.change(page) as p:
             c = _comment(p, comment)
             c["turns"].pop(comment, None)
-            if c["state"] == WAITING and not c["turns"]:
-                c["state"] = DONE
+            if c["state"] in (WAITING, WORKING):
+                c["state"] = WAITING if c["turns"] else DONE
 
     # -- what Alice does
 
@@ -840,7 +843,8 @@ class Pages:
             made = next((v["n"] for v in reversed(p["log"]) if v.get("comment") == c["id"] and v["by"] == ALICE), None)
             to = _message(c, comment)["id"]
             told = [r.get("made", 0) for r in c["replies"]]
-            _reply(c, to, ALICE, text, p["version"], **({"made": made} if made and made > max([c["version"], *told]) else {}))
+            _reply(c, to, ALICE, text, p["version"], **({"made": made} if made and made > max([c["version"], *told]) else {}),
+                   **({"working": True} if working else {}))
             if not working:
                 # Done is the whole thread, so not while another message of it waits for her.
                 over = to if to in c["turns"] else next(iter(c["turns"]), "") if len(c["turns"]) == 1 else ""
@@ -848,6 +852,15 @@ class Pages:
                 if name and c["state"] == WAITING:       # answered before its turn came: there needn't be one
                     (self.mind / "inner/surface" / name).unlink(missing_ok=True)
             c.update(state=WORKING if working else WAITING if c["turns"] else DONE, since=now())
+
+    def answers(self, page: str) -> list[dict[str, Any]]:
+        """What the owner is told of (backend/push.py): her replies, and her suggestions to a comment. Not "she is on it"."""
+        p = self.load(page)
+        rows = [{"id": r["id"], "thread": c["id"], "at": r["at"], "text": r["text"], "suggestion": False}
+                for c in p["comments"] for r in c["replies"] if r["by"] == ALICE and not r.get("working")]
+        rows += [{"id": o["id"], "thread": o["comment"], "at": o["at"], "text": o["why"] or o["md"], "suggestion": True}
+                 for o in p["offers"] if o["by"] == ALICE and o.get("comment")]
+        return [{**r, "page": p["id"], "title": p["title"]} for r in rows]
 
     def picture(self, page: str, name: str, data: bytes) -> str:
         """Stores a picture with the page → what to write in the text to show it."""

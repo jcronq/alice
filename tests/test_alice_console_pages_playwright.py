@@ -14,7 +14,7 @@ pytest.importorskip("uvicorn")
 SCRIPT = Path(__file__).resolve().parents[1] / "apps/alice-console/scripts/verify_pages.py"
 
 
-@pytest.mark.parametrize("parts", [("empty", "tap", "outside", "mounted"), ("comment", "changes", "history"), ("offline", "two", "old"), ("thread",)], ids="-".join)
+@pytest.mark.parametrize("parts", [("empty", "tap", "outside", "mounted"), ("comment", "changes", "history"), ("offline", "two", "old"), ("thread",), ("notify",)], ids="-".join)
 def test_pages_in_a_browser(tmp_path, parts):
     r = subprocess.run([sys.executable, str(SCRIPT), "--out", str(tmp_path), *(a for p in parts for a in ("--part", p))],
                        capture_output=True, text=True, timeout=600)

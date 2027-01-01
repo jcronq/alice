@@ -6804,7 +6804,7 @@ async def push_recent_rows() -> list[dict[str, Any]]:
 
 from . import push as _push  # noqa: E402
 
-_PUSH = _push.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+_PUSH = _push.register(app, _sys_ic.modules[__name__], FRONTEND_DIR, answers=_doc_pages.Answers(_DOCS))
 
 # ---------- voice mode (backend/voice.py) ----------
 #

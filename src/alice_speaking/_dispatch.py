@@ -2049,9 +2049,9 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                     # begun to speak, doing it over would say it twice.
                     outcome = "archived"
                     ctx._surface_watcher.archive_unresolved(path, "answered by voice")
-                elif on_page is not None and on_page.answered():
+                elif on_page is not None and on_page.spoke():
                     outcome = "archived"
-                    ctx._surface_watcher.archive_unresolved(path, "answered on the page")
+                    ctx._surface_watcher.archive_unresolved(path, "answered on the page" if on_page.answered() else "she was on it, and no answer came")
                 else:
                     outcome = ctx._surface_watcher.settle_unresolved(
                         path, errored=not turn_ok

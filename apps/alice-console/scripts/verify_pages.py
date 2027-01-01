@@ -12,6 +12,8 @@ All on loopback, with made-up text: this tree's console, a throwaway mind, and a
   offline  what is written without a connection is kept, also over a reload, and arrives once.
   two      the same part written on two devices: both texts are there.
   thread   replies to replies in two branches, twelve deep, folded; nothing is wider than the phone.
+  notify   a tap on a notification opens the page at the answer and marks it: app closed, signed out, open somewhere else, or
+           open on an older state, and in the iPhone app's frame; the app says which page is in front; "on it" and nothing more.
   outside  HTML and scripts in a page are text.
   old      a page from before opens the same way at its old address; one a program keeps up stays as it is.
   mounted  the part by itself in a narrow box, with pages from somewhere else.
@@ -360,6 +362,117 @@ async def thread(h: House) -> None:
     h.check(await h.until(lambda: says(page.locator('[data-thread="c2"] .sp-stands .sp-state'), "Done")), "thread: the thread as a whole is done")
 
 
+APP_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 AliceApp/1"
+IN_VIEW = """(n) => { const r = n.querySelector(".sp-said").getBoundingClientRect(); return r.top >= 0 && r.bottom < innerHeight * 0.8; }"""
+
+
+async def notify(h: House) -> None:
+    sys.path.insert(0, str(HERE.parent))
+    from backend.push import payload_for_answer
+    from verify_local_backends import PASSWORD
+
+    pages = garden(h.mind)
+    told = lambda: payload_for_answer([a for a in pages.answers("garden-plan") if not a["suggestion"]][-1])  # noqa: E731
+    pages.reply("garden-plan", "c2.6", "A drain along the fence would do it. The clay starts at forty centimetres, and a ditch with gravel takes the water to the lane.")
+    note, last = told(), pages.load("garden-plan")["comments"][1]["replies"][-1]["id"]
+    h.check(note["title"] == "Garden plan" and note["url"] == f"/#page/garden-plan/{last}", f"notify: the notification {note}")
+    row = f'[data-message="{last}"]'
+
+    async def marked(page, which: str = row) -> bool:
+        """It is shown: the mark is there only for two seconds."""
+        await page.locator(f"{which}.sp-flash").wait_for(timeout=15000)
+        return bool(await h.until(lambda: page.locator(which).evaluate(IN_VIEW), 4))
+
+    async def tap(page, url: str) -> None:
+        """What sw.js tells a console that is open."""
+        await page.evaluate("""url => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", {data: {type: "alice-push-open", msg_id: "", url}}))""", url)
+
+    # The app was closed: the address is opened in a new window.
+    page = await h.open("#tasks")
+    beats: list[dict] = []
+    page.context.on("request", lambda r: beats.append(json.loads(r.post_data or "{}")) if r.url.endswith("/api/push/presence") else None)
+    fresh = await page.context.new_page()
+    await fresh.goto(h.base + note["url"])
+    h.check(await marked(fresh), "notify: closed: the page opens at the answer and marks it")
+    await h.shot(fresh, "notify-closed")
+    h.check(await h.until(lambda: any(b.get("visible") and b.get("page") == "garden-plan" for b in beats)), "notify: the app says that this page is in front")
+    await fresh.close()
+
+    # A picture above it comes late, in a browser that doesn't hold the place by itself (Safari).
+    fresh = await page.context.new_page()
+    await fresh.add_init_script("addEventListener('DOMContentLoaded', () => { document.documentElement.style.overflowAnchor = 'none'; document.body.style.overflowAnchor = 'none'; })")
+    held = asyncio.Event()
+
+    async def late(r) -> None:
+        await held.wait()
+        await r.continue_()
+    await fresh.route("**/files/beds.png", late)
+    await fresh.goto(h.base + note["url"])
+    await marked(fresh)
+    place = lambda: fresh.locator(f"{row} > .sp-said").evaluate("n => Math.round(n.getBoundingClientRect().top)")  # noqa: E731
+    before, high = await place(), await fresh.evaluate("document.documentElement.scrollHeight")
+    held.set()
+    await h.until(lambda: fresh.evaluate("h => document.documentElement.scrollHeight > h + 50", high))
+    await fresh.wait_for_timeout(200)
+    h.check(await fresh.evaluate("document.documentElement.scrollHeight") > high + 50 and abs(await place() - before) < 60, f"notify: a picture above that comes late doesn't push it away ({before} → {await place()})")
+    await fresh.close()
+
+    # Open somewhere else.
+    beats.clear()
+    await tap(page, note["url"])
+    h.check(await marked(page) and page.url.endswith(note["url"]), "notify: open elsewhere: goes there")
+    await h.shot(page, "notify-from-tasks")
+    await page.evaluate("scrollTo(0, 0)")
+    await page.wait_for_timeout(2400)
+
+    # Open already, and the answer is newer than what it shows: it asks for it at once.
+    await page.evaluate("document.querySelector('.sp-thread[data-thread=\"c2\"] [data-message=\"c2.1\"] > .sp-turns .sp-fold').click()")
+    pages.reply("garden-plan", last, "Shall I ask what a digger costs for a day?")
+    newer = pages.load("garden-plan")["comments"][1]["replies"][-1]["id"]
+    await tap(page, told()["url"])
+    h.check(await marked(page, f'[data-message="{newer}"]'), "notify: open on an older state: the new answer is fetched and marked")
+    # In a branch that was folded.
+    await page.wait_for_timeout(2400)
+    await tap(page, "/#page/garden-plan/c2.3")
+    h.check(await marked(page, '[data-message="c2.3"]'), "notify: a folded branch opens")
+    # An answer that isn't there any more: its thread.
+    await page.wait_for_timeout(2400)
+    await tap(page, "/#page/garden-plan/c2.99")
+    h.check(await marked(page, '[data-thread="c2"]'), "notify: an answer that isn't there: its thread")
+    beats.clear()
+    await page.evaluate("window.consoleActivateTab('pages')")
+    h.check(await h.until(lambda: beats and beats[-1].get("page") == ""), f"notify: back in the list no page is in front {beats[-2:]}")
+
+    # Signed out.
+    await page.context.clear_cookies()
+    await page.goto("about:blank")
+    await page.goto(h.base + note["url"])
+    await page.fill("#username", "jason")
+    await page.fill("#password", PASSWORD)
+    await page.click('.login-form button[type="submit"]')
+    h.check(await marked(page), "notify: signed out: after the sign-in it is there")
+
+    # She was on it, and nothing came.
+    pages.reply("garden-plan", "c1", "I'll look at the prices.", working=True)
+    pages.turn_ends("garden-plan", "c1", again=False)
+    one = page.locator('[data-thread="c1"]')
+    h.check(await h.until(lambda: says(one.locator(".sp-stands .sp-state"), "Not answered")), "notify: on it and nothing more: not answered")
+    again = one.get_by_role("button", name="Ask again")
+    await again.scroll_into_view_if_needed()
+    await h.shot(page, "notify-not-answered")
+    await again.click()
+    h.check(await h.until(lambda: len(list((h.mind / "inner/surface").glob("*.md"))) == 1), "notify: and can be asked again")
+
+    if h.phone:            # the frame of the iPhone app: the address the app opens is a screen of its own
+        ctx = await h.browser.new_context(viewport={"width": h.size[0], "height": h.size[1]}, is_mobile=True, has_touch=True, device_scale_factor=2, user_agent=APP_UA, service_workers="block")
+        await ctx.add_cookies(await page.context.cookies())
+        app = await ctx.new_page()
+        app.on("pageerror", lambda e: h.errors.append(str(e)))
+        await app.goto(h.base + note["url"])
+        h.check(await marked(app), "notify: in the iPhone app's frame, too")
+        await h.shot(app, "notify-in-app")
+
+
 async def outside(h: House) -> None:
     bad = ("<script>window.bad = 1</script>\n\n<img src=x onerror='window.bad=1'> and <b onclick='window.bad=1'>bold</b>\n\n"
            "[a link](javascript:window.bad=1) ![far](https://example.com/x.png) [fine](https://example.com/)\n\n<iframe src='https://example.com'></iframe>")
@@ -420,7 +533,7 @@ async def mounted(h: House) -> None:
     h.check(await page.locator("#desk").evaluate("n => n.childElementCount") == 0, "mounted: and it goes without a trace")
 
 
-PARTS = (empty, tap, comment, changes, history, offline, two, thread, outside, old, mounted)
+PARTS = (empty, tap, comment, changes, history, offline, two, thread, notify, outside, old, mounted)
 
 
 async def run(root: Path, out: Path, names: list[str]) -> None:

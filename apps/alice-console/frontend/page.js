@@ -389,7 +389,16 @@
       opts.onTitle?.(p.title);
       const text = `${p.version} ${p.updated}`;
       if (text !== read) { read = text; opts.onText?.(); }
-      if (want && p.comments.some((c) => c.id === want.split(".")[0])) { const c = want; want = ""; requestAnimationFrame(() => show(c)); }
+      if (want && there(want)) { const c = want; want = ""; requestAnimationFrame(() => show(c, true)); }
+    }
+    const there = (id) => p?.comments.some((c) => c.id === id || c.replies.some((r) => r.id === id));
+    // What should be shown isn't there, not even in the newest state: then the thread it was in.
+    async function search() {
+      await load();
+      if (!want || dead || !p || document.hidden) return;      // hidden: nothing was asked for; it is when they look
+      const c = want.split(".")[0];
+      want = "";
+      if (there(c)) requestAnimationFrame(() => show(c, true));
     }
     async function load() {
       clearTimeout(pollT);
@@ -525,18 +534,33 @@
       live.textContent = `Sent to ${agent}.`;
       return true;
     }
-    function show(id) {
+    // ``arriving``: they come from outside. Then it jumps: a browser drops a smooth scroll that begins while it loads.
+    function show(id, arriving = false) {
+      if (dead) return;
+      if (!there(id)) { want = id; search(); return; }         // a notification can be ahead of the page
       if (looking) { looking = null; draw(); }
       const c = p.comments.find((x) => x.id === String(id).split(".")[0]);
-      if (!c) { want = id; return; }
       // Unfold the way down to it.
       let inside = false;
       for (let m = c.replies.find((r) => r.id === id); m; m = c.replies.find((r) => r.id === m.to)) inside = folded.delete(m.to) || inside;
       if (inside) redraw();
       const n = root.querySelector(id === c.id ? `[data-thread="${c.id}"]` : `[data-message="${CSS.escape(id)}"]`) || root.querySelector(`[data-thread="${c.id}"]`);
       n.closest("details")?.setAttribute("open", "");
-      toMiddle(n); flash([n]);
+      // Its own words in the middle: with everything below it, it can be higher than the screen.
+      const said = n.querySelector(".sp-said") || n;
+      if (arriving) stayAt(said); else toMiddle(said);
+      flash([n]);
       n.focus({ preventScroll: true });
+    }
+    /** To the middle, and there again when a picture above has come, until they scroll themselves. A browser that is
+     *  still loading can go back to the top after the first time, so there are a few. */
+    function stayAt(n) {
+      const theirs = new AbortController(), { signal } = theirs;
+      const go = () => { if (n.isConnected && !signal.aborted) n.scrollIntoView({ block: "center" }); };
+      for (const what of ["wheel", "touchstart", "pointerdown", "keydown"]) window.addEventListener(what, () => theirs.abort(), { signal, passive: true });
+      for (const img of main.querySelectorAll("img")) if (!img.complete) img.addEventListener("load", go, { once: true, signal });
+      go();
+      for (const ms of [100, 400, 1000, 1600]) setTimeout(go, ms);
     }
     function showPassage(c) {
       const spot = (c.anchor?.parts || []).map((x) => locate(x, bodies())).find(Boolean);
@@ -926,7 +950,7 @@
       }, 250);
     }
     const keys = (e) => { if (e.key === "Escape" && picked) { picked = null; draw(); } };
-    const back = () => { if (!document.hidden) load(); else if (writing) { keep(false); flush(); } };
+    const back = () => { if (!document.hidden) (want ? search : load)(); else if (writing) { keep(false); flush(); } };
     const leaving = () => { if (writing) keep(false); try { localStorage.setItem(`sp:read:${page}`, new Date().toISOString().slice(0, 19) + "+00:00"); } catch { /* fine */ } };
     const online = () => { failed = ""; flush(); load(); };
     document.addEventListener("selectionchange", selected);
@@ -939,7 +963,7 @@
     // What an earlier visit began to add and didn't finish.
     const unfinished = () => { try { const d = JSON.parse(localStorage.getItem(`sp:new:${page}`)); if (d?.text?.trim() && !writing) { writing = { after: p.blocks.some((b) => b.id === d.after) ? d.after : p.blocks.at(-1)?.id || "", key: newKey(), text: d.text, was: "" }; draw(); } } catch { /* nothing */ } };
     main.append(el("p", { class: "sp-quiet" }, "Loading…"));
-    load().then(() => { if (p && !dead) unfinished(); });
+    search().then(() => { if (p && !dead) unfinished(); });
 
     return {
       show, refresh: load,

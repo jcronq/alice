@@ -376,6 +376,9 @@ page of his is in view. `backend/push.py` + `frontend/push.js` + `frontend/sw.js
   visible. **At most one push per device per 30 s.** Replies inside the window
   replace the pending one, which goes out when the window closes if he still
   isn't looking. Send test skips both gates.
+- **Answers on pages** go the same way (`pages.Answers` looks at the files): title = the page's name, one per thread
+  after 30 s, held back only while that very page is in view (`page` in the presence post), to the primary owner only. A tap
+  opens `/#page/<page>/<message>`. See `docs/components/pages.md`.
 - **Per host:** each console is its own push origin with its own key and
   devices. Push needs https. On a plain-http URL (Bazzite LAN, aimax1
   `http://10.20.30.177:8089`) the section says so and shows no button. The

@@ -97,9 +97,17 @@ SW_HARNESS = """async ({src, origin}) => {
   // An alert about a review page: to an open console, and to one showing the sign-in.
   const review = {data: {url: "/review/new-map", msg_id: "r2"}, close() {}};
   await fire("notificationclick", {notification: review});
+  // An answer on a page: to an open console, and with the app closed.
+  const answer = {data: {url: "/#page/garden-plan/c2.1", msg_id: ""}, close() {}};
+  await fire("notificationclick", {notification: answer});
+  const inFront = windows;
+  windows = [];
+  await fire("notificationclick", {notification: answer});
+  windows = inFront;
   const navigated = [];
   windows = [{url: origin + "/login", focus: async () => {}, postMessage: (m) => posted.push(m), navigate: async (u) => { navigated.push(u); }}];
   await fire("notificationclick", {notification: review});
+  await fire("notificationclick", {notification: answer});
   return {shown: s1, shown_bad: bad, opened, posted, navigated, focused, fetch_listeners: (L.fetch || []).length};
 }"""
 
@@ -205,10 +213,11 @@ async def run(base: str, out: Path) -> list[str]:
                     fails.append(f"{tag} push handler showed {n}")
                 if res["shown_bad"] != [{"title": "Alice", "body": "not json"}]:
                     fails.append(f"{tag} non-JSON push handled wrong: {res['shown_bad']}")
-                if res["opened"] != [base + "/?m=r1#chat"]:
+                if res["opened"] != [base + "/?m=r1#chat", base + "/#page/garden-plan/c2.1"]:
                     fails.append(f"{tag} notificationclick with no window opened {res['opened']}")
-                want = [{"type": "alice-push-open", "msg_id": "r1", "url": "/"}, {"type": "alice-push-open", "msg_id": "r2", "url": "/review/new-map"}]
-                if res["navigated"] != [base + "/review/new-map"]:
+                want = [{"type": "alice-push-open", "msg_id": "r1", "url": "/#chat"}, {"type": "alice-push-open", "msg_id": "r2", "url": "/review/new-map"},
+                        {"type": "alice-push-open", "msg_id": "", "url": "/#page/garden-plan/c2.1"}]
+                if res["navigated"] != [base + "/review/new-map", base + "/#page/garden-plan/c2.1"]:
                     fails.append(f"{tag} notificationclick on the sign-in page went to {res['navigated']}")
                 if res["posted"] != want or not res["focused"]:
                     fails.append(f"{tag} notificationclick with a window: posted {res['posted']}, focused {res['focused']}")

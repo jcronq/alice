@@ -504,10 +504,84 @@ def test_an_answer_isnt_given_twice_when_the_turn_fails_after_it(pages):
     path = comment(pages)
 
     def she():
-        pages.reply("garden-plan", "c1", "On it.", working=True)
+        pages.reply("garden-plan", "c1", "The south one.")
         raise RuntimeError("cut off")
     turn(pages, path, she)
-    assert not path.exists() and state(pages) == "working"
+    assert not path.exists() and state(pages) == "done"
+
+
+@pytest.mark.parametrize("cut_off", [False, True])
+def test_only_on_it_and_then_nothing_is_not_answered(pages, cut_off):
+    path = comment(pages)
+
+    def she():
+        pages.reply("garden-plan", "c1", "On it.", working=True)
+        assert state(pages) == "working"
+        if cut_off:
+            raise RuntimeError("cut off")
+    turn(pages, path, she)
+    assert state(pages) == "failed" and not path.exists()               # and not done over: half of it may be made
+    assert pages.list()[0]["failed"] == 1
+    pages.ask_again("garden-plan", "c1")
+    assert state(pages) == "waiting"
+    turn(pages, waiting(pages)[0], lambda: pages.reply("garden-plan", "c1", "The south one."))
+    assert state(pages) == "done" and not waiting(pages)
+
+
+def test_on_it_and_then_the_answer_in_the_same_turn_or_a_later_one(pages):
+    def she():
+        pages.reply("garden-plan", "c1", "On it.", working=True)
+        pages.reply("garden-plan", "c1", "The south one.")
+    turn(pages, comment(pages), she)
+    assert state(pages) == "done"
+    says(pages, "Sure?", to="c1")
+    turn(pages, waiting(pages)[0], lambda: pages.reply("garden-plan", "c1.3", "I'll measure.", working=True))
+    assert state(pages) == "failed"
+    pages.reply("garden-plan", "c1.3", "Yes.")                           # a job of hers was through
+    assert state(pages) == "done"
+
+
+def test_another_message_still_waits_when_she_was_only_on_it(pages):
+    first = comment(pages)
+    says(pages, "And how high is it?", to="c1")
+    turn(pages, first, lambda: pages.reply("garden-plan", "c1", "On it.", working=True))
+    assert state(pages) == "waiting" and len(waiting(pages)) == 1
+
+
+def test_on_it_without_a_turn_doesnt_hold_for_good(pages, monkeypatch):
+    comment(pages)
+    pages.reply("garden-plan", "c1", "The south one.")
+    pages.reply("garden-plan", "c1", "Wait, I'll look again.", working=True)
+    tag = pages.view("garden-plan")["tag"]
+    assert state(pages) == "working"
+    monkeypatch.setattr(core, "_seconds_since", lambda _iso: core.WORKING_S + 1)
+    assert state(pages) == "failed" and not pages.view("garden-plan", tag).get("same")       # an open app hears of it
+
+
+def test_a_long_turn_is_on_it_as_long_as_it_runs(pages, monkeypatch):
+    def she():
+        monkeypatch.setattr(core, "_seconds_since", lambda _iso: core.WORKING_S * 3)
+        assert state(pages) == "working"
+        pages.reply("garden-plan", "c1", "The south one.")
+    turn(pages, comment(pages), she)
+    assert state(pages) == "done"
+
+
+def test_a_suggestion_is_an_answer(pages):
+    path = comment(pages)
+    turn(pages, path, lambda: pages.write("garden-plan", [{"do": "set", "block": "b2", "md": "By the south fence."}], base=1, comment="c1", offer=True))
+    assert state(pages) == "done" and not path.exists() and len(pages.load("garden-plan")["offers"]) == 1
+
+
+def test_what_the_owner_is_told_of(pages):
+    comment(pages)
+    pages.reply("garden-plan", "c1", "On it.", working=True)
+    pages.write("garden-plan", [{"do": "delete", "block": "b4"}], base=1, offer=True)        # asked for in the chat
+    assert pages.answers("garden-plan") == []
+    pages.write("garden-plan", [{"do": "delete", "block": "b3"}], base=1, comment="c1", note="Nothing grows there", offer=True)
+    pages.reply("garden-plan", "c1", "The south one.")
+    assert [(a["id"], a["thread"], a["text"], a["suggestion"], a["title"]) for a in pages.answers("garden-plan")] == [
+        ("c1.2", "c1", "The south one.", False, "Garden plan"), ("o2", "c1", "Nothing grows there", True, "Garden plan")]
 
 
 # ---- threads

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable
@@ -116,6 +117,49 @@ class Documents:
             return None
         text = "\n\n".join(b["md"] for b in p["blocks"])
         return text if text.startswith("# ") else f"# {p['title']}\n\n{text}"
+
+
+class Answers:
+    """Alice's answers to comments, each once, for the notifications (push.py). Her command writes the files without
+    the app, so they are looked at, like the chat; a page whose file hasn't changed isn't read."""
+
+    FRESH_S = 600      # older ones came with a page that was put back, from a copy of the mind say
+
+    def __init__(self, docs: Documents) -> None:
+        self.docs = docs
+        self._files: dict[str, tuple[int, int, int]] = {}
+        self._seen: dict[str, set[str]] | None = None
+
+    def reset(self) -> None:
+        """Nobody is told just now: what comes until then is known from the start."""
+        self._files, self._seen = {}, None
+
+    def _old(self, at: str) -> bool:
+        try:
+            return (datetime.now(timezone.utc) - datetime.fromisoformat(at)).total_seconds() > self.FRESH_S
+        except (ValueError, TypeError):
+            return True
+
+    def new(self) -> list[dict[str, Any]]:
+        if not self.docs.on():
+            self.reset()
+            return []
+        first, out = self._seen is None, []
+        seen = self._seen = self._seen or {}
+        for f in self.docs.pages.root.glob("*/page.json"):
+            page = f.parent.name
+            try:
+                s = f.stat()
+                if self._files.get(page) == (is_now := (s.st_ino, s.st_mtime_ns, s.st_size)):
+                    continue
+                rows = self.docs.pages.answers(page)
+            except (self.docs.core.PageError, OSError, KeyError, TypeError):
+                continue                       # being put back, or damaged: the next look
+            self._files[page] = is_now
+            had = seen.setdefault(page, set())
+            out += [r for r in rows if not first and r["id"] not in had and not self._old(r["at"])]
+            had.update(r["id"] for r in rows)
+        return out
 
 
 def register(app: FastAPI, m: ModuleType, frontend_dir: Path, docs: Documents) -> None:

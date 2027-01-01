@@ -12,6 +12,8 @@
   const onLink = (a) => (window.consoleFixAnchor ? window.consoleFixAnchor(a) : null);
   const title = (t) => { if (document.body.dataset.tab === "doc") at("mobileTitle").textContent = t; };
 
+  // To push.js: which one is in front of them.
+  const tell = () => document.dispatchEvent(new CustomEvent("console-doc", { detail: { page: here } }));
   function close() { part?.destroy(); part = null; here = ""; list?.destroy(); list = null; }
   function open(page, comment = "") {
     if (off) return;
@@ -22,6 +24,7 @@
     if (!window.consoleActivateTab("doc", name)) return;       // the iPhone app shows it as its next screen
     close();
     here = page;
+    tell();
     window.scrollTo(0, 0);
     part = window.AlicePage.mount(at("docBox"), {
       page, comment, source, onSignedOut, onLink, onTitle: title, onBack: () => window.consoleActivateTab("pages"),
@@ -43,7 +46,7 @@
   }
 
   document.addEventListener("console-tab", (e) => {
-    if (e.detail.name !== "doc") close();
+    if (e.detail.name !== "doc") { const was = here; close(); if (was) tell(); }
     if (e.detail.name === "pages" && !off) {
       list = window.AlicePage.mountList(at("pagesDocs"), { source, onSignedOut, onOpen: (id) => open(id) });
       look();
