@@ -315,6 +315,26 @@ LARGER = {
 }
 
 
+OLLAMA_SERVICE = Path("/etc/systemd/system/ollama.service")
+
+
+def ollama_here(address: str) -> "list[str]":
+    """Both settings as lines to copy, if Ollama is a service on this very computer (what its own installer
+    makes on Linux). The name of the file comes last in the alphabet, so that it counts."""
+    if not (is_here(address) and OLLAMA_SERVICE.exists() and urllib.parse.urlsplit(address).port == PORTS[0]):
+        return []
+    return ["Ollama runs on this computer. Open a second Terminal window, copy these four lines into it",
+            "and press Enter. They let it listen for others and make the window large enough:",
+            "",
+            "F=/etc/systemd/system/ollama.service.d/zz-alice.conf",
+            "sudo mkdir -p ${F%/*}",
+            f"printf '[Service]\\nEnvironment=OLLAMA_HOST=0.0.0.0 OLLAMA_CONTEXT_LENGTH={GOOD}\\n' | sudo tee $F",
+            "sudo systemctl daemon-reload && sudo systemctl restart ollama",
+            "",
+            "Others in your home network can use your model then too: Ollama has no password.",
+            "When that is done, press Enter here."]
+
+
 # ---- what install.sh calls ---------------------------------------------------
 
 
@@ -396,8 +416,9 @@ def why_not(answer: str, address: str) -> "list[str]":
     if re.search(r"connection ?error|cannot connect|connect call failed|connection refused|name or service|timed? ?out", low):
         if is_here(address):
             return ["Alice runs in a container, and from there this computer's model server can't be reached:",
-                    "it listens only to programs directly on the computer. Let it listen for others too:",
-                    "Ollama needs OLLAMA_HOST=0.0.0.0, llama.cpp --host 0.0.0.0. A firewall can also be in the way."]
+                    "it listens only to programs directly on the computer. Let it listen for others too.",
+                    *(ollama_here(address) or [
+                        "Ollama needs OLLAMA_HOST=0.0.0.0, llama.cpp --host 0.0.0.0. A firewall can also be in the way."])]
         return ["Your computer reaches the server, but Alice's container doesn't. If you typed a name, try",
                 "the number instead (192.168…): a container doesn't know all the names your computer knows."]
     if "jinja" in low:
@@ -465,7 +486,8 @@ def try_it(mind: Path) -> int:
         say("Choose another one, please.")
         return 4
     window = known.get("window")
-    more = [line.format(n=GOOD) for line in LARGER.get(known.get("kind", ""), ())]
+    more = ollama_here(address) if known.get("kind") == "ollama" else []
+    more = more or [line.format(n=GOOD) for line in LARGER.get(known.get("kind", ""), ())]
     if window is None:
         say("How much can the model hold at once, its context window? The server doesn't say. It is a")
         say(f"setting of the server, in tokens. Alice needs {SMALLEST}, better {GOOD} or more.")

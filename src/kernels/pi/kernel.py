@@ -390,6 +390,11 @@ _PI_TOOL_NAME_MAP: dict[str, Optional[str]] = {
     "mcp__alice__send_message": "send_message",
 }
 
+# Alice's instructions call this tool by its short name, and a small model takes
+# that word for word. Where the tool bridge serves it, both names work
+# (extensions/alice-bridge.js); everything behind pi sees only the long one.
+_SEND_MESSAGE = "mcp__alice__send_message"
+
 # signal-cli can hang; the model should hear about it rather than wait.
 _BRIDGE_TOOL_TIMEOUTS = {"mcp__alice__send_message": 45.0}
 
@@ -800,6 +805,8 @@ class PiKernel:
                     raise PiGateMissing(
                         "pi ran a tool without asking the permission gate; turn stopped"
                     )
+                if event.get("toolName") == "send_message" and bridge is not None and _SEND_MESSAGE in bridge.tool_names:
+                    event = {**event, "toolName": _SEND_MESSAGE}
                 if on_first_event is not None:
                     # Pi has finished startup (system prompt files read,
                     # stdin consumed) before it emits anything.
@@ -921,6 +928,8 @@ class PiKernel:
             translated.extend(
                 n for n in [*own_names, *bridge_names] if n not in translated
             )
+            if _SEND_MESSAGE in own_names:
+                translated.append("send_message")
         if translated:
             argv.extend(["--tools", ",".join(translated)])
 
