@@ -7,6 +7,43 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
+## 0.44.1 - 2027-01-01
+
+### What's new
+
+- **Alice can run on an AI model of your own, without an account.** If you have Ollama, llama.cpp, LM Studio or vLLM on a
+  computer at home, a new install asks for it before anything about accounts: "Do you have a model running that she should
+  use?" Say yes, type its address and choose the model. The installer sends it a short message, shows the answer and says
+  what is wrong if there is none. What you write to Alice then isn't sent to Anthropic or OpenAI. The model has to be one
+  that can use tools, with a context window of 49,152 tokens or more, better 65,536, and in practice it needs a graphics
+  card. Expect less than with an account: it makes more mistakes and takes longer. The steps are in
+  `docs/user/local-model.md`.
+- **Or both.** Add an account as well, and Alice talks with that, while your own model does the small jobs, and her thinking if
+  you switch it on.
+- **She takes as much care as a task needs.** Something small and easy to undo she does at once, with one look whether it
+  worked. What people will use she tries the way they will. What is large or hard to undo she also has checked by a second
+  instance of herself. She says "done" when she has seen it work, and otherwise what she hasn't checked. For longer work
+  you can name the level: Spike, Prototype, Solid or Autonomous. If you don't, she picks one and says which.
+
+### Fixed
+
+- **Text you select in the chat stays selected** while Alice goes on writing, and when her finished answer takes the place of the
+  one being written.
+- **A tap on a picture in a task opens the picture.** It used to take you to the chat. Pictures that didn't show in tasks
+  do now, and none is wider than its card.
+- **For people who use a screen reader:** closing a menu no longer makes other things on the page count as closed.
+
+### What changes for you
+
+- Nothing of yours is switched on, off or moved. An install you already have goes on with the account it uses, and isn't
+  asked about a model of your own.
+- `alice-litellm`, the container that passes requests on to other models, is made anew once. What it has kept stays.
+
+### What you have to do
+
+Nothing. If you want a model of your own on an install you already have, `docs/user/local-model.md` says what to
+write where, under "Another model later".
+
 ## 0.44.0 - 2026-12-30
 
 ### The app
