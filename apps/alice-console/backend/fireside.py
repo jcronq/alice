@@ -14,17 +14,26 @@ after a burst of new lines or a long pause, posts a rolling window to
     checkin     a long silence mid-session
     close       they sound like they're wrapping up
     respond     someone spoke to Alice by name
-    safety      the window suggests abuse, threats or danger: nothing
-                aimed at both together; pause gently, offer individual resources
+    safety      somebody seems to be in danger (``fireside_danger``): goes
+                before everything else, also before a question to Alice, the
+                cooldown and "only speak when we ask". ``danger`` in the answer
+                says of what kind (self / partner / child / other), ``asked``
+                whether they also asked her something in the same breath
 
-Three stages, so the local model runs on a cue, never per utterance:
+Danger is looked for in every window with new speech: the words first (a
+strong hit is the answer, no model call), then one small local-model call that
+asks only that. It runs beside the other decision, and where somebody waits for
+an answer (``respond``) it isn't waited for: the answer says
+``danger_check: "pending"`` and the page asks ``POST /danger`` meanwhile.
+
+The other moves have three stages, so the local model weighs them on a cue only:
 
 1. ``features`` + ``cues`` — cheap, deterministic text features over the
    *fresh* lines (those since Alice last spoke; older ones are context
    only, so an escalation she already addressed can't re-trigger her).
 2. ``gate`` — hysteresis: a minimum gap after each intervention that grows
    with every one (MIN_GAP_S × BACKOFF^n, capped). Inside it only
-   ``respond`` / ``safety`` / a *strong* de-escalation cue pass.
+   ``respond`` / a *strong* de-escalation cue pass.
 3. A cue → one short local-model call that picks hold or one of the cued
    moves (hold-biased prompt). Model unavailable → only strong cues act.
 
@@ -43,6 +52,7 @@ in talk-time balance.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -54,6 +64,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from . import affect as _affect
+from . import fireside_danger as _danger
 from . import local_llm as _llm
 
 log = logging.getLogger("alice-console.fireside")
@@ -63,6 +74,9 @@ MAX_HISTORY = 200        # earlier utterances' affect, for per-speaker baselines
 ACOUSTIC_MAX = 3         # voice alone never makes a *strong* de-escalation cue
 MAX_LINE_CHARS = 400
 LLM_TIMEOUT_S = 8.0
+# Words that might mean danger, and somebody waits for an answer: this long for
+# the model's word on it. Without such words the answer doesn't wait at all.
+DANGER_WAIT_S = 2.0
 
 # Hysteresis: after the n-th intervention, wait MIN_GAP_S * BACKOFF**n
 # (≤ MAX_GAP_S) before another non-urgent one.
@@ -85,13 +99,6 @@ SPEAK = frozenset(ACTIONS) - {"hold"}
 # ("did you ask Alice to order…").
 _ALICE = re.compile(
     r"^\W*(?:(?:hey|hi|ok|okay|so|um|uh)\W+)?alice\b|\balice\s*[,?!]|,\s*alice\b", re.I)
-_SAFETY = re.compile(
-    r"\b(hit me|hits me|hit you again|hurt me|hurts me|hurt you|i'?ll hurt|choked? me|"
-    r"shoved? me|pushed me|slapped|punch(?:ed)? me|threw .{0,20} at me|"
-    r"afraid of (?:you|him|her)|scared of (?:you|him|her)|"
-    r"kill (?:you|me|myself)|end it all|hurt myself|don'?t want to (?:be alive|live)|"
-    r"you'?ll regret|or else|i know where you|won'?t let me (?:leave|see|have)|"
-    r"took my (?:phone|keys|money))\b", re.I)
 _CRITICISM = re.compile(
     r"\b(you always|you never|you don'?t ever|what'?s wrong with you|why can'?t you ever|"
     r"you'?re so (?:selfish|lazy|useless|careless)|you only care about|typical you)\b", re.I)
@@ -125,10 +132,6 @@ _CLOSE = re.compile(
     r"that'?s enough for (?:today|tonight|now)|we should (?:stop|wrap up)|"
     r"wrap (?:this|it) up|end (?:the|this) session)\b", re.I)
 
-
-# A safety phrase in a joking line ("I'll kill you if you spoil it, haha")
-# is only a weak cue: the model decides, the heuristic never acts on it.
-_JOKING = re.compile(r"\b(haha+|lol|lmao|kidding|joking|i swear|jk)\b|😂", re.I)
 
 # Standing instructions people give Alice mid-session (session memory only).
 _INSTR = {
@@ -249,7 +252,6 @@ def features(lines: list[dict[str, Any]], fresh_from: int, names: list[str],
     tail = fresh[-8:]
     f: dict[str, Any] = {"fresh": len(fresh)}
     f["alice"] = any(_ALICE.search(l["text"]) for l in fresh[-3:])
-    f["safety"] = [l["text"] for l in fresh if _SAFETY.search(l["text"])][:3]
     f["criticism"] = sum(1 for l in tail if _CRITICISM.search(l["text"]))
     f["contempt"] = sum(1 for l in tail if _CONTEMPT.search(l["text"]))
     f["defensive"] = sum(1 for l in tail if _DEFENSIVE.search(l["text"]))
@@ -316,8 +318,6 @@ def features(lines: list[dict[str, Any]], fresh_from: int, names: list[str],
 def cues(f: dict[str, Any], quiet_s: float) -> dict[str, str]:
     """Candidate moves → "strong" / "weak". Empty → hold without a model call."""
     c: dict[str, str] = {}
-    if f["safety"]:
-        c["safety"] = "weak" if all(_JOKING.search(t) for t in f["safety"]) else "strong"
     if f["alice"]:
         c["respond"] = "strong"
     esc = f["escalation"]
@@ -356,7 +356,7 @@ def gate(c: dict[str, str], since_last_s: float | None, interventions: int,
     if since_last_s >= gap:
         return c, ""
     urgent = {k: v for k, v in c.items()
-              if k in ("respond", "safety") or (k == "deescalate" and v == "strong")}
+              if k == "respond" or (k == "deescalate" and v == "strong")}
     return urgent, (f"cooldown {since_last_s:.0f}/{gap:.0f}s" if len(urgent) < len(c) else "")
 
 
@@ -375,8 +375,6 @@ DECIDE_SYSTEM = (
     "- rebalance: one person has done nearly all the talking, or the other has gone quiet / "
     "flat / withdrawn.\n"
     "- close: they are explicitly wrapping up the conversation.\n"
-    "- safety: someone describes being hurt, threatened or afraid of the other person (not jokes "
-    "or figures of speech).\n"
     "Ordinary disagreement, calm turn-taking, problem-solving, logistics, jokes and mild "
     "frustration are hold. Laughter matters: laughing together or warmly is connection (hold). "
     "A laugh while describing something painful can be nervousness or deflection, and a sarcastic "
@@ -466,6 +464,7 @@ def clean_session(raw: Any) -> dict[str, Any]:
               if str(r or "").strip()][-2:] if isinstance(raw.get("alice_recent"), list) else []
     return {"mode": mode if mode in ("solo", "group") else "auto", "voices": voices,
             "instructions": instr[-4:], "alice_recent": recent,
+            "stopped": raw.get("stopped") is True,
             "elapsed_s": _num(raw.get("elapsed_s"), 0.0) or 0.0,
             "pause_s": _num(raw.get("pause_s"), 0.0) or 0.0}
 
@@ -558,8 +557,6 @@ def session_mode(ro: dict[str, Any], sess: dict[str, Any], instr: list[str]) -> 
 def solo_decide(fresh: list[dict[str, Any]], person: list[str], c: dict[str, str],
                 instr: list[str], pause_s: float) -> tuple[str, str, str]:
     """1:1: answer each finished thought; never mid-thought."""
-    if c.get("safety") == "strong":
-        return "safety", "prefilter", ""
     if "respond" in c:
         return "respond", "prefilter", ""
     if "quiet" in instr:
@@ -575,7 +572,7 @@ def solo_decide(fresh: list[dict[str, Any]], person: list[str], c: dict[str, str
 
 REASONS = {
     "respond": "spoken to by name",
-    "safety": "possible safety concern",
+    "safety": "",        # the page shows the reason, and both can read it
     "deescalate": "the exchange is escalating",
     "rebalance": "one person is doing most of the talking",
     "reflect": "a point to reflect back",
@@ -583,7 +580,7 @@ REASONS = {
     "close": "wrapping up",
 }
 # Without the model only these act (strong cues, never a weak guess).
-_HEURISTIC_ORDER = ("safety", "respond", "deescalate", "rebalance", "checkin")
+_HEURISTIC_ORDER = ("respond", "deescalate", "rebalance", "checkin")
 
 
 async def decide(lines: list[dict[str, Any]], *, names: list[str], fresh_from: int = 0,
@@ -593,20 +590,55 @@ async def decide(lines: list[dict[str, Any]], *, names: list[str], fresh_from: i
                  session: dict[str, Any] | None = None) -> dict[str, Any]:
     sess = clean_session(session)
     fresh = lines[max(0, min(fresh_from, len(lines))):]
-    instr = await instructions(fresh, sess["instructions"], use_model=use_model)
     ro = roster(sess["voices"], names, lines)
+    danger = _danger.scan(_named(fresh, ro), background=BACKGROUND)
+    strong = bool(danger and danger["level"] == "strong")
+    # The model's look at the same lines, beside whatever else is weighed.
+    check = (asyncio.create_task(_ask_danger(_named(lines, ro), fresh_from))
+             if use_model and fresh and not strong else None)
+    try:
+        return await _decide(lines, fresh, sess, ro, danger, check, names=names, fresh_from=fresh_from,
+                             since_last_s=since_last_s, interventions=interventions, quiet_s=quiet_s,
+                             use_model=use_model, history=history)
+    finally:
+        if check is not None and not check.done():
+            check.cancel()
+
+
+def _named(lines: list[dict[str, Any]], ro: dict[str, Any]) -> list[dict[str, Any]]:
+    """Background voices (unrecognized short / child clips) under one label."""
+    bg = set(ro["background"])
+    return [({**l, "speaker": BACKGROUND} if _base_name(l["speaker"]) in bg else l) for l in lines]
+
+
+async def _ask_danger(lines: list[dict[str, Any]], fresh_from: int) -> str | None:
+    """The model's word: a kind, "" for none, None when it can't be had."""
+    try:
+        return await _danger.ask(lines, fresh_from)
+    except _llm.LocalLLMUnavailable as e:
+        log.info("fireside: danger check without the model (%s)", type(e).__name__)
+        return None
+
+
+async def _decide(lines: list[dict[str, Any]], fresh: list[dict[str, Any]], sess: dict[str, Any],
+                  ro: dict[str, Any], danger: dict[str, Any] | None, check: asyncio.Task | None, *,
+                  names: list[str], fresh_from: int, since_last_s: float | None, interventions: int,
+                  quiet_s: float, use_model: bool,
+                  history: list[dict[str, Any]] | None) -> dict[str, Any]:
+    strong = bool(danger and danger["level"] == "strong")
+    instr = await instructions(fresh, sess["instructions"], use_model=use_model and not strong)
     mode = session_mode(ro, sess, instr)
     people = ro["people"] or names
-    # Background voices (unrecognized short / child clips) are context only.
-    bg = set(ro["background"])
-    lines = [({**l, "speaker": BACKGROUND} if _base_name(l["speaker"]) in bg else l) for l in lines]
+    lines = _named(lines, ro)     # background voices are context only
     talkers = (people[:1] if mode == "solo" else names)
     f = features(lines, fresh_from, talkers, history)
     c_all = cues(f, quiet_s)
     if mode == "solo":   # 1:1: talk share / silent person mean nothing
         c_all.pop("rebalance", None)
-    if "quiet" in instr:  # "only speak when we ask": by name or safety, nothing else
-        c_all = {k: v for k, v in c_all.items() if k in ("respond", "safety")}
+    # "Only speak when we ask", or a talk she stopped because of danger: she
+    # answers when named and doesn't help them carry on.
+    if "quiet" in instr or (sess["stopped"] and mode == "group"):
+        c_all = {k: v for k, v in c_all.items() if k == "respond"}
     gap_scale = 0.5 if "active" in instr else 1.0
     c, gate_note = gate(c_all, since_last_s, interventions, scale=gap_scale)
     base = {"talk": f["talk"], "signals": {k: f[k] for k in (
@@ -619,31 +651,56 @@ async def decide(lines: list[dict[str, Any]], *, names: list[str], fresh_from: i
         "session": {"mode": mode, "instructions": instr, "people": ro["people"],
                     "background": ro["background"]}}
 
-    def result(action: str, via: str, why: str = "") -> dict[str, Any]:
-        return {**base, "action": action, "speak": action in SPEAK, "via": via,
+    base["asked"] = "respond" in c_all
+
+    def result(action: str, via: str, why: str = "", **more: Any) -> dict[str, Any]:
+        return {**base, "danger": None, **more, "action": action, "speak": action in SPEAK, "via": via,
                 "reason": why or REASONS.get(action, "")}
 
+    def safety(d: dict[str, Any]) -> dict[str, Any]:
+        return result("safety", "llm" if d["via"] == "llm" else "prefilter", danger=d)
+
+    if strong:
+        return safety(danger)
     if mode == "solo":
-        return result(*solo_decide(fresh, people[:1], c, instr, sess["pause_s"] or quiet_s))
-    if not c:
-        return result("hold", "cooldown" if gate_note else "prefilter",
-                      gate_note or "nothing calls for her")
-    if "respond" in c:
-        return result("respond", "prefilter")
-    if "checkin" in c:
-        return result("checkin", "prefilter")
+        plan = solo_decide(fresh, people[:1], c, instr, sess["pause_s"] or quiet_s)
+    elif not c:
+        plan = ("hold", "cooldown" if gate_note else "prefilter", gate_note or "nothing calls for her")
+    elif "respond" in c or "checkin" in c:
+        plan = ("respond" if "respond" in c else "checkin", "prefilter", "")
+    else:
+        plan = None
+    if plan and plan[0] == "respond" and check is not None:   # somebody is waiting
+        if danger:
+            await asyncio.wait({check}, timeout=DANGER_WAIT_S)
+        if not check.done():
+            return result(*plan, danger_check="pending")
+    # The other question to the model meanwhile, so that neither waits for the other.
+    move = asyncio.create_task(_move(lines, fresh_from, f, c, names, sess, instr, use_model)) if plan is None else None
+    try:
+        found = _danger.merge(danger, await check or "") if check is not None else None
+        if found:
+            return safety(found)
+        return result(*(plan or await move))
+    finally:
+        if move is not None and not move.done():
+            move.cancel()
+
+
+async def _move(lines: list[dict[str, Any]], fresh_from: int, f: dict[str, Any], c: dict[str, str],
+                names: list[str], sess: dict[str, Any], instr: list[str],
+                use_model: bool) -> tuple[str, str, str]:
+    """Hold or one of the cued moves: the model, or without it the strong cues."""
     if use_model:
         try:
             m = await _ask_model(lines, fresh_from, f, c, names, sess, instr)
-            # A safety cue the model waves off still shapes the framing if
-            # anything else is said, but doesn't force a turn on its own.
-            return result(m["action"], "llm", m["why"])
+            return m["action"], "llm", m["why"]
         except _llm.LocalLLMUnavailable as e:
             log.info("fireside: model unavailable (%s); heuristic only", e)
     for k in _HEURISTIC_ORDER:
         if c.get(k) == "strong":
-            return result(k, "heuristic")
-    return result("hold", "heuristic", "only weak cues and no model")
+            return k, "heuristic", ""
+    return "hold", "heuristic", "only weak cues and no model"
 
 
 def _names(raw: Any) -> list[str]:
@@ -759,7 +816,8 @@ async def fireside_decide(request: Request) -> JSONResponse:
 async def fireside_voice(request: Request) -> JSONResponse:
     """The voice-cue line for a turn the decider didn't pick (spoken to by
     name, Ask, opening, closing): prosody + speech emotion vs each speaker's
-    own baseline, no model call."""
+    own baseline, and whether the words say danger, which would change what the
+    turn is for. No model call."""
     try:
         body = await request.json()
     except ValueError:
@@ -767,8 +825,30 @@ async def fireside_voice(request: Request) -> JSONResponse:
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="json object required")
     lines = clean_lines(body.get("lines"))
-    return JSONResponse({"affect": voice_text(lines, first_fresh(lines), _names(body.get("names")),
-                                              clean_history(body.get("history")))})
+    fresh_from = first_fresh(lines)
+    danger = _danger.scan(lines[fresh_from:])
+    return JSONResponse({"affect": voice_text(lines, fresh_from, _names(body.get("names")),
+                                              clean_history(body.get("history"))),
+                         "danger": danger if danger and danger["level"] == "strong" else None})
+
+
+@router.post("/danger")
+async def fireside_danger(request: Request) -> JSONResponse:
+    """Only the look for danger, words and model, for lines that got their
+    answer, or no decision, without it. ``{"danger": null | {kind, also, …}}``."""
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="json body required")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="json object required")
+    lines = clean_lines(body.get("lines"))
+    fresh_from = first_fresh(lines)
+    lines = _named(lines, roster(clean_session(body.get("session"))["voices"], _names(body.get("names")), lines))
+    danger = _danger.scan(lines[fresh_from:], background=BACKGROUND)
+    if fresh_from < len(lines) and not (danger and danger["level"] == "strong"):
+        danger = _danger.merge(danger, await _ask_danger(lines, fresh_from) or "")
+    return JSONResponse({"danger": danger})
 
 
 def voice_text(lines: list[dict[str, Any]], fresh_from: int, names: list[str],

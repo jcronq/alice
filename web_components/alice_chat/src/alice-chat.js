@@ -263,6 +263,8 @@ import {
   FIRESIDE_DECIDE_DEBOUNCE_MS,
   FIRESIDE_QUIET_CHECK_MS,
   FIRESIDE_CLIENT_FLOOR_MS,
+  FIRESIDE_DANGER_MS,
+  FIRESIDE_SAFETY_CONTEXT,
   FIRESIDE_WINDOW_LINES,
   FIRESIDE_CLOSE_LINES,
   FIRESIDE_LOUD_DB,
@@ -7185,6 +7187,8 @@ export class AliceChatElement extends HTMLElement {
     clearTimeout(L.classifyTimer);
     clearTimeout(L.nameTimer);
     clearTimeout(L.quietTimer);
+    clearTimeout(L.dangerTimer);
+    clearTimeout(L.safetyTimer);
     if (L.kind !== "fireside" || reason !== "wrap") this._stopSpeaking();
     this._releaseMic();
     if (this._keepCtx) { try { this._keepCtx.close(); } catch {} this._keepCtx = null; }
@@ -7462,7 +7466,8 @@ export class AliceChatElement extends HTMLElement {
   // with a growing cooldown) says it would help to speak up now. Each turn
   // carries the window + talk-time stats + the decider's reason + fireside
   // framing (firesideMessage). Read-aloud is on by default, never over
-  // someone mid-utterance. Wrap up → a closing pass, then Save summary or
+  // someone mid-utterance. A look for danger goes beside all of it and before
+  // all of it (_firesideDanger). Wrap up → a closing pass, then Save summary or
   // Discard (rewinds the talk out of the chat and Alice's context).
   _firesideSetupSheet() {
     this._shadow.querySelector(".sheet-excerpt").textContent = "Fireside · who's here?";
@@ -7533,6 +7538,7 @@ export class AliceChatElement extends HTMLElement {
       interventions: 0, newSince: 0, deciding: false, verdict: "", dbs: [], rows: [],
       startedAt: performance.now(),
       mode: names.length === 1 ? "solo" : "auto", instructions: [], aliceRecent: [], background: [],
+      dangerUpto: 0, dangerTimer: null, dangerBusy: false, safety: null, stopped: false,
     });
     if (!L) return;
     L.sink = (lines) => this._firesideAdd(L, lines);
@@ -7574,6 +7580,7 @@ export class AliceChatElement extends HTMLElement {
     const fresh = lines.filter(l => !l.echo || l === named);
     if (!fresh.length) return;
     this._firesideArmQuiet(L);
+    this._firesideArmDanger(L);
     if (named) {
       clearTimeout(L.nameTimer);
       if (addressedOnly(named.text) && fresh[fresh.length - 1] === named) {
@@ -7626,6 +7633,8 @@ export class AliceChatElement extends HTMLElement {
     const history = firesideHistory(L.lines, win.length);
     L.deciding = true;
     L.newSince = 0;
+    const looked = L.dangerUpto;
+    L.dangerUpto = L.lines.length;      // the decider looks for danger too
     let v = null;
     try {
       const r = await fetch(this._voiceUrl + "/fireside/decide", {
@@ -7641,6 +7650,10 @@ export class AliceChatElement extends HTMLElement {
     } catch {}
     L.deciding = false;
     if (this._listen !== L) return;
+    if (!v || v.danger_check === "pending") {   // it didn't, or didn't wait for it
+      L.dangerUpto = Math.min(L.dangerUpto, looked);
+      this._firesideDanger(L);
+    }
     L.verdict = v ? v.action : "error";
     if (v && typeof v.affect === "string") L.voice = v.affect;
     if (v && v.session) {     // the server's read of who's here (memory only)
@@ -7650,23 +7663,69 @@ export class AliceChatElement extends HTMLElement {
       this._firesidePaint();
     }
     this._emit("alice-chat-fireside-verdict", {verdict: v});
+    if (v && v.action === "safety") { this._firesideSafety(L, v); return; }
     if (v && v.speak && !L.utter) { this._firesideAsk(L, v.action, v); return; }
     if (L.decideAgain) { L.decideAgain = false; this._firesideScheduleDecide(L, 0); }
+  }
+
+  // New speech gets a look for danger within FIRESIDE_DANGER_MS, also where
+  // the decider doesn't run: one line only, her floor, a turn by name. Not
+  // put off by more speech; lines the decider has seen meanwhile are done.
+  _firesideArmDanger(L) {
+    if (L.dangerTimer) return;
+    L.dangerTimer = setTimeout(() => { L.dangerTimer = null; this._firesideDanger(L); }, FIRESIDE_DANGER_MS);
+  }
+
+  async _firesideDanger(L) {
+    if (this._listen !== L || L.dangerBusy) return;
+    const upto = L.lines.length;
+    const win = firesideDecideLines(L.lines, L.dangerUpto);
+    if (!win.some(l => l.fresh)) return;
+    const before = L.dangerUpto;
+    L.dangerUpto = upto;
+    L.dangerBusy = true;
+    let d = null;
+    try {
+      const r = await fetch(this._voiceUrl + "/fireside/danger", {
+        method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({lines: win, names: L.names, session: this._firesideSession(L)}),
+      });
+      if (r.ok) d = (await r.json()).danger;
+      else L.dangerUpto = Math.min(L.dangerUpto, before);   // with the next speech again
+    } catch { L.dangerUpto = Math.min(L.dangerUpto, before); }
+    L.dangerBusy = false;
+    if (this._listen !== L) return;
+    // A safety turn that went out meanwhile had these lines in it.
+    if (d && upto > (L.safetyUpto || 0)) this._firesideSafety(L, {action: "safety", danger: d});
+    else if (L.lines.length > upto && L.dangerUpto < L.lines.length) this._firesideArmDanger(L);
+  }
+
+  // The next turn is a safety turn, as soon as nobody is talking.
+  _firesideSafety(L, v) {
+    if (this._listen !== L) return;
+    L.safety = v;
+    if (L.utter || L.asking || this._working || this._speakingNow) {
+      clearTimeout(L.safetyTimer);
+      L.safetyTimer = setTimeout(() => { if (L.safety) this._firesideSafety(L, L.safety); }, 500);
+      return;
+    }
+    this._firesideAsk(L, "safety", v);
   }
 
   // The state of the talk the decider reads (memory only, never stored).
   _firesideSession(L) {
     return {mode: L.mode, instructions: L.instructions, voices: firesideVoices(L.lines),
-      alice_recent: L.aliceRecent, elapsed_s: (performance.now() - L.startedAt) / 1000,
+      alice_recent: L.aliceRecent, stopped: L.stopped, elapsed_s: (performance.now() - L.startedAt) / 1000,
       pause_s: Math.max(0, (performance.now() - L.lastSpeechEnd) / 1000)};
   }
 
   // Voice-cue line for a turn the decider didn't pick (by name, Ask, opening):
-  // a quick server read vs each speaker's baseline; "" on any failure.
+  // a quick server read vs each speaker's baseline; "" on any failure. It also
+  // says whether the words mean danger (no model, so it takes no time).
   async _firesideVoice(L, marked) {
     const win = firesideDecideLines(marked, marked.findIndex(l => l.fresh) < 0 ? marked.length
       : marked.findIndex(l => l.fresh));
-    if (!win.some(l => l.affect)) return L.voice || "";
+    let danger = null;
     try {
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), 1500);
@@ -7677,17 +7736,23 @@ export class AliceChatElement extends HTMLElement {
           history: firesideHistory(L.lines.filter(l => !marked.includes(l)), 0)}),
       });
       clearTimeout(t);
-      if (r.ok) { const j = await r.json(); if (typeof j.affect === "string") L.voice = j.affect; }
+      if (r.ok) {
+        const j = await r.json();
+        if (typeof j.affect === "string" && win.some(l => l.affect)) L.voice = j.affect;
+        danger = j.danger || null;
+      }
     } catch {}
-    return L.voice || "";
+    return {affect: L.voice || "", danger};
   }
 
   // Send one fireside turn to Speaking (framing + window + stats + reason).
   async _firesideAsk(L, action, verdict = null) {
     if (this._listen !== L || L.asking) return;
+    const asked = action === "respond" || action === "manual" || !!(verdict && verdict.asked);
+    if (L.safety && action !== "open") { action = "safety"; verdict = L.safety; }   // it was only waiting for quiet
     const win = tableWindow(L.lines.filter(l => !l.echo || firesideAddressed(l.text)),
       L.lines.slice(0, L.sentUpto).filter(l => !l.echo || firesideAddressed(l.text)).length,
-      {max: FIRESIDE_WINDOW_LINES, context: 4});
+      {max: FIRESIDE_WINDOW_LINES, context: action === "safety" ? FIRESIDE_SAFETY_CONTEXT : 4});
     if (action !== "open" && !win.length) return;
     const fromIdx = L.sentUpto;
     const marked = win.map(l => ({...l, fresh: L.lines.indexOf(l) >= fromIdx}));
@@ -7707,9 +7772,21 @@ export class AliceChatElement extends HTMLElement {
       [dominant, quiet] = sorted;
     }
     let voice = verdict && typeof verdict.affect === "string" ? verdict.affect : null;
-    if (voice === null) voice = await this._firesideVoice(L, marked);
+    if (voice === null && action === "open") voice = "";
+    if (voice === null) {
+      const read = await this._firesideVoice(L, marked);
+      voice = read.affect;
+      if (read.danger && action !== "safety") { action = "safety"; verdict = {danger: read.danger}; }
+    }
+    if (action === "safety") {
+      L.safety = null;
+      clearTimeout(L.safetyTimer);
+      L.safetyUpto = L.sentUpto;
+      const kinds = verdict.danger ? [verdict.danger.kind, ...(verdict.danger.also || [])] : [];
+      if (L.mode !== "solo" && kinds.some(k => k === "partner" || k === "child")) L.stopped = true;
+    }
     const text = firesideMessage({
-      action, reason: verdict ? verdict.reason : "", names: L.names, lines: marked,
+      action, danger: verdict && verdict.danger, asked, reason: (verdict && verdict.reason) || "", names: L.names, lines: marked,
       sessionLines: L.lines.filter(l => !l.echo), quiet, dominant, voice: voice || "",
       mode: L.mode, background: L.background,
     });

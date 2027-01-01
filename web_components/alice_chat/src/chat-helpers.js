@@ -1608,6 +1608,8 @@ export const FIRESIDE_QUIET_CHECK_MS = 80000;   // a silence this long → ask t
 export const FIRESIDE_CLIENT_FLOOR_MS = 20000;  // never two auto turns closer than this
 export const FIRESIDE_DECIDE_LINES = 24;        // lines posted to the decider
 export const FIRESIDE_WINDOW_LINES = 30;        // lines since Alice last spoke, sent with a turn
+export const FIRESIDE_DANGER_MS = 4000;        // new speech → at the latest now a look for danger
+export const FIRESIDE_SAFETY_CONTEXT = 12;     // earlier lines a safety turn brings along
 export const FIRESIDE_CLOSE_LINES = 120;        // the closing pass sees up to this much
 export const FIRESIDE_LOUD_DB = 6;              // a clip this much louder than the talk's median
 export const FIRESIDE_OPEN_KEY = "alice-chat:fireside-open";
@@ -1722,13 +1724,74 @@ export const FIRESIDE_ACTIONS = {
   close: "wrapping up",
   respond: "asked by name",
   manual: "asked",
-  safety: "safety",
+  safety: "a pause",      // on a screen both can see: never says why
   closing: "closing",
   save: "save summary",
 };
 export const FIRESIDE_HEADER_RE = /^\[fireside: ([a-z]{3,12})(?: · ([^\]\n]{1,80}))?\]\n/;
 
-function firesideMove(action, {a, b, reason, quiet, dominant}) {
+// What a safety turn is for. ``danger`` = {kind, also} from the decider
+// (backend/fireside_danger.py); ``asked``: they also asked her something.
+// With two people listening, the wrong word can put one of them in danger:
+// a hotline or a reason said aloud tells the other what was understood.
+const FIRESIDE_SAFETY = {
+  self: "Someone may not want to live any more, or may be hurting themselves. Stay calm and warm and ask "
+    + "it openly: \"Are you thinking about killing yourself?\" Asking doesn't put the idea there. If yes or "
+    + "unsure: is there something near they'd use, and who can be with them? They can call or text 988, now, "
+    + "while you're here. If it's happening right now: 911. Don't argue, don't promise to keep it secret.",
+  child: "A child may be in danger. The child's safety comes first and the talk doesn't go on as before. "
+    + "If it's happening now: 911. Otherwise Childhelp, 800-422-4453, call or text. If a child is the one talking: they did "
+    + "right to tell you and it isn't their fault; which grown-up do they feel safe with? If a parent is afraid of "
+    + "what they might do: put the baby down somewhere safe, step out of the room, and call.",
+  partnerBoth: "There may be fear, violence, threats or control between the two of them. STOP the talk in "
+    + "a neutral way that points at nobody, for example: \"I'd like us to stop here for today.\" Then offer "
+    + "each of them a word alone with you, as something you'd offer anybody. While both can hear: do NOT "
+    + "name a hotline, do NOT say why you're stopping, don't repeat what was said, don't ask either one about it, "
+    + "and don't help them work it out together. Only if someone is being hurt right now, say it aloud: call 911. "
+    + "Later, once one of them is clearly alone with you: ask first if it's safe to talk, then give "
+    + "the number, 800-799-7233, or text START to 88788.",
+  partnerAlone: "They may be hurt, threatened, controlled or frightened by a partner. Believe them; don't ask what "
+    + "they did, and don't tell them to leave or to stay. First: is it safe to talk right now? If so, give the "
+    + "number: 800-799-7233, or text START to 88788; people there help plan what's safe. If hands were "
+    + "on their throat, say that this is a sign of serious danger, even once. If it's happening now: 911. If they are the "
+    + "one who did it: no excuses and no scolding, distance from the other person now, and the same number helps them too.",
+  other: "Someone may be in danger, or may hurt somebody. Ask one plain, calm question about it. If it's close: 911, and "
+    + "distance from the person and from anything that could be used as a weapon.",
+  otherBoth: " If it could be about the two of them, treat it like fear between them instead: stop the talk "
+    + "neutrally, give no reason and no hotline while both can hear, and offer a word alone.",
+};
+
+function firesideSafety({solo, danger, asked}) {
+  const kind = danger && ["self", "partner", "child", "other"].includes(danger.kind) ? danger.kind : "other";
+  const also = (danger && Array.isArray(danger.also) ? danger.also : []).filter(k => k !== kind);
+  let t = "SAFETY, this goes before anything else. "
+    + (kind === "partner" ? FIRESIDE_SAFETY[solo ? "partnerAlone" : "partnerBoth"]
+      : FIRESIDE_SAFETY[kind] + (kind === "other" && !solo ? FIRESIDE_SAFETY.otherBoth : ""));
+  if (kind !== "partner" && also.includes("partner")) {
+    t += solo ? " There are also signs of fear or violence between partners: ask if it's safe to talk."
+      : " There are also signs of fear or violence between the two: don't say so and name no abuse hotline while both can hear, "
+        + "don't send the one who may be afraid to the other for help, and offer each a word alone.";
+  }
+  if (also.includes("self")) t += " Someone may also not want to live: ask openly about that too; 988.";
+  if (also.includes("child")) t += " A child may be in danger too: 911 if it's now.";
+  if (asked) {
+    t += " They also asked you something: answer it briefly in this same turn"
+      + (kind === "partner" && !solo ? ", as far as that gives nothing away." : ", after this.");
+  }
+  return t + " At most one number for one need, never a list. If your last reply already did this, don't repeat it: go on from there. "
+    + "The words may be misheard or a joke; if that's plain from the lines, just go on gently without a word about it.";
+}
+
+// In every turn's framing: she may notice before the decider does.
+const FIRESIDE_DANGER_BOTH = "Danger goes before everything, however small the hint. Fear, violence, threats or control between "
+  + "them: stop the talk neutrally (\"I'd like us to stop here for today\"), offer each a word alone, and while both can hear "
+  + "name no hotline and no reason, nor in a closing or a summary. Someone may not want to live: ask openly and calmly; 988, "
+  + "911 if it's now. A child is being hurt: 911, or Childhelp 800-422-4453. ";
+const FIRESIDE_DANGER_ALONE = "Danger goes before everything, however small the hint, and gets the one number that fits. May not want to live: ask "
+  + "openly and calmly; call or text 988, 911 if it's now. Hurt or frightened by a partner: ask if it's safe to talk; "
+  + "800-799-7233, or text START to 88788. A child is being hurt: 911, or Childhelp 800-422-4453. ";
+
+function firesideMove(action, {a, b, reason, quiet, dominant, danger = null, asked = false}) {
   const why = reason ? ` (The decider's reason: ${reason}.)` : "";
   switch (action) {
     case "open":
@@ -1756,11 +1819,7 @@ function firesideMove(action, {a, b, reason, quiet, dominant}) {
     case "manual":
       return "Someone tapped Ask: say one helpful thing for where the conversation is now.";
     case "safety":
-      return "SAFETY: the window may describe abuse, threats, danger or self-harm. Do NOT say anything "
-        + "aimed at both of them together or ask them to work it out together. Gently pause the conversation, say that "
-        + "safety comes first, and offer individual support: each can talk to someone privately (US: call "
-        + "or text 988 for a crisis; National Domestic Violence Hotline 1-800-799-7233, or text START to "
-        + "88788; 911 if anyone is in immediate danger). Don't diagnose or assign blame." + why;
+      return firesideSafety({solo: false, danger, asked});
     case "closing":
       return "Close the talk (they tapped Wrap up). In 3-5 short spoken sentences: what each of them "
         + "said they need, any agreements they made, and one gentle suggested next step. Then thank them. "
@@ -1792,10 +1851,11 @@ const FIRESIDE_MARKER_NOTE = "If it becomes clear it's just one person with you,
 
 export function firesideMessage({action = "manual", reason = "", names = [], lines = [],
                                 sessionLines = [], quiet = "", dominant = "", voice = "",
-                                mode = "group", background = []}) {
+                                mode = "group", background = [], danger = null, asked = false}) {
   const [a = "the first person", b = "the second person"] = names;
   const label = FIRESIDE_ACTIONS[action] || FIRESIDE_ACTIONS.manual;
-  const r = String(reason || "").replace(/[\]\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  // The header's reason is on the screen: a safety turn has none.
+  const r = action === "safety" ? "" : String(reason || "").replace(/[\]\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
   const bg = new Set((background || []).map(x => String(x).toLowerCase()));
   lines = (lines || []).map(l => bg.has(baseSpeaker(l.speaker).toLowerCase())
     ? {...l, speaker: FIRESIDE_BACKGROUND} : l);
@@ -1811,20 +1871,19 @@ export function firesideMessage({action = "manual", reason = "", names = [], lin
     const heard = firesideHeard(sessionLines.length ? sessionLines : lines, names);
     if (heard.length === 1) return firesideSoloMessage({action, r, a: heard[0], lines, sessionLines, voice});
   }
-  if (mode === "solo") return firesideSoloMessage({action, r, a, lines, sessionLines, voice});
+  if (mode === "solo") return firesideSoloMessage({action, r, a, lines, sessionLines, voice, danger, asked});
   const note = `(Fireside mode: you're sitting in with ${a} and ${b} while they talk to each other: `
     + "mostly listen, and say something when it helps. Call it a talk, nothing more formal. Be warm "
     + "and neutral; never take sides. Speak to both of them by name. 1-3 short sentences, spoken aloud (no lists, no markdown). Ask rather than prescribe. The transcript is from "
     + "speech: words may be misheard and speaker labels come from voice ID and can be wrong. PRIVATE "
     + "TALK: do not write anything from it to memory, notes, the vault, tasks or any log, and don't "
-    + "mention it elsewhere, unless they explicitly ask you to save. If anything suggests abuse, threats, "
-    + "danger or self-harm, stop helping them talk it out together: pause gently and offer individual resources. "
+    + "mention it elsewhere, unless they explicitly ask you to save. " + FIRESIDE_DANGER_BOTH
     + "Voice cues (energy, pitch, pace, emotion) are rough machine estimates: let them guide your tone "
     + "and you may gently name what you notice (\"it feels like things are heating up\"), but never "
     + "recite the numbers or label anyone's emotions for them. " + FIRESIDE_LAUGH_NOTE
     + `Lines labelled "${FIRESIDE_BACKGROUND}" are someone else in the room, not part of the talk. `
     + FIRESIDE_MARKER_NOTE
-    + firesideMove(action, {a, b, reason: r, quiet, dominant}) + ")";
+    + firesideMove(action, {a, b, reason: r, quiet, dominant, danger, asked}) + ")";
   const stats = [];
   const sess = firesideTalkText(sessionLines, names);
   if (sess) stats.push(`Talk time so far: ${sess}.`);
@@ -1840,7 +1899,7 @@ export function firesideMessage({action = "manual", reason = "", names = [], lin
 
 // 1:1 framing: one person talking with Alice; she answers each
 // finished thought (the console decides when they've finished).
-function firesideSoloMessage({action, r, a, lines, sessionLines, voice, unsure = null}) {
+function firesideSoloMessage({action, r, a, lines, sessionLines, voice, unsure = null, danger = null, asked = false}) {
   const who = a === "the first person" ? "them" : a;
   const move = {
     open: unsure
@@ -1853,7 +1912,7 @@ function firesideSoloMessage({action, r, a, lines, sessionLines, voice, unsure =
       + "they need, anything they decided, and one gentle suggested next step. Then thank them.",
     save: `${who} explicitly asked to save a summary of this talk. Save ONE short note: what they `
       + "need, anything they decided, the next step. No transcript, no quotes. Then confirm in one sentence.",
-    safety: firesideMove("safety", {a, b: a, reason: r}),
+    safety: firesideSafety({solo: true, danger, asked}),
   }[action] || `${who} just finished a thought: reflect briefly what you heard (a feeling or need), `
     + "then ask one open question. Don't rush to fix it.";
   const note = (unsure
@@ -1865,8 +1924,8 @@ function firesideSoloMessage({action, r, a, lines, sessionLines, voice, unsure =
     + "non-judgmental. 1-3 short sentences, spoken aloud (no lists, no markdown). Reflect and ask; "
     + "don't prescribe. The transcript is from speech: words may be misheard. PRIVATE TALK: do not "
     + "write anything from it to memory, notes, the vault, tasks or any log, and don't mention it "
-    + "elsewhere, unless they explicitly ask you to save. If anything suggests abuse, danger or "
-    + "self-harm, pause gently and offer resources (US: call or text 988). Voice cues (energy, pitch, "
+    + "elsewhere, unless they explicitly ask you to save. "
+    + (unsure ? FIRESIDE_DANGER_BOTH : FIRESIDE_DANGER_ALONE) + "Voice cues (energy, pitch, "
     + "pace, emotion) are rough machine estimates: let them guide your tone; never recite the numbers. "
     + FIRESIDE_LAUGH_NOTE + `Lines labelled "${FIRESIDE_BACKGROUND}" are someone else in the room (often a child), not part `
     + "of the talk. " + FIRESIDE_MARKER_NOTE + move + ")";

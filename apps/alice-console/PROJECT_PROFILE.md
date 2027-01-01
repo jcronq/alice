@@ -783,16 +783,15 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     rolling window (after ≥ 2 fresh lines, debounced 2.5 s, or after 80 s of quiet), never while
     someone is talking / Alice's turn runs / she's audible: word prefilter (criticism,
     contempt, defensiveness, shutting down, interruption bursts, overlap, feelings met or missed, talk-time share,
-    wrap-up phrases, safety phrases) + the affect stage below → no cue = **hold** without a model
+    wrap-up phrases) + the affect stage below → no cue = **hold** without a model
     call; a cue → the local model picks hold or one cued move (hold-biased prompt); model down →
     only strong cues act. Moves: reflect / deescalate / rebalance / checkin / close / respond /
     safety. **Hysteresis:** after the n-th intervention, non-urgent moves wait
-    45 s × 1.4ⁿ (≤ 180 s); inside it only respond / safety / a strong de-escalation pass; client
+    45 s × 1.4ⁿ (≤ 180 s); inside it only respond / a strong de-escalation pass; client
     floor 20 s. Lines Alice already responded to are context, never re-trigger her.
     The turn (`firesideMessage`): `[fireside: <action> · <reason>]` marker, framing (warm, neutral,
     both by name, 1–3 spoken sentences, ask don't prescribe, PRIVATE: write nothing to
-    memory/notes unless asked to save, safety → pause + individual resources incl. 988 / DV
-    hotline), talk time (session + since she last spoke), the voice summary, the decider's reason,
+    memory/notes unless asked to save, what to do when somebody is in danger), talk time (session + since she last spoke), the voice summary, the decider's reason,
     the window. Opening turn on Start (ground rules, what each wants to talk about). **Wrap up** →
     closing turn (needs, agreements, next step) → sheet: **Save summary** (a save turn: one short
     note, no transcript; then Remove from chat / Keep) or **Discard** (`mutate-url` rewind to the
@@ -813,6 +812,19 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
     over someone mid-utterance. **Privacy:** `/transcribe` keeps no clip (audio/text) and learns no
     voice clusters for `mode: "fireside"`, nor for any mode outside `KEPT_MODES`. Every gate on the
     voice mode (console, daemon, status site) counts a mode it doesn't know as one with others there.
+    - **Danger** (`backend/fireside_danger.py`) goes before everything: a question to her, check-in, cooldown,
+      client floor, "only speak when we ask". **Words** first (~0.2 ms for a short window; a strong hit is the answer, a weak
+      one a reason to ask), then **one small call to the local model** about every window with new speech, asked only this:
+      ~0.5 s with swift-qwen4 (several seconds for the first one after it has been idle). It can't wave off a strong hit; without it strong hits
+      decide. Kinds: self / partner / child / other (`danger: {kind, also, level, via}`, `asked`: they also asked her something).
+      **No answer waits for the model:** a `respond` comes back with `danger_check: "pending"` (after ≤ 2 s if a weak word was
+      there), a turn by name gets the words' verdict from `/fireside/voice`, and the page asks `POST /fireside/danger` beside it; what that
+      finds becomes a safety turn as soon as nobody talks. It also covers what the decider doesn't see in time (one line, then silence;
+      the floor), at most one call per 4 s of talk. The turn (`firesideSafety` in `chat-helpers.js`): with fear or violence between the two she
+      stops the talk neutrally and names neither hotline nor reason while both can hear (the bubble says "a pause", without a reason: the
+      screen is shared); suicide is asked about openly; alone, the person gets the one fitting number. After a stop for partner / child the
+      decider only lets her answer when named (`session.stopped`). Invented sentences, found and look-alikes:
+      `tests/fixtures/fireside_danger.json`; put a new miss or false alarm there first, then change the rules.
     - **Affect stage** (`backend/affect.py`): `/transcribe` (fireside clips only) returns `affect`
       per line: RMS energy, F0 median + range (numpy autocorrelation, 70–400 Hz), speech rate,
       gap before the turn (< 0.15 s = cut-in), ~10 ms per clip; plus arousal / valence /
@@ -842,7 +854,7 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
       thought (`respond`, after the 2.5 s endpoint debounce, with the client floor off); a line
       trailing off ("…because", "and", ",") holds until an 8 s pause. A second adult voice reverts
       to group rules whatever was flagged. **Standing instructions** (`solo`, `group`, `quiet` =
-      only by name or safety, `active` = half the cooldown): regex on fresh lines, plus one local
+      only by name or in danger, `active` = half the cooldown): regex on fresh lines, plus one local
       model call on demand for an instruction-ish line spoken to Alice that no regex caught. The
       model prompt also gets them plus Alice's last replies. **Markers:** Speaking may end a reply
       with `[[fireside:solo]]` / `[[fireside:group]]` (documented in the framing); the component
@@ -858,7 +870,7 @@ The Chat tab has a mic, a speaker toggle, and a stop button, all in `<alice-chat
       interventions / 54, speak recall 0.93; heuristic-only: 0 false, recall ≥ 0.5 (pinned in
       `tests/test_alice_console_fireside.py`). The prompt and the windows were reworded on 2026-12-28;
       the live pass hasn't been repeated since. ~1 s per model call.
-    - Tests: `pytest -q tests/test_alice_console_fireside.py web_components/alice_chat/tests/test_fireside_helpers.py`
+    - Tests: `pytest -q tests/test_alice_console_fireside*.py web_components/alice_chat/tests/test_fireside_helpers.py`
       (+ fireside cases in `test_alice_console_voice_diarize.py`, `/emotion` in
       `test_alice_console_gpu_voice.py`). Browser pass (fake mic, scripted diarized clips with
       affect, fake model, fake alice-client + fake daemon context route; desktop + iPhone):

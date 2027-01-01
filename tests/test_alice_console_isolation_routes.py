@@ -86,7 +86,7 @@ CONSOLE = {
         GET /api/voice/clusters  GET /api/voice/clusters/{cid}/sample  POST /api/voice/clusters/{cid}/confirm
         POST /api/voice/clusters/{cid}/ignore  POST /api/voice/clusters/{cid}/claim
         POST /api/voice/table/classify  GET /api/voice/fireside/names  POST /api/voice/fireside/warm
-        POST /api/voice/fireside/decide  POST /api/voice/fireside/voice
+        POST /api/voice/fireside/decide  POST /api/voice/fireside/voice  POST /api/voice/fireside/danger
         GET /api/voice/transcripts  POST /api/voice/transcripts  GET /api/voice/transcripts/{sid}
         POST /api/voice/transcripts/{sid}/lines  POST /api/voice/transcripts/{sid}/cleanup
         GET /api/voice/transcripts/{sid}/markdown
