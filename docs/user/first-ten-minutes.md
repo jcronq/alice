@@ -1,8 +1,8 @@
 # Your first ten minutes
 
 Each step can be sent on its own in a chat. You need a computer with Ubuntu that
-stays on, about 25 GB of free disk space, and a Claude subscription. Tried on
-Ubuntu 26.04 and 24.04.
+stays on, about 25 GB of free disk space, and a Claude subscription. (Or a
+[model of your own](local-model.md); then step 3 is left out.) Tried on Ubuntu 26.04 and 24.04.
 
 **1. Start the installer.** Open the program *Terminal* on that computer, copy this
 line into it and press Enter:

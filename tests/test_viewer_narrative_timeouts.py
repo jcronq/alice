@@ -211,7 +211,7 @@ async def test_stream_narrative_emits_error_on_wall_clock_timeout(monkeypatch):
     monkeypatch.setattr(
         kernel_mod, "make_kernel", lambda *a, **k: _TimeoutKernel()
     )
-    monkeypatch.setattr(nmod, "_ensure_auth", lambda: _NoAuth())
+    monkeypatch.setattr(nmod, "_ensure_auth", lambda _backend: _NoAuth())
 
     class _Backend:
         model = "test-viewer-model"
@@ -237,7 +237,7 @@ async def test_stream_narrative_emits_error_when_no_credentials(monkeypatch):
     class _Missing:
         mode = "none"
 
-    monkeypatch.setattr(nmod, "_ensure_auth", lambda: _Missing())
+    monkeypatch.setattr(nmod, "_ensure_auth", lambda _backend: _Missing())
 
     events = [ev async for ev in nmod.stream_narrative("prompt", max_seconds=5)]
     assert events and events[0].get("type") == "error"

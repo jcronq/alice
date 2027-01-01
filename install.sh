@@ -182,8 +182,6 @@ set +a
 
 # ---- 3. Claude authentication ---------------------------------------------
 
-step "Setting up Claude authentication"
-
 oauth_in_env="${CLAUDE_CODE_OAUTH_TOKEN:-}"
 api_base_in_env="${ANTHROPIC_BASE_URL:-}"
 api_key_in_env="${ANTHROPIC_API_KEY:-}"
@@ -367,9 +365,11 @@ auth_subscription() {
 
 auth_api() {
     local api_base api_key api_auth
-    info "API mode. ANTHROPIC_BASE_URL is optional — leave blank to talk to"
-    info "api.anthropic.com directly; set it to your LiteLLM (or other"
-    info "Anthropic-compatible) proxy URL to route through there."
+    info "API mode. Leave ANTHROPIC_BASE_URL blank to talk to api.anthropic.com"
+    info "directly. Only if you already run a server of your own that speaks"
+    info "Anthropic's language (a company's gateway, for example), type its address."
+    info "The LiteLLM that comes with Alice isn't meant here. For a model on your own"
+    info "computer, start this again and say yes to the question about it."
     echo
     api_base="$(ask "ANTHROPIC_BASE_URL (blank = direct anthropic)" "")"
     api_key=""
@@ -418,7 +418,138 @@ auth_pi() {
     ok "Marked ALICE_AUTH_MODE=pi so reruns stay idempotent."
 }
 
-if [ -n "$oauth_in_env" ]; then
+# ---- 3a. a model of one's own ----
+# Before the account, because with one the account is optional. What is asked, written
+# and tried out is in bin/_alice-local-model.py; here are the steps and the containers.
+
+local_model() { python3 "$ALICE_ROOT/bin/_alice-local-model.py" "$@"; }
+
+read_env_again() {
+    set -a
+    # shellcheck disable=SC1090
+    source "$ENV_FILE"
+    set +a
+}
+
+own_keys() {
+    # The built-in keys of the model proxy are public. These are this install's own,
+    # made once: the proxy may be running with them already.
+    grep -q '^LITELLM_MASTER_KEY=.' "$ENV_FILE" \
+        || write_var_to_env "LITELLM_MASTER_KEY" "sk-$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+    grep -q '^LITELLM_UI_PASSWORD=.' "$ENV_FILE" \
+        || write_var_to_env "LITELLM_UI_PASSWORD" "$(python3 -c 'import secrets; print(secrets.token_urlsafe(16))')"
+}
+
+proxy_ready() {
+    # Its first start sets up a database; on a small computer that takes minutes.
+    local i
+    for ((i = 0; i < ${ALICE_PROXY_WAIT:-600}; i += 2)); do
+        case "$(docker inspect -f '{{.State.Health.Status}} {{.RestartCount}}' alice-litellm 2>/dev/null || true)" in
+            healthy*)  return 0 ;;
+            *\ [0-3]|"") ;;
+            *)         return 1 ;;       # it ends as soon as it starts, again and again
+        esac
+        sleep 2
+    done
+    return 1
+}
+
+compose_proxy() { ( . "$ALICE_ROOT/bin/_alice-env.sh"; cd "$ALICE_ROOT/sandbox"; docker compose up -d "$@" litellm ); }
+
+start_proxy() {
+    local_model prepare
+    own_keys
+    # As section 4c does for every new install, and before the port opens.
+    write_var_to_env "ALICE_PORTS" "local"
+    read_env_again
+    info "Starting LiteLLM, the part of Alice that talks to your model. The first time"
+    info "it is downloaded (about 700 MB)…"
+    compose_proxy || return 1
+    proxy_ready || return 1
+    ok "LiteLLM is running"
+}
+
+set_up_local_model() {
+    # 0: it has answered. 1: the owner goes on without it.
+    local rc next=a
+    while true; do
+        if [ "$next" = a ]; then
+            rc=0; local_model ask || rc=$?
+            [ "$rc" != 3 ] || break
+            [ "$rc" = 0 ] || fail "Stopped. Start this again when you want to go on: $ALICE_ROOT/install.sh"
+            info "Handing it to LiteLLM…"
+            # Made anew, not restarted: the server's key comes with the container.
+            read_env_again
+            compose_proxy --force-recreate --no-deps >/dev/null 2>&1 || true
+            proxy_ready || warn "LiteLLM doesn't come back. What it says:  docker logs --tail 50 alice-litellm"
+        fi
+        rc=0; local_model try "$ALICE_MIND_DIR" || rc=$?
+        [ "$rc" != 0 ] || return 0
+        [ "$rc" = 4 ] || fail "Stopped. Start this again when you want to go on: $ALICE_ROOT/install.sh"
+        # Not ask(): with nobody there to answer, this would go round forever.
+        read -r -p "    Enter: try again.  a: another address or model.  s: go on without it: " next \
+            || fail "Stopped. Start this again when you want to go on: $ALICE_ROOT/install.sh"
+        case "$next" in
+            a|A) next=a ;;
+            s|S) break ;;
+            *)   next=again ;;
+        esac
+    done
+    local_model off
+    return 1
+}
+
+if [ "${ALICE_LOCAL_MODEL:-}" = on ]; then
+    step "A model of your own"
+    if found="$(local_model check)"; then
+        ok "Already set up: $found"
+    else
+        printf '%s\n' "$found"
+        if confirm "Type in its address and name again?" "n"; then
+            docker inspect alice-litellm >/dev/null 2>&1 || start_proxy || fail "LiteLLM doesn't start. What it says:  docker logs --tail 50 alice-litellm"
+            models="$HOME/.config/alice/litellm.yaml"
+            old_models="$(cat "$models" 2>/dev/null || true)"
+            old_key="$(grep '^ALICE_LOCAL_MODEL_KEY=' "$ENV_FILE" || true)"
+            if ! set_up_local_model; then
+                [ -z "$old_models" ] || printf '%s\n' "$old_models" > "$models"
+                write_var_to_env "ALICE_LOCAL_MODEL_KEY" "${old_key#*=}"
+                read_env_again
+                compose_proxy --force-recreate --no-deps >/dev/null 2>&1 || true
+                warn "It stays as it was. Run this again when the model is there."
+            fi
+        fi
+    fi
+elif [ "$NEW_INSTALL" = 1 ] && [ -z "$oauth_in_env$api_base_in_env$api_key_in_env$pi_mode_in_env" ]; then
+    step "A model of your own (optional)"
+    info "Alice can use an AI model that runs on a computer of yours, with Ollama,"
+    info "llama.cpp, LM Studio or vLLM. Then she needs no account with anybody. What"
+    info "such a model has to be able to do: docs/user/local-model.md. No is right if"
+    info "you don't know what this is about."
+    if confirm "Do you have a model running that she should use?" "n"; then
+        if ! start_proxy; then
+            warn "LiteLLM didn't start. What it says:  docker logs --tail 50 alice-litellm"
+            info "Going on without a model of your own."
+        elif set_up_local_model; then
+            read_env_again
+            ok "Alice can use your model"
+            info "It can do everything: then she needs no account. Or you add a Claude or"
+            info "ChatGPT account: then she talks with that, and yours does small jobs and,"
+            info "if you switch it on, her thinking by herself."
+            if ! confirm "Add an account as well?" "n"; then
+                write_var_to_env "ALICE_AUTH_MODE" "local"
+                pi_mode_in_env=local
+            fi
+        else
+            info "Going on without a model of your own."
+        fi
+    fi
+fi
+
+step "Signing in to the AI model"
+
+if [ "$pi_mode_in_env" = local ]; then
+    ok "No account needed: Alice uses your own model"
+elif [ -n "$oauth_in_env" ]; then
     ok "Subscription auth already configured (CLAUDE_CODE_OAUTH_TOKEN in alice.env)"
 elif [ -n "$api_base_in_env" ] || [ -n "$api_key_in_env" ]; then
     ok "API auth already configured (ANTHROPIC_* in alice.env)"
@@ -489,14 +620,28 @@ EOF
     set +a
 fi
 
-if [ "${ALICE_AUTH_MODE:-}" = "pi" ]; then
+if [ "$pi_mode_in_env" = local ]; then
+    model_mode=local
+elif [ "${ALICE_AUTH_MODE:-}" = "pi" ]; then
     model_mode=pi
 elif [ -n "${ANTHROPIC_BASE_URL:-}${ANTHROPIC_API_KEY:-}" ]; then
     model_mode=api
 else
     model_mode=subscription
 fi
-"$ALICE_ROOT/bin/_alice-model-yml.sh" "$model_mode" "$ALICE_MIND_DIR"
+if [ "${ALICE_LOCAL_MODEL:-}" = on ]; then
+    beside=beside
+    [ "$model_mode" != local ] || beside=only
+    local_model settings "$ALICE_MIND_DIR" "$beside"
+    "$ALICE_ROOT/bin/_alice-model-yml.sh" "$model_mode" "$ALICE_MIND_DIR" local-thinking
+    if [ "$beside" = only ] && ! grep -q 'litellm/local-model' "$ALICE_MIND_DIR/config/model.yml"; then
+        warn "This mind already says which models Alice uses, and yours isn't among them."
+        info "Write it into $ALICE_MIND_DIR/config/model.yml; docs/user/local-model.md shows how."
+    fi
+    read_env_again
+else
+    "$ALICE_ROOT/bin/_alice-model-yml.sh" "$model_mode" "$ALICE_MIND_DIR"
+fi
 
 # ---- 4. optional Signal ----------------------------------------------------
 
@@ -595,9 +740,7 @@ if name and path.is_file():
 PY
     write_var_to_env "ALICE_APP" "on"
     write_var_to_env "ALICE_PORTS" "local"
-    # The built-in keys of the model proxy are public. These are this install's own.
-    write_var_to_env "LITELLM_MASTER_KEY" "sk-$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
-    write_var_to_env "LITELLM_UI_PASSWORD" "$(python3 -c 'import secrets; print(secrets.token_urlsafe(16))')"
+    own_keys
     set -a
     # shellcheck disable=SC1090
     source "$ENV_FILE"
@@ -628,21 +771,32 @@ ok "Alice is up"
 
 step "Smoke test"
 
+hello_seconds=180
+if [ "${ALICE_AUTH_MODE:-}" = local ]; then
+    # A model at home has to read all her instructions first, and may have to be loaded.
+    hello_seconds=900
+    proxy_ready || warn "LiteLLM isn't ready. What it says:  docker logs --tail 50 alice-litellm"
+fi
+
 offer_app() {
     [ "${ALICE_APP:-}" = on ] || return 0
     info ""
-    info "The app works all the same. You can correct the key there: your picture, then"
-    info "Credentials."
+    if [ "${ALICE_AUTH_MODE:-}" = local ]; then
+        info "The app opens all the same, and she answers there once your model does."
+    else
+        info "The app works all the same. You can correct the key there: your picture, then"
+        info "Credentials."
+    fi
     "$ALICE_ROOT/bin/alice-app" code || true
 }
 
-info "Asking Alice for a one-line hello (3 minutes at most)…"
+info "Asking Alice for a one-line hello ($((hello_seconds / 60)) minutes at most)…"
 hello() {
     # Right after a restart (a new key, for example) she isn't listening yet: that is 3.
     local i
     for ((i = 0; i < 40; i++)); do
         rc=0
-        reply="$("$ALICE_ROOT/bin/alice" -p "Reply with exactly: hello from alice" --timeout 180 2>&1)" || rc=$?
+        reply="$("$ALICE_ROOT/bin/alice" -p "Reply with exactly: hello from alice" --timeout "${hello_seconds:-180}" 2>&1)" || rc=$?
         [ "$rc" = 3 ] || return 0
         sleep "${ALICE_HELLO_PAUSE:-3}"
     done
@@ -654,7 +808,11 @@ if [ $rc -ne 0 ]; then
     info "Output:"
     printf '%s\n' "$reply" | sed 's/^/        /'
     info ""
-    if printf '%s' "$reply" | grep -qiE "auth"; then
+    if [ "${ALICE_AUTH_MODE:-}" = local ]; then
+        found="$(local_model check)" && found="    Your model server answers: $found"
+        printf '%s\n' "$found"
+        info "More to look at: docs/user/local-model.md, \"If it doesn't work\"."
+    elif printf '%s' "$reply" | grep -qiE "auth"; then
         info "Looks like an authentication error. The token in alice.env may be"
         info "invalid or the worker hasn't picked it up yet. Try:"
         info "    docker restart alice"
@@ -672,11 +830,15 @@ if [ $rc -ne 0 ]; then
     info "    tail -F ~/.local/state/alice/worker/speaking.log"
     offer_app
     fail "Smoke test failed."
-elif printf '%s' "$reply" | grep -qiE "error|authentication_failed"; then
+elif printf '%s' "$reply" | grep -qiE "error|authentication_failed|so I (can't|couldn't) answer"; then
     warn "Alice replied with an error response:"
     printf '%s\n' "$reply" | sed 's/^/        /'
     info ""
-    info "Most likely: token in alice.env is invalid or expired."
+    if [ "${ALICE_AUTH_MODE:-}" = local ]; then
+        info "Is the model server still running? docs/user/local-model.md, \"If it doesn't work\"."
+    else
+        info "Most likely: token in alice.env is invalid or expired."
+    fi
     info "Logs:"
     info "    docker logs --tail 80 alice"
     info "    tail -F ~/.local/state/alice/worker/speaking.log"

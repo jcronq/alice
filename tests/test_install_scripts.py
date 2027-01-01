@@ -187,7 +187,7 @@ echo "new: $NEW_INSTALL"
 """
     first = box(start)                                            # closed at the sign-in
     assert "new: 1" in first.stdout, first.stderr
-    again = box(start + "ask() { echo Robin; }\nwrite_var_to_env() { echo \"$1=$2\"; }\n" + text[app:done])
+    again = box(start + "ask() { echo Robin; }\nown_keys() { :; }\nwrite_var_to_env() { echo \"$1=$2\"; }\n" + text[app:done])
     assert "new: 1" in again.stdout and "ALICE_APP=on" in again.stdout, again.stderr
     assert "new: 0" in box(start).stdout                          # all done: an update is no new install
 
@@ -260,7 +260,7 @@ def test_chatgpt_without_its_sign_in_stops_before_the_build(box, signed_in: bool
     done = box(f"""set -euo pipefail; ALICE_ROOT=$PWD ENV_FILE={env} NEW_INSTALL=1 ALICE_MIND_DIR={box.home}/mind; . "$ENV_FILE"
 GREEN= YELLOW= RED= RESET=
 {says}
-step() {{ :; }}; ask() {{ echo 3; }}
+step() {{ :; }}; ask() {{ echo 3; }}; confirm() {{ return 1; }}
 {signing_in}
 echo GOES-ON""")
     built = (box.docker / "calls").read_text() if (box.docker / "calls").exists() else ""
