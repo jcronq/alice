@@ -223,7 +223,7 @@ def test_grandparent_fallback_and_surface(cfg, monkeypatch) -> None:
 
 def test_non_grandparent_gets_generic_phrasing(cfg, monkeypatch) -> None:
     """A principal outside the grandparent set (here: default fallback
-    Owner principal) gets the operator-facing phrasing. Regression on the
+    Owner principal) gets the general phrasing. Regression on the
     original issue #215 test, retained with new text expectations."""
     monkeypatch.delenv("ALICE_INSTANCE_NAME", raising=False)
     monkeypatch.setattr(
@@ -243,8 +243,7 @@ def test_non_grandparent_gets_generic_phrasing(cfg, monkeypatch) -> None:
 
     assert len(d.signal.sent) == 1
     _, text = d.signal.sent[0]
-    assert "backend" in text
-    assert "operator" in text
+    assert "without an answer" in text and "backend" not in text
     # Surface flavored for a non-grandparent — principal is the Owner
     # fallback principal (id built from uid or "owner").
     events = _read_events(cfg.event_log_path)

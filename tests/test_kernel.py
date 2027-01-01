@@ -284,6 +284,17 @@ async def test_kernel_raises_on_rate_limit(patched_sdk, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_kernel_says_why_there_is_no_answer(patched_sdk, monkeypatch):
+    """A safety filter and a history the API can't take have the same error code."""
+    flagged = "API Error: Some Model's safeguards flagged this message."
+    for text, reason in ((flagged, "safety"), ("API Error: 400", "refused"), ("Prompt is too long", "too_long")):
+        _install_fake_query(monkeypatch, [_FakeAssistantMessage(content=[_FakeTextBlock(text=text)], error="invalid_request")])
+        with pytest.raises(RuntimeError, match="^claude error: invalid_request$") as caught:
+            await AnthropicKernel(CapturingEmitter()).run("x", KernelSpec(model="m"))
+        assert caught.value.reason == reason
+
+
+@pytest.mark.asyncio
 async def test_kernel_raises_on_result_is_error(patched_sdk, monkeypatch):
     messages = [
         _FakeAssistantMessage(content=[_FakeTextBlock(text="partial")]),

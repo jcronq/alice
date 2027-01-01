@@ -543,7 +543,7 @@ def test_crashed_turn_gets_no_thumbs_up(cfg, monkeypatch):
     _model(monkeypatch, is_error=True)
     _handle(d, _dm(ts=10))
     assert d.signal.shown(10) == "❌"
-    assert "Hit an error" in d.signal.sent[0][1]
+    assert "Your message arrived, but I couldn't answer" in d.signal.sent[0][1]
 
 
 @pytest.mark.parametrize("group", [False, True])

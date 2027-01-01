@@ -53,6 +53,7 @@ from core.kernel import KernelResult, KernelSpec, NullHandler, SystemEvent, Thin
 from core.sdk_compat import (
     looks_like_missing_session as _looks_like_missing_session,
 )
+from core.turn_failure import reason_of
 from kernels.pi.kernel import pi_session_to_resume
 from kernels.pi.plan_errors import classify as classify_plan_error
 
@@ -452,6 +453,10 @@ class TurnRunner:
         self.last_interrupted: Optional[str] = None
         #: Did the last turn come to its own end?
         self.clean_end = True
+        #: Why it didn't, if it ended without an exception (:mod:`core.turn_failure`), and whether something
+        #: had been sent in it by then.
+        self.failure: Optional[str] = None
+        self.failed_after_reply = False
         # Most recent cue-runner packet (verbatim text injected at the
         # top of the turn's prompt). Reset to ``None`` at the start of
         # each non-silent turn and set after :meth:`_build_cue_packet`
@@ -1206,6 +1211,7 @@ class TurnRunner:
         # into the same buffer.
         self._tool_capture.clear()
         self.last_tool_calls = None
+        self.failure, self.failed_after_reply = None, False
         # Fresh bridge-interrupt flag for this turn. Same identity-stable
         # pattern as ``_tool_capture`` so a resume retry's rebuilt handler
         # keeps writing to the same list.
@@ -1357,6 +1363,8 @@ class TurnRunner:
         )
 
         if result.is_error or result.error:
+            # Before the notices below, which are sent like a reply.
+            self.failure, self.failed_after_reply = reason_of(result.error), bool(self._turn_did_send_getter())
             # Kernel returned an error result (timeout, etc.). Callers
             # see an empty / partial text; the kernel already emitted
             # the specific error event.

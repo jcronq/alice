@@ -249,6 +249,13 @@
 
   <!-- SERVICES TAB -->
   <section class="tab-panel" data-panel="services">
+    <details class="signal-card" id="signalCard" hidden>
+      <summary>
+        <span class="signal-head"><b>Signal</b> <span class="svc-state" id="signalState"></span></span>
+        <span class="signal-line" id="signalLine"></span>
+      </summary>
+      <div id="signalParts"></div>
+    </details>
     <div class="services-shell">
       <header class="services-header">
         <h2><span id="servicesSupervisor">s6 services</span> · container <code id="servicesContainer">alice</code></h2>

@@ -53,6 +53,8 @@ import re
 import socket
 from typing import TYPE_CHECKING, Optional
 
+from core import turn_failure
+
 from .transports import ChannelRef, OutboundMessage
 
 
@@ -75,12 +77,11 @@ FALLBACK_REPLY_GRANDPARENT = (
     "end. Jason is looking into it."
 )
 
-#: Shown to Jason, Katie, or anyone else. Explicit about the mode of
-#: failure so the operator reading it (usually Jason) knows to check
-#: backend logs rather than retrying the question.
+#: Shown to anyone else when the turn ended by itself, but without a reply.
+#: Where a reason is known, they read that (:mod:`core.turn_failure`).
 FALLBACK_REPLY_GENERIC = (
-    "Something went wrong on my end — no reply got out of the backend. "
-    "Flagging this to the operator."
+    "Your message arrived, but I came to the end without an answer. "
+    "Please send it again."
 )
 
 #: Principal ids that get the grandparent-flavored fallback. Matched
@@ -142,8 +143,10 @@ def is_grand_alice(instance_name: Optional[str] = None) -> bool:
 # One public entry point so _dispatch.py stays thin.
 
 
-def pick_fallback_text(principal_id: Optional[str]) -> str:
+def pick_fallback_text(principal_id: Optional[str], why: Optional[str] = None) -> str:
     """Return the fallback body text for a given principal id.
+
+    ``why``: the reason the turn failed for, if it did (:mod:`core.turn_failure`).
 
     ``principal_id`` is the ``address_book`` record id (``carolyn``,
     ``jcronq``, …) or ``None`` when the sender wasn't matched to a
@@ -151,11 +154,10 @@ def pick_fallback_text(principal_id: Optional[str]) -> str:
     as Jason or Katie would — because we don't know whether they're
     friends-and-family-grade or someone technical.
     """
-    if principal_id is None:
-        return FALLBACK_REPLY_GENERIC
-    if principal_id.lower() in GRANDPARENT_PRINCIPAL_IDS:
-        return FALLBACK_REPLY_GRANDPARENT
-    return FALLBACK_REPLY_GENERIC
+    grandparent = (principal_id or "").lower() in GRANDPARENT_PRINCIPAL_IDS
+    if why is not None:
+        return turn_failure.to_sender(why) + (" Jason is looking into it." if grandparent else "")
+    return FALLBACK_REPLY_GRANDPARENT if grandparent else FALLBACK_REPLY_GENERIC
 
 
 # ---------------------------------------------------------------------------

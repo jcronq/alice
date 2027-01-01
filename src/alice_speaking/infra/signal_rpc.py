@@ -25,6 +25,7 @@ import httpx
 
 from core import secret_net
 
+from .. import signal_health
 from . import signal_net
 
 
@@ -164,6 +165,9 @@ def _target_params(recipient: str, *, key: str = "recipients") -> dict[str, Any]
 
 
 class SignalRPC:
+    #: Hears what comes in and whether what goes out gets through (:mod:`..signal_health`).
+    health: Optional[signal_health.SignalHealth] = None
+
     def __init__(
         self,
         api: str,
@@ -262,8 +266,7 @@ class SignalRPC:
             }
             if attachments and i == 1:
                 params["attachments"] = list(attachments)
-            resp = await self._rpc(
-                "send",
+            resp = await self._send_rpc(
                 params,
                 # ``speaking-`` prefix lets the outbound-capture proxy
                 # (signal_outbound_proxy) tell Speaking's own sends from
@@ -278,6 +281,22 @@ class SignalRPC:
             if self.note_to_self and _same_account(recipient, self.account):
                 self._remember_self_send(payload, resp)
         return sent
+
+    async def _send_rpc(self, params: dict[str, Any], *, request_id: str) -> dict:
+        """A ``send``, and in the books whether it got through."""
+        try:
+            resp = await self._rpc("send", params, request_id=request_id)
+        except Exception as exc:
+            if self.health is not None:
+                self.health.sent(signal_health.why_not_sent(exc))
+            raise
+        if self.health is not None:
+            self.health.sent(signal_health.problem_in(resp))
+        return resp
+
+    async def version(self) -> None:
+        """Only looks whether signal-cli itself answers. Raises if it doesn't."""
+        await self._rpc("version", {})
 
     def sent_message_timestamps(self, recipient: str, since_ms: int) -> set[int]:
         """Signal timestamps of messages we sent to ``recipient`` at/after
@@ -361,6 +380,8 @@ class SignalRPC:
                 continue
             if env.from_self_sync and not self._allow_self_note(env):
                 continue
+            if self.health is not None:
+                self.health.message(env.timestamp)
             yield env
 
     # -- Note-to-Self loop guards ----------------------------------------------
@@ -509,6 +530,8 @@ class SignalRPC:
             if size < current:
                 log.warning("log shrank (rotation?); resetting offset")
                 current = 0
+            if self.health is not None:
+                self.health.reader(current, size)
 
             if size == current:
                 await asyncio.sleep(0.2)
@@ -531,6 +554,8 @@ class SignalRPC:
             self._save_offset(current)
 
             for line in lines:
+                if self.health is not None:
+                    self.health.line(line)
                 if line:
                     yield line
 

@@ -610,7 +610,7 @@ def test_scenario_c_real_miss_fires_fallback(cfg, monkeypatch) -> None:
     # Fallback apology DID fire.
     assert len(d.signal.sent) == 1
     _, text = d.signal.sent[0]
-    assert "backend" in text  # generic (non-grandparent) phrasing
+    assert "without an answer" in text  # generic (non-grandparent) phrasing
 
     # Surface is the fault-detected flavour.
     surface_dir = pathlib.Path(cfg.mind_dir) / "inner" / "surface"
