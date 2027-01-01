@@ -34,6 +34,7 @@ from . import missed_reply_recovery as missed_reply_recovery_module
 from . import note_owner
 from . import signal_group
 from . import signal_outbound
+from . import page_turn
 from . import silent_ack
 from . import stage_run_client as stage_run_client_module
 from . import text_talk
@@ -1874,6 +1875,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         # status-site already archived the surface and dropped the row.
         ctx.events.emit("surface_chat_retracted", surface_id=path.name)
         return
+    # A comment of the owner's on a page; the mind is where the message lies.
+    on_page = page_turn.of(path.parents[2], body)
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
     ctx.events.emit(
@@ -1923,11 +1926,12 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         hung_up.discreet = SAID in body
     known = (on_call.real or on_call.theirs) if on_call is not None and (private or on_call.discreet) else {}
     prompt = load_prompt(
-        "speaking.turn.surface" if on_call is None else "speaking.turn.call_over" if hung_up
+        "speaking.turn.page_comment" if on_page is not None else "speaking.turn.surface" if on_call is None else "speaking.turn.call_over" if hung_up
         else "speaking.turn.direct" if quick else "speaking.turn.call",
         owed=quick == "owed",
         **({"name": spoken_name(hung_up.who), "recipient": hung_up.who.id} if hung_up
            else {"name": spoken_name(calls._whose(said_by))} if private else {}),
+        **({"page": on_page.page, "comment": on_page.comment} if on_page is not None else {}),
         surface_id=path.name,
         on_the_phone=voice_mode == "call",
         private=private,
@@ -1961,6 +1965,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         note_owner.expect(ctx, turn_id, note_owner.of_chat, body, thread, alone=private,
                            unnoted=voice_mode == "fireside" and not _saves_a_talk(body),
                            readers=note_owner.chat_readers(ctx, body, thread, alone=private))
+    elif on_page is not None:
+        note_owner.expect(ctx, turn_id, note_owner.of_chat, body, None, readers=note_owner.chat_readers(ctx, body, None))
     else:
         note_owner.expect(ctx, turn_id, note_owner.BY_SYSTEM)
     prev_origin = getattr(ctx, "_activity_origin", None)
@@ -1970,6 +1976,9 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         thread=_chat_surface_thread(body),
         owner=activity_module.owner_name(ctx).lower(),
     )
+    if on_page is not None:
+        ctx._activity_origin = activity_module.Origin("Answering your comment on a page", detail=True, steps=True)
+        on_page.begins()
     try:
         ctx._current_turn_is_status_chat = is_chat_turn
         if is_chat_turn:
@@ -1988,6 +1997,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
         # own thoughts already carry their context, so they get no lookup.
         # Nobody knows yet whom a thought will be told to, if anyone.
         query, audience, other = None, soul.kwargs(ctx, soul.NOBODY), None
+        if on_page is not None:
+            audience = soul.kwargs(ctx, soul.for_owner, ctx)
         if _is_chat_surface(body):
             chat = dict(
                 status_dir=getattr(ctx.turn_runner, "chat_status_dir", None),
@@ -2038,6 +2049,9 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                     # begun to speak, doing it over would say it twice.
                     outcome = "archived"
                     ctx._surface_watcher.archive_unresolved(path, "answered by voice")
+                elif on_page is not None and on_page.answered():
+                    outcome = "archived"
+                    ctx._surface_watcher.archive_unresolved(path, "answered on the page")
                 else:
                     outcome = ctx._surface_watcher.settle_unresolved(
                         path, errored=not turn_ok
@@ -2059,6 +2073,8 @@ async def handle_surface(ctx: DaemonContext, event: "SurfaceEvent") -> None:
                         _say_key_refused(ctx, _chat_message_at(body))
             except OSError as exc:
                 log.warning("unresolved-archive failed for %s: %s", path.name, exc)
+        if on_page is not None:
+            on_page.ends(again=path.is_file())
         # Dispatched-set release is owned by SurfaceWatcher.handle's
         # finally block (Phase 5 of plan 01).
         ctx.events.emit(

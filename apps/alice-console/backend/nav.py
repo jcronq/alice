@@ -47,7 +47,7 @@ import httpx
 import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
 
-from . import model_notes as _model_notes
+from . import model_notes as _model_notes, parts
 
 SNAPSHOT_TTL_S = 10.0
 # Subscription usage. Fetched SERVER-SIDE only; the OAuth token never
@@ -658,7 +658,7 @@ def _split_frontmatter(text: str) -> tuple[dict, str]:
 
 
 def build_router(require_session: Callable, alice_mind: Path, status_site_url: str,
-                 status_key: Callable[[], str]) -> APIRouter:
+                 status_key: Callable[[], str], docs: Any = None) -> APIRouter:
     r = APIRouter(prefix="/api/nav")
     cache: dict[str, Any] = {"at": 0.0, "snap": None}
     lock = asyncio.Lock()
@@ -789,8 +789,10 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
 
     @r.get("/pages")
     async def pages(done: int = 5, _s: dict = Depends(require_session)) -> dict:
-        """The published pages, and for the owner his review pages
-        (``done``: how many of the settled ones)."""
+        """Everything under Pages: the documents written in the app (``doc``; backend/pages.py), the pages a program
+        keeps up, and for the owner his review pages (``done``: how many of the settled ones). The documents come
+        from the mind, the rest from the status site."""
+        written = await asyncio.to_thread(docs.listed) if docs is not None and not viewer_of(_s) else []
         async def no_reviews() -> dict:
             return NO_REVIEWS
 
@@ -802,18 +804,24 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
                     c.get("/pages.json", headers=reading()), no_reviews() if viewer_of(_s) else reviews(c, done))
                 raw = listed.json()
         except Exception:
-            return {"pages": [], "reviews": NO_REVIEWS, "error": "status site unreachable"}
+            return {"pages": [d for d in written if not d.pop("hidden")], "reviews": NO_REVIEWS, "error": "status site unreachable"}
         if not isinstance(raw, list):
-            return {"pages": [], "reviews": mine, "error": "bad pages.json"}
+            return {"pages": [d for d in written if not d.pop("hidden")], "reviews": mine, "error": "bad pages.json"}
+        mine_too = {d["slug"] for d in written}
         vis = [{"slug": p["slug"], "title": p.get("title") or p["slug"]}
                for p in raw if isinstance(p, dict) and isinstance(p.get("slug"), str)
-               and SLUG_RE.match(p["slug"]) and not p.get("hidden") and p["slug"] != "index"]
+               and SLUG_RE.match(p["slug"]) and not p.get("hidden") and p["slug"] != "index" and p["slug"] not in mine_too
+               # What programs keep up there is about the author's own things.
+               and not parts.home()]
+        vis = [d for d in written if not d.pop("hidden")] + vis
         return {"pages": vis, "reviews": mine, "hidden": sum(1 for p in raw if isinstance(p, dict) and p.get("hidden"))}
 
     @r.get("/page/{slug}")
     async def page(slug: str, _s: dict = Depends(require_session)) -> dict:
         if not SLUG_RE.match(slug):
             raise HTTPException(400, "bad slug")
+        if docs is not None and not viewer_of(_s) and (text := await asyncio.to_thread(docs.markdown, slug)) is not None:
+            return {"slug": slug, "markdown": text, "doc": True}
         try:
             async with httpx.AsyncClient(base_url=status_site_url, timeout=5) as c:
                 resp = await c.get(f"/{slug}.md", headers=reading())

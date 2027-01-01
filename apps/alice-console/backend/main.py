@@ -3133,7 +3133,8 @@ app.add_middleware(
     too_large_detail=f"upload too large (limit {CHAT_MAX_FILE_BYTES // (1024 * 1024)} MB per file)",
     # Voice clips: the 20 MB cap in voice.py only runs after the whole
     # multipart body is on disk, so refuse bigger bodies up front.
-    prefix_caps=(("/api/voice/", _VOICE_MAX_BODY), ("/api/secrets", _SECRETS_MAX_BODY)),
+    prefix_caps=(("/api/voice/", _VOICE_MAX_BODY), ("/api/secrets", _SECRETS_MAX_BODY),
+                 ("/api/pages", 2 * 1024 * 1024)),
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -6772,6 +6773,12 @@ from . import parts_page as _parts_page  # noqa: E402
 
 _parts_page.register(app, _sys_ic.modules[__name__])
 
+# ---------- documents the owner and Alice write together (backend/pages.py) ----------
+from . import pages as _doc_pages  # noqa: E402
+
+_DOCS = _doc_pages.Documents(REPO_ROOT, ALICE_MIND)
+_doc_pages.register(app, _sys_ic.modules[__name__], FRONTEND_DIR, _DOCS)
+
 # ---------- account: profile picture (backend/avatar.py) ----------
 from . import avatar as _avatar  # noqa: E402
 
@@ -6851,7 +6858,7 @@ app.include_router(_transcripts.router, dependencies=[Depends(require_session)])
 
 # Primary nav: Tasks / Activity (status-site Overview tiers) / Pages / About-you / usage.
 from . import nav as _nav  # noqa: E402
-_NAV_ROUTER = _nav.build_router(require_session, ALICE_MIND, STATUS_SITE_URL, _status_key)
+_NAV_ROUTER = _nav.build_router(require_session, ALICE_MIND, STATUS_SITE_URL, _status_key, docs=_DOCS)
 app.include_router(_NAV_ROUTER)
 
 # Review pages (/review/<slug>): the status site's items and answer endpoint.

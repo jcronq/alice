@@ -723,6 +723,7 @@ def test_off_is_the_same_as_before(alice, monkeypatch, setting):
     """Pages on disk, setting off: the bytes sent are those of a runner
     that has never heard of soul pages."""
     d = alice.daemon
+    d.cfg.speaking["pages"] = False         # a rule of its own in the same place
     now = types.SimpleNamespace(
         datetime=types.SimpleNamespace(now=lambda: _FIXED), timedelta=None
     )

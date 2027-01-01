@@ -4121,6 +4121,18 @@ export class AliceChatElement extends HTMLElement {
     if (had) this._emit("alice-chat-about-cleared", {});
   }
 
+  // The host page hands over a passage to talk about: it stands as a quote
+  // above whatever is in the box, to be added to, changed or taken out.
+  quoteText(text, from = "") {
+    const ta = this._textarea, said = String(text || "").trim();
+    if (!ta || !said) return;
+    const quote = said.split("\n").map((l) => `> ${l}`).join("\n");
+    ta.value = `${from ? `${from}\n` : ""}${quote}\n\n${ta.value}`;
+    ta.dispatchEvent(new Event("input", {bubbles: true}));
+    ta.focus({preventScroll: true});
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+
   get about() { return this._about ? {...this._about} : null; }
 
   _takeAbout() {

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# page create|read|change|reply|list|picture: documents Alice and the owner write
+# together (`page --help`, docs/components/pages.md).
+#
+# Pages: $ALICE_MIND/inner/pages, else ~/alice-mind/inner/pages. The Python
+# implementation lives in src/core/pages_cli.py.
+
+set -u
+
+ALICE_SRC="${ALICE_SRC:-/home/alice/alice/src}"
+if [ ! -f "$ALICE_SRC/core/pages_cli.py" ]; then
+    ALICE_SRC="$(cd "$(dirname "$(readlink -f "$0")")/../src" && pwd)"
+fi
+PY="$(command -v python3)" || { echo "[page] no python3 available" >&2; exit 2; }
+export PYTHONPATH="$ALICE_SRC${PYTHONPATH:+:$PYTHONPATH}"
+
+exec "$PY" -c 'import sys; from core.pages_cli import main; sys.exit(main())' "$@"

@@ -45,6 +45,7 @@ _COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern), what)
     for pattern, what in (
         (_AT + r"status-(?:chat|reply)\b", "a message in the chat"),
+        (_AT + r"page\s+reply\b", "an answer on a page"),
         (_AT + r"notify[\"']?\s", "a Signal message"),
         (r"\bsignal-cli\b[^\n|;&]*\s(?:send\w*|startCall)\b", "a Signal message"),
         (r"/api/v1/rpc\b[\s\S]*\bmethod\b\W{1,12}(?:send\w*|startCall)\b"
