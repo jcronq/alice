@@ -41,8 +41,8 @@ class Level:
         """1 (least) to 4 (most)."""
         return LEVELS.index(self) + 1
 
-    def rules(self, *, goes_to: str = "") -> str:
-        """What a worker is told. ``goes_to``: where the work lands, if its lane has rules of its own."""
+    def rules(self) -> str:
+        """What a worker is told."""
         return "\n".join((
             f"Effort: {self.name}. {self.goal}",
             f"- Design: {self.design}",
@@ -50,7 +50,7 @@ class Level:
             f"- Review: {self.reviews}",
             f"- Rounds of fixes: {self.fix_rounds}",
             f"- Trying it out: {self.live_try}",
-            f"- Where it goes: {goes_to or self.goes_to}",
+            f"- Where it goes: {self.goes_to}",
             f"- Report: {self.report}",
         ))
 
@@ -125,12 +125,16 @@ The brief names no level. If you build or change something, work at {DEFAULT.nam
 or answer a question, no level applies. Say in your report which one you assumed."""
 
 _NAMES = "|".join(level.key for level in LEVELS)
-#: A line of its own: "Effort: Solid", "**Effort level:** Solid", "- effort=solid (mergeable)".
+#: At the start of a line or a sentence: "Effort: Solid", "**Effort level:** Solid", "1. effort=solid (mergeable)";
+#: or as a heading with the level below it. Not "Effort: Prototype wasn't enough", nor a list of several.
 _LINE = re.compile(
-    rf"^[ \t]*(?:[-*#]+[ \t]+)?[*_]*effort(?:[ \t]+level)?(?:[ \t]+(?:of|for)[ \t]+this[ \t]+(?:task|job|work))?"
-    rf"[*_]*[ \t]*[:=][ \t*_`]*({_NAMES})\b",
+    rf"(?:^[ \t]*(?:(?:[-*#]+|\d+[.)])[ \t]+)?|(?<=[.!?;])[ \t]+)[*_]*effort(?:[ \t]+level)?"
+    rf"(?:[ \t]+(?:of|for)[ \t]+this[ \t]+(?:task|job|work))?"
+    rf"(?:[*_]*[ \t]*[:=]|(?<=level)[*_]*[ \t]*\n)[\s*_`\"']*({_NAMES})\b"
+    rf"(?![ \t]*(?:,|/|\||or\b)[ \t]*(?:or[ \t]+)?(?:{_NAMES})\b)(?=[*_`\"']*[ \t]*(?:$|[.,;:(!–—-]))",
     re.IGNORECASE | re.MULTILINE,
 )
+_STARTS_WITH = re.compile(rf"\W*({_NAMES})\b", re.IGNORECASE)
 
 
 def by_name(word: Any) -> Optional[Level]:
@@ -141,8 +145,14 @@ def by_name(word: Any) -> Optional[Level]:
     return next((level for level in LEVELS if word in (level.key, level.old_name)), None)
 
 
+def in_report(value: Any) -> Optional[Level]:
+    """The level a report names: also "Prototype (assumed)"."""
+    found = _STARTS_WITH.match(value) if isinstance(value, str) else None
+    return by_name(found.group(1)) if found else None
+
+
 def named_in(brief: str) -> Optional[Level]:
-    """The level a brief names on a line of its own (the first such line)."""
+    """The level a brief names (the first time it does)."""
     found = _LINE.search(brief or "")
     return by_name(found.group(1)) if found else None
 

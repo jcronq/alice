@@ -10,6 +10,7 @@ label > default (``medium``).
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
 from core import effort
@@ -20,30 +21,46 @@ DEFAULT_EFFORT = "medium"
 _WORDS = "|".join(word for level in effort.LEVELS for word in (level.old_name, level.key))
 _VERB_RE = re.compile(rf"^\s*\[SM\]\s+effort=({_WORDS})\b", re.I | re.M)
 
-#: Where the work goes in this lane, which opens and merges pull requests by itself.
-_GOES_TO = {
-    "low": (
-        "a pull request with the smallest slice that works (ready at once if "
-        "obvious); fix forward in the next one."
-    ),
-    "medium": (
-        "a pull request, built to spec, with the tests the spec's test plan asks "
-        "for; check the CI delta before you merge it yourself."
-    ),
-    "high": (
-        "a pull request with tests for edge cases the spec doesn't name; merge "
-        "only when everything is green."
-    ),
-    "max": (
-        "a pull request, merged when everything is green, with no open question "
-        "and no TODO/FIXME left in what you touched."
-    ),
+#: What differs in this lane. It opens and merges pull requests by itself, a
+#: reviewer of its own looks at them, and ``medium``, the default, has always
+#: meant work that is ready to merge.
+_LANE: dict[str, dict[str, str]] = {
+    "low": {
+        "goes_to": (
+            "a pull request with the smallest slice that works (ready at once "
+            "if obvious); fix forward in the next one."
+        ),
+    },
+    "medium": {
+        "goal": "Build it to spec and verify it.",
+        "tests": "what the spec's test plan asks for, and the targeted suite.",
+        "reviews": "none of your own; a reviewer looks at the pull request.",
+        "fix_rounds": "until the checks are green.",
+        "goes_to": "a pull request; check the CI delta before you merge it yourself.",
+        "report": "normal: what was done, test counts, what isn't proven.",
+    },
+    "high": {
+        "tests": (
+            "written first, edge cases the spec doesn't name among them; at the "
+            "end a full run."
+        ),
+        "goes_to": "a pull request; merge it only when everything is green.",
+    },
+    "max": {
+        "fix_rounds": (
+            "until it is stable, every open question is resolved and no "
+            "TODO/FIXME is left in what you touched."
+        ),
+        "goes_to": "a pull request; merge it only when everything is green.",
+    },
 }
+_LEVELS = {level.old_name: replace(level, **_LANE[level.old_name]) for level in effort.LEVELS}
 
-EFFORT_RULES: dict[str, str] = {
-    level.old_name: f"{level.rules(goes_to=_GOES_TO[level.old_name])}\n\n{effort.ALWAYS}"
-    for level in effort.LEVELS
-}
+
+def effort_rules(issue: dict[str, Any], *, goes_to: str = "") -> str:
+    """The rules for the worker on ``issue``. ``goes_to``: where its work goes, if it merges nothing."""
+    level = _LEVELS[read_effort(issue)]
+    return f"{(replace(level, goes_to=goes_to) if goes_to else level).rules()}\n\n{effort.ALWAYS}"
 
 
 def read_effort(issue: dict[str, Any]) -> str:

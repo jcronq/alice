@@ -12,8 +12,8 @@ features, and the first one when an update needs real work from you.
 - **Say how thorough longer work should be**: Spike, Prototype, Solid or Autonomous. What Alice starts in the background
   now works by the level you name, and she hears which one it had when it is done. `docs/user/background-work.md` says
   what each one means.
-- **What you write on a card of the status page reaches her**, with the level picked there. Until now a message from the
-  newer cards was only stored.
+- **What you write on a card of the status page reaches her**, with the level picked there. Messages,
+  levels and Resolve on the newer cards were refused until now.
 
 ## 0.44.0 - 2026-12-30
 

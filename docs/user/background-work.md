@@ -21,9 +21,12 @@ level on an item; it goes along with your next message about that item.
   deleted, published or sent without a yes; and the report says what was
   checked and what wasn't.
 
-For the worker, the level is a line in its brief: `Effort: Solid`. The
-dispatcher for GitHub issues has older words for the same levels, `low`,
-`medium`, `high` and `max` (`effort:high` as a label, `[SM] effort=high` in a
-comment); both kinds work there, and without one it is `medium`.
+For the worker, the level is a line in its brief: `Effort: Solid`.
+
+The dispatcher for GitHub issues has older words for the same levels: `low`,
+`medium`, `high` and `max`. Both kinds work there, as a label (`effort:high`)
+or in a comment by somebody it trusts (`[SM] effort=high`). Without one it is
+`medium`. This lane merges by itself, so there `medium` is work ready to merge,
+built to spec and tested, and not a draft.
 
 The exact rules are in [`src/core/effort.py`](../../src/core/effort.py).

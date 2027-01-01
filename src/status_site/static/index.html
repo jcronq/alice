@@ -4635,7 +4635,7 @@ const EFFORT_SCALE = [
   {level: 3, name: "Solid", summary: "Finished work, ready to merge."},
   {level: 4, name: "Autonomous", summary: "Built properly from start to end, without further questions."},
 ];
-const EFFORT_UNSET_HINT = "Not set. Claude guesses for small asks (and says so) and asks for big ones.";
+const EFFORT_UNSET_HINT = "Not set. Alice picks one or asks; without one, building is a Prototype.";
 
 // Expanded rows survive remounting (section move, tab switch): the
 // open set is module-level so component-local state can seed from it.
@@ -4645,7 +4645,7 @@ function _todoPost(path, body) {
   return fetch(path, {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: JSON.stringify({...body, key: KEY}),
   });
 }
 function _todoBase(id) { return "/api/todos/" + encodeURIComponent(id); }

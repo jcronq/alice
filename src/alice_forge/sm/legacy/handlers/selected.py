@@ -528,6 +528,12 @@ def _process_selected(
             )
             return
 
+    # ``[SM] effort=`` stands in a comment (``dispatcher.effort``).
+    issue = {
+        **issue,
+        "comments": [c for c in sel_comments if _comment_author_login(c) in trusted_authors],
+    }
+
     live = lane_count_running()
     if live >= lane_cap:
         log(

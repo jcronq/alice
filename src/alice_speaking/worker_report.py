@@ -147,8 +147,8 @@ it. Non-code tasks (research, config-only) can omit `commit_sha` /
 }}
 ```
 
-Allowed `kind` values: `code` (required: `commit_sha`,
-`full_suite_after`), `config` (required: `commit_sha`,
+Allowed `kind` values: `code` (required: `effort`, `commit_sha`, and
+from Solid on `full_suite_after`), `config` (required: `commit_sha`,
 `full_suite_after`), `research` (no `commit_sha` / suite counts
 required — `live_verified` points to the vault path you wrote).
 
@@ -185,7 +185,7 @@ def wrap_instructions(instructions: str) -> str:
 
 def effort_line(asked: Optional[effort.Level], report: Optional[dict[str, Any]]) -> str:
     """For the completion message: the level a worker had, by its brief and by its report."""
-    said = effort.by_name((report or {}).get("effort"))
+    said = effort.in_report((report or {}).get("effort"))
     if asked is None:
         if said is None:
             return "Effort: no level named."
@@ -330,9 +330,9 @@ def validate_worker_report(report: dict[str, Any], *, asked: Optional[effort.Lev
         and len(live_verified_text) >= _LIVE_VERIFIED_MIN_CHARS
     )
 
-    levels = [x for x in (asked, effort.by_name(report.get("effort"))) if x is not None]
-    if not levels and kind in ("code", "config"):
-        issues.append(f"effort is required for kind={kind!r}: the level it was built at")
+    levels = [x for x in (asked, effort.in_report(report.get("effort"))) if x is not None]
+    if not levels and kind == "code":
+        issues.append("effort is required for kind='code': the level it was built at")
     no_suite_needed = (
         bool(levels)
         and max(x.number for x in levels) < effort.SOLID.number

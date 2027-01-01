@@ -15,6 +15,7 @@ from alice_speaking import worker_report
 from status_site import server, todos
 
 from tests.test_bg_worker_steering import _FakeClaudeKernel, _install_kernel, daemon  # noqa: F401
+from tests.test_status_site_review_items import KEY, site  # noqa: F401
 
 
 # --- the definition and how a brief names a level
@@ -27,6 +28,11 @@ from tests.test_bg_worker_steering import _FakeClaudeKernel, _install_kernel, da
     ("**Effort:** Spike", "Spike"),
     ("- **Effort level**: `Autonomous`", "Autonomous"),
     ("effort=solid", "Solid"),
+    ('Effort: "Solid"', "Solid"),
+    ("1. Effort: Solid", "Solid"),
+    ("## Effort level\n\nSolid", "Solid"),
+    ("Do it well. Effort: Solid.", "Solid"),
+    ("Effort: Solid, not Autonomous", "Solid"),
 ])
 def test_a_brief_names_its_level_on_a_line(line, name):
     assert effort.named_in(f"Fix the thing.\n\n{line}\nMore words.").name == name
@@ -35,6 +41,8 @@ def test_a_brief_names_its_level_on_a_line(line, name):
 @pytest.mark.parametrize("text", [
     "", "Fix the thing.", "Effort: high", "Effort: not Solid", "Effort: Solidify the wall",
     'Parse a line such as "Effort: Solid" from the brief.', "> Effort: Solid", "Best effort: none",
+    "Effort: Prototype was not enough last time, go Solid", "Effort: Spike, Prototype, Solid or Autonomous",
+    "Effort: Spike / Solid", "Effort: Spike or Solid", "It took effort.\nSolid work.",
 ])
 def test_anything_else_names_none(text):
     assert effort.named_in(text) is None
@@ -163,16 +171,91 @@ def test_the_site_offers_the_shared_levels():
         assert f'{{level: {level.number}, name: "{level.name}", summary: "{level.goal}"}}' in page
 
 
+def test_a_card_in_the_browser_sends_level_and_message(site, tmp_path, monkeypatch):  # noqa: F811
+    from alice_speaking._dispatch import picked_effort
+    from tests import esm_sh
+
+    sync_api = pytest.importorskip("playwright.sync_api")
+    cfg, port = site
+    (cfg.status_dir / "asks.jsonl").write_text(json.dumps(
+        {"id": "demo-1", "text": "**Review the tokens**", "created": "2026-11-20T00:00:00+00:00"}) + "\n")
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except Exception as e:  # noqa: BLE001 - no browser installed
+            pytest.skip(f"chromium unavailable: {e}")
+        pg = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
+        esm_sh.serve(pg)
+        pg.add_init_script(f"localStorage.setItem('alice-key', {json.dumps(KEY)})")
+        pg.goto(f"http://127.0.0.1:{port}/#todos")             # its first card has the id demo-1
+        pg.get_by_text("Review Phase 1 token diff").click()
+        with pg.expect_response("**/api/todos/demo-1/effort") as picked:
+            pg.get_by_test_id("effort-seg-3").click()
+        assert picked.value.status == 200
+        assert pg.get_by_text(effort.SOLID.goal).is_visible()
+        pg.locator(".todos textarea").first.fill("go ahead")
+        with pg.expect_response("**/api/todos/demo-1/messages") as sent:
+            pg.locator(".todos textarea").first.press("Enter")
+        assert sent.value.status == 200
+        pg.screenshot(path=str(tmp_path / "card.png"), full_page=True)
+        browser.close()
+    (surface,) = cfg.surface_dir.glob("*-status-reply-*.md")
+    assert picked_effort(surface.read_text()) is effort.SOLID and "go ahead" in surface.read_text()
+
+
 # --- the dispatcher's older words
 
 
-def test_the_dispatcher_says_the_same():
+def test_the_dispatcher_uses_the_same_levels():
     assert dispatcher_effort.LEVELS == ("low", "medium", "high", "max")
     for level in effort.LEVELS:
-        rules = dispatcher_effort.EFFORT_RULES[level.old_name]
-        assert rules.startswith(f"Effort: {level.name}.") and level.tests in rules and effort.ALWAYS in rules
-    # The lane merges by itself, so the level's own word on merging would contradict its rules.
-    assert "Don't merge" not in dispatcher_effort.EFFORT_RULES["medium"]
+        rules = dispatcher_effort.effort_rules({"labels": [f"effort:{level.old_name}"]})
+        assert rules.startswith(f"Effort: {level.name}.") and level.live_try in rules and effort.ALWAYS in rules
+
+
+def test_its_default_still_means_work_that_is_ready_to_merge():
+    rules = dispatcher_effort.effort_rules({})
+    for said in ("to spec", "test plan", "targeted suite", "CI delta", "merge it yourself"):
+        assert said in rules
+    assert "draft" not in rules and "Don't merge" not in rules
+
+
+def test_who_builds_nothing_is_not_told_to_open_a_pull_request():
+    from alice_forge.dispatcher import constants, spawn
+
+    for key in (("sm:selected", "art:code"), ("sm:selected", "art:research_note")):
+        text = spawn.compose_spawn_prompt({"number": 1}, constants.SPAWN_MAP[key])
+        assert "Where it goes: a note" in text
+
+
+def test_the_build_lane_gets_the_level_too():
+    from alice_forge.dispatcher import spawn
+
+    text = spawn.compose_speaking_spawn_prompt({"number": 1, "labels": ["effort:high"]})
+    assert "Effort: Solid." in text and "a draft pull request" in text
+
+
+@pytest.mark.parametrize("author, level", [("jcronq", "high"), ("a-stranger", "medium")])
+@pytest.mark.parametrize("state", ["sm:selected", "sm:designed"])
+def test_a_level_in_a_comment_reaches_the_spawn(tmp_path, author, level, state):
+    from alice_forge import dispatcher as sm
+
+    issue = {"number": 7, "title": "t", "body": "b", "author": {"login": "jcronq"}, "createdAt": "2026-05-01T00:00:00Z",
+             "labels": [{"name": state}, {"name": "art:code"}]}
+    got = []
+
+    def spawn(issue, *_a, **_k):
+        got.append(dispatcher_effort.read_effort(issue))
+        return "id"
+
+    sm.run(repo="jcronq/alice", state_path=tmp_path / "s.json", enable_spawn=True, enable_cleanup=False,
+           enable_verify=False, list_issues=lambda repo: [issue],
+           list_comments=lambda repo, n: [{"author": {"login": author}, "body": "[SM] effort=high"}],
+           post_comment=lambda *a, **k: None, edit_labels=lambda *a, **k: None, find_linked_pr=lambda *a, **k: None,
+           has_live_spawn=lambda n: False, count_running=lambda: 0, spawn=spawn,
+           has_live_speaking_spawn=lambda n: False, count_running_speaking=lambda: 0, spawn_speaking=spawn,
+           trusted_authors=frozenset({"jcronq"}), log=lambda m: None)
+    assert got == [level]
 
 
 @pytest.mark.parametrize("word, is_", [("solid", "high"), ("Autonomous", "max"), ("low", "low")])
@@ -219,6 +302,7 @@ def test_a_worker_gets_no_cheaper_by_naming_a_lower_level():
     ("Solid", None, "Effort: Solid, as briefed. Its report names none."),
     ("Solid", "Prototype", "Effort: Prototype, but the brief said Solid."),
     (None, "prototype", "Effort: Prototype, assumed by the worker: the brief named none."),
+    (None, "Prototype (assumed)", "Effort: Prototype, assumed by the worker: the brief named none."),
     (None, None, "Effort: no level named."),
 ])
 def test_what_the_completion_message_says(asked, said, expected):

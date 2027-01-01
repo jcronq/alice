@@ -317,6 +317,12 @@ def _designed_spawn_speaking(
             f"design_note_path=None"
         )
 
+    # ``[SM] effort=`` stands in a comment (``dispatcher.effort``).
+    issue = {
+        **issue,
+        "comments": [c for c in comments if _comment_author_login(c) in trusted_authors],
+    }
+
     # Spawn first — the speaking-agent posts its own
     # [SM] speaking-spawn-started audit comment before launching the
     # shim, so failure to spawn leaves a recoverable audit trail and
