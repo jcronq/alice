@@ -160,7 +160,8 @@ def write_done_marker(
 ) -> Optional[pathlib.Path]:
     """Drop ``inner/notes/worker-<bg_id>-done.json``.
 
-    ``outcome`` is one of ``pr_opened``, ``no_change``, ``error``,
+    ``outcome`` is one of ``pr_opened``, ``committed``, ``no_change``,
+    ``report_missing``, ``error``,
     ``timeout``, or anything the completion handler decides is
     informative — the derive pass stores the string verbatim.
     """
@@ -232,16 +233,22 @@ def outcome_from_report(
     * ``is_error=True`` → ``error``.
     * report has ``pr_url`` → ``pr_opened``.
     * report has ``kind=research`` (no code shipped) → ``research``.
+    * report has ``commit_sha`` (pushed without a PR, as parts of a
+      release job do) → ``committed``.
+    * no usable report → ``report_missing``: nothing is known, which is
+      not the same as nothing done.
     * otherwise → ``no_change`` (the agent ran but produced nothing
       observable — the 2026-11-06 ``bg-ceae9c728506`` case).
     """
     if is_error:
         return "error"
     if report is None:
-        return "no_change"
+        return "report_missing"
     if pr_url_from_report(report):
         return "pr_opened"
     kind = report.get("kind")
     if isinstance(kind, str) and kind.lower() == "research":
         return "research"
+    if commit_sha_from_report(report):
+        return "committed"
     return "no_change"
