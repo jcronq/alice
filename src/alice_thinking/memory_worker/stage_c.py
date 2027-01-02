@@ -372,13 +372,15 @@ def _is_orphan(note: Note, index: VaultIndex) -> bool:
 
 
 def _count_broken_wikilinks(index: VaultIndex) -> int:
-    """Wikilink target slugs that don't resolve to any vault file.
+    """Wikilink targets that no vault file goes by.
 
-    Slug = basename. We resolve case-insensitively and only count
+    A file goes by its name, its ``slug:`` and its ``aliases:``, as in
+    :func:`metrics.vault_health.count_broken_wikilinks`. We resolve
+    case-insensitively and only count
     targets coming from groomable source files — broken links inside
     archived dailies aren't Stage C's problem."""
-    stems = index.stems()
-    return sum(1 for n in index if _groomable(n) for t in n.links if t and t.lower() not in stems)
+    names = index.names()
+    return sum(1 for n in index if _groomable(n) for t in n.links if t and t.lower() not in names)
 
 
 def _decay(note: Note, in_degree: int, index: VaultIndex, today: datetime.date) -> float:

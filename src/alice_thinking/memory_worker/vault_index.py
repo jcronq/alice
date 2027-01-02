@@ -159,6 +159,20 @@ class VaultIndex:
         """``{file name in lower case: a file of that name}``, hidden folders too. The vault's own comes first."""
         return self.once("stems", lambda: {n.stem.lower(): n.path for n in reversed(self.everywhere())})
 
+    def names(self) -> frozenset[str]:
+        """In lower case, all a link may call a note: file name, ``slug:``, ``aliases:``; and the canvases."""
+
+        def make() -> frozenset[str]:
+            out = {p.stem.lower() for root in (self.vault, folders.second_of(self.vault)) if root is not None for p in root.rglob("*.canvas")}
+            out |= {f"{stem}.canvas" for stem in out}
+            for note in self._notes.values():
+                aliases = note.fm.get("aliases") or []
+                out |= {note.stem.lower(), note.slug.lower()}
+                out |= {str(a).strip().lower() for a in (aliases if isinstance(aliases, list) else [aliases]) if a}
+            return frozenset(out)
+
+        return self.once("names", make)
+
     def saying(self, needle: str) -> list[Note]:
         """The notes that have ``needle`` in them, by path, those of the second folder too."""
         raw = needle.encode()
