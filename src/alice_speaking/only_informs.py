@@ -68,6 +68,10 @@ _TELL = re.compile(
     r"|TELL[ \t]+(?P<bare_to>[^\n\[\]:]{1,80}?)(?:[ \t]+\(?(?P<bare_when>(?i:now|soon|later))\)?)?)" + _END, re.M)
 
 
+_TELLING = re.compile(r"\b(?:tell|message|text|notify|inform)[ \t]+(?!nobody\b|no[ \t]one\b|you\b|me\b|of\b|is\b|was\b|in\b)[\w*`]+"
+                      r"|\blet[ \t]+[\w*`]+[ \t]+know\b|\bshould[ \t]+(?:hear|know)\b", re.I)
+
+
 @dataclass(frozen=True)
 class Tell:
     """What a fork thinks somebody should hear. ``when`` is ``""`` if it didn't say how urgent it is."""
@@ -128,4 +132,10 @@ def read(words: str) -> tuple[str, list[Tell]]:
     return words[: found[0].start()].rstrip(), tells
 
 
-__all__ = ["FORK_ENV", "LATER", "NOW", "SOON", "OnlyInforms", "Tell", "exit_of", "read", "refusal"]
+def speaks_of_telling(words: str) -> bool:
+    """Might a record hold something for somebody that :func:`read` didn't recognise? Better asked once
+    too often than lost without a sound. "Told him already" and "nobody needs to hear" aren't meant."""
+    return bool(_TELLING.search(words))
+
+
+__all__ = ["FORK_ENV", "LATER", "NOW", "SOON", "OnlyInforms", "Tell", "exit_of", "read", "refusal", "speaks_of_telling"]
