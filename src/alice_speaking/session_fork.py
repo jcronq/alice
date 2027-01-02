@@ -128,6 +128,7 @@ def idle_turn_state() -> dict[str, Any]:
         "_react_target": None,
         "_current_turn_kind": None,
         "_current_turn_is_status_chat": False,
+        "_current_chat": None,
         "_current_turn_replied": False,
         "_current_reply_channel": None,
         "_current_group_acl": None,
@@ -615,6 +616,9 @@ class Forks:
         end = "Nothing to do. Answer only: noted."
         if any(f.unsent for f in self._records):
             end = "Do they still need to hear what was held back? Then send it to them now, by name. Else answer only: noted."
+        elif any(not f.tell and only_informs.speaks_of_telling(f.words) for f in self._records):
+            end = ("A record here speaks of telling somebody, and no message was recognised in it. Should somebody hear of it now? "
+                   "Then send it to them, by name. Else answer only: noted.")
         other = functools.reduce(other_people.joined, map(self.other, self._records), None)
         turn_id = uuid.uuid4().hex[:12]
         note_owner.expect(ctx, turn_id, functools.reduce(note_owner.together, map(self.noted, self._records)),

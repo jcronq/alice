@@ -41,6 +41,8 @@ This runs every wake regardless of stage. On most days Stage B's first wake crea
 
 Anything in `inner/notes/` (non-hidden, non-`.consumed/`) is an inbound from speaking Alice — **you are the only hemisphere that can turn it into memory.** Speaking cannot write memory directly (not the vault, not the dailies, not `events.jsonl`). Every note matters; process them all before grooming.
 
+**Not notes: the markers of running jobs.** `inner/notes/worker-<id>.json` is speaking's record of a background job she has started. As long as there is no `worker-<id>-done.json` beside it, the job is running: don't read anything into it, don't file it, don't move it, and don't count it as something in the inbox. Once the `-done.json` is there, both belong to the drain like any note. A marker older than two days without one comes from a job that was cut off: move it to `.consumed/`.
+
 For each note, decide what it becomes (these aren't exclusive — a note often hits two):
 
 - **Activity → today's daily** — append a chronological line to `cortex-memory/dailies/<today>.md`, wikilinked to involved people/projects.

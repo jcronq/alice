@@ -92,7 +92,10 @@ def test_new_mind_starts_with_soul_pages_and_keeps_existing_ones(box) -> None:
     shutil.copytree(REPO / "templates", box.root / "templates")
     init = "ALICE_INSTALLER=1 bin/alice-init --yes --target "
 
-    assert box(init + str(box.home / "new")).returncode == 0
+    done = box(init + str(box.home / "new"))
+    assert done.returncode == 0
+    # Nobody is asked, so nothing looks like a question.
+    assert "Where should Alice's mind live?" not in done.stdout and "Signal is optional" not in done.stdout
     new = box.home / "new"
     assert (new / "soul/core.md").is_file() and (new / "soul/public.md").is_file()
     tracked = subprocess.run(["git", "-C", str(new), "ls-files"], capture_output=True, text=True)

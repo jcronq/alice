@@ -241,6 +241,8 @@ def test_google_wants_the_whole_file(w):
 
 def test_never_looked_at_is_grey(w):
     (w.store.root / "github-token").write_text(OLD)
+    earlier = time.time() - 60        # older kernels give two writes within 4 ms the same time
+    os.utime(w.store.root / "github-token", (earlier, earlier))
     assert w.one("github")["mark"]["colour"] == "grey"
     sv.test(w.store, w.mind, "github")
     one = w.one("github")

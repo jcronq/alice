@@ -55,6 +55,17 @@ def test_saves_a_note_and_replies_once(house) -> None:
     assert set(home.daemon.custom_tool_names) <= offered
 
 
+def test_the_short_name_her_instructions_use_sends_once_and_says_so(house) -> None:
+    """Her instructions say `send_message`, and a small model takes that word for word. It used to be told
+    that there is no such tool although the message had gone out, and sent it again and again."""
+    script = [{"tools": [("send_message", {"recipient": "self", "message": "By its short name."})]}, DONE]
+    with FakeOpenAI(script) as api:
+        home = house(api.url)
+        asyncio.run(home.message("hi"))
+        assert "sent" in api.tool_results()[-1] and "not found" not in str(api.tool_results()), api.tool_results()
+    assert home.signal.sent == [(OWNER, "By its short name.")]
+
+
 def test_a_failed_send_is_reported_to_the_model(house) -> None:
     script = [{"tools": [(SEND, {"recipient": "nobody-we-know", "message": "x"})]}, reply("Sorry"), DONE]
     with FakeOpenAI(script) as api:

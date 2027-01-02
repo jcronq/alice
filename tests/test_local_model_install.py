@@ -189,6 +189,27 @@ def test_what_doesnt_work_is_said_and_nothing_is_switched_on(owner, server: dict
     assert not (owner.mind / "config/pi-models.json").exists()
 
 
+def test_ollama_as_a_service_here_gets_lines_to_copy(tmp_path: Path, monkeypatch) -> None:
+    """Both settings at once, for somebody who has never edited a service."""
+    monkeypatch.setattr(local, "OLLAMA_SERVICE", tmp_path / "ollama.service")
+    here = "http://host.docker.internal:11434"
+    assert "OLLAMA_HOST=0.0.0.0" in " ".join(local.why_not("Connection error.", here))      # no service: in general
+    (tmp_path / "ollama.service").write_text("")
+    lines = local.why_not("Connection error.", here)
+    commands = "\n".join(line for line in lines if re.match(r"F=|sudo|printf", line))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/sudo").write_text('#!/bin/sh\nexec "$@"\n')
+    (tmp_path / "bin/systemctl").write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/calls\n')
+    for name in ("sudo", "systemctl"):
+        (tmp_path / "bin" / name).chmod(0o755)
+    subprocess.run(["bash", "-ec", commands.replace("/etc/systemd", str(tmp_path))], check=True, capture_output=True,
+                   env={"PATH": f"{tmp_path}/bin:{os.environ['PATH']}"})
+    assert (tmp_path / "system/ollama.service.d/zz-alice.conf").read_text() == (
+        "[Service]\nEnvironment=OLLAMA_HOST=0.0.0.0 OLLAMA_CONTEXT_LENGTH=65536\n")
+    assert (tmp_path / "calls").read_text().split() == ["daemon-reload", "restart", "ollama"]
+    assert not local.ollama_here("http://192.0.2.5:11434") and not local.ollama_here("http://localhost:8080")
+
+
 @pytest.mark.parametrize("typed, window", [("", 65_536), ("128k", 131_072), ("100,000", 100_000)])
 def test_a_server_that_doesnt_say_how_much_fits(owner, typed: str, window: int) -> None:
     with Server(kind="other") as server:

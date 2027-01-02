@@ -25,7 +25,9 @@ the notes wait, and the console says so beside the switch. And what only thinkin
 while thinking is off: the records of background jobs (``*.json``).
 
 ``sm-*`` hint notes are excluded: the SM dispatcher drops them for thinking's
-SM lane and they can legitimately sit for days.
+SM lane and they can legitimately sit for days. So is the marker of a job that
+still runs (``worker-<id>.json`` without its ``worker-<id>-done.json``): it is
+meant to stay until the job ends.
 """
 
 from __future__ import annotations
@@ -45,11 +47,21 @@ STAMP_NAME = "inbox-stall-alerted"
 SKIP_PREFIXES = ("sm-",)
 
 
+def _running(name: str, names: set[str]) -> bool:
+    """Is this the marker of a background job that hasn't ended yet?"""
+    return (
+        name.startswith("worker-")
+        and name.endswith(".json")
+        and not name.endswith("-done.json")
+        and f"{name[:-5]}-done.json" not in names
+    )
+
+
 def scan_inbox(
     mind: pathlib.Path, *, now: Optional[float] = None, records: bool = True
 ) -> tuple[int, Optional[pathlib.Path], Optional[float]]:
     """Return ``(count, oldest_path, oldest_age_seconds)`` over drainable
-    top-level inbox files (non-hidden, not ``sm-*``). ``records``: those of jobs too."""
+    top-level inbox files (non-hidden, not ``sm-*``, no running job's marker). ``records``: those of jobs too."""
     if now is None:
         now = time.time()
     inbox = mind / "inner" / "notes"
@@ -60,9 +72,10 @@ def scan_inbox(
         entries = list(os.scandir(inbox))
     except OSError:
         return 0, None, None
+    names = {entry.name for entry in entries}
     for entry in entries:
         name = entry.name
-        if name.startswith(".") or name.startswith(SKIP_PREFIXES):
+        if name.startswith(".") or name.startswith(SKIP_PREFIXES) or _running(name, names):
             continue
         if not records and not name.endswith(".md"):
             continue

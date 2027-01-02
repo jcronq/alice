@@ -209,6 +209,30 @@ def test_she_says_it_where_it_was_asked_for_and_once(told, monkeypatch) -> None:
     assert "twelve boats" not in t.main[1]
 
 
+@pytest.mark.parametrize("line, when", [
+    ("TELL Robin now: Twelve boats: all in", "now"),
+    ("TELL Robin (later): Twelve boats: all in", "later"),
+    ("**TELL Robin soon:** Twelve boats: all in", "soon"),
+    ("TELL Robin: Twelve boats: all in", "soon"),
+])
+def test_the_line_counts_without_brackets_too(line: str, when: str) -> None:
+    """2026-12-31: every fork wrote ``TELL <name> now: …``. None of it was recognised, and nobody heard it."""
+    assert only_informs.read(f"Counted.\n\n{line}\nFile: /boats.jpg") == (
+        "Counted.", [Tell("Robin", "Twelve boats: all in\nFile: /boats.jpg", when)])
+
+
+@pytest.mark.parametrize("words", ["Tell Robin now: that's what I'd do", "I would TELL Robin now: no", "TELL nobody"])
+def test_mere_words_are_no_such_line(words: str) -> None:
+    assert only_informs.read(words) == (words, [])
+
+
+def test_without_brackets_the_main_session_gets_a_turn_to_say_it(told) -> None:
+    t = told()
+    t.words = "Counted.\nTELL Robin now: There are twelve boats"
+    asyncio.run(through(t, job()))
+    assert 'to Robin (now): "There are twelve boats"' in t.main[0] and "Answer only: noted" not in t.main[0]
+
+
 def test_a_record_with_nothing_to_say_is_only_noted(told) -> None:
     t = told()
     asyncio.run(through(t, job()))
@@ -394,3 +418,20 @@ def test_copies_are_no_secret() -> None:
     talk = load_prompt("speaking.talk", handle="talk-1", name="Robin", again=False)
     for text in (record, talk):
         assert "nobody else knows" not in text and "never mention" not in text and "honestly" in text
+
+
+@pytest.mark.parametrize("words", ["Tell Robin now: the boats are in", "Counted. I'd tell Robin that they are in.",
+                                   "Let Robin know: twelve.", "Robin should hear of it.", "TELL Robin now, the boats are in"])
+def test_what_wasnt_recognised_is_asked_about_and_not_lost(told, words) -> None:
+    t = told()
+    t.words = words
+    asyncio.run(through(t, job()))
+    assert "Should somebody hear of it now?" in t.main[0]
+
+
+@pytest.mark.parametrize("words", ["Counted them.", "Nobody needs to hear about this.", "There is nothing to tell you.", "Tell nobody."])
+def test_a_record_that_speaks_of_nobody_is_only_noted(told, words) -> None:
+    t = told()
+    t.words = words
+    asyncio.run(through(t, job()))
+    assert t.main[0].rstrip().endswith("Answer only: noted.") and "Should somebody" not in t.main[0]
