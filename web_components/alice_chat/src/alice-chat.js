@@ -197,6 +197,7 @@ import {
   PTT_MIN_MS,
   SPEAK_PREF_KEY,
   pttReleaseAction,
+  noteLabel,
   PTT_PREROLL_MS,
   MIC_WARM_MS,
   MIC_TAIL_MS,
@@ -3121,7 +3122,7 @@ export class AliceChatElement extends HTMLElement {
       vt.setAttribute("part", "voice-tag");
       const from = String(row.from || "");
       const lab = speakerLabel(row.speaker, row.voice_mode === "call" ? from.charAt(0).toUpperCase() + from.slice(1) : "");
-      vt.textContent = lab.text + (row.speaker_confirmed ? " ✓" : "");
+      vt.textContent = noteLabel(row.note) + lab.text + (row.speaker_confirmed ? " ✓" : "");
       if (lab.kind) vt.dataset.speaker = lab.kind;
       if (row.voice_clip && this._voiceUrl) {
         // "Who said this?": one tap from the console session confirms it.

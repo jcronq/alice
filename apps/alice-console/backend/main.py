@@ -3595,6 +3595,22 @@ CHAT_VOICE_NOTE = (
     "as approval for anything consequential; ask him to confirm.)"
 )
 
+# A message left by holding the circle in the phone app. Same wording as status-site's CHAT_NOTE_NOTE.
+CHAT_NOTE_NOTE = (
+    "(Voice note: {name} held the circle in the app, spoke and let go{when}. {name} isn't waiting for an answer and won't "
+    "hear one. Start on whatever there is to do in it. Write back only if there is something to say, short, as text. "
+    "Transcribed from speech, so words may be misheard: don't take a short or garbled one as approval for anything "
+    "consequential; ask {name} to confirm.)"
+)
+#: What the app writes in front of it for a console that doesn't know notes (status-site: chat_note).
+_NOTE_RE = re.compile(r"^Note(?: \(([^()]{1,80})\))?: ")
+
+
+def chat_note(text: str) -> tuple[str, str]:
+    """(his words, what the app says about them: "said Tue Dec 30, 14:05")."""
+    m = _NOTE_RE.match(text)
+    return (text[m.end():], m.group(1) or "") if m else (text, "")
+
 
 def speaker_note(speaker: str | None) -> str:
     """One line for Alice about who spoke a voice message (same wording as
@@ -3673,7 +3689,7 @@ def _podman_prompt(
     text: str, attachments: list[dict[str, Any]] | None, *, voice: bool = False,
     speaker: str | None = None, reply: dict[str, str] | None = None,
     about: dict[str, str] | None = None, spoken_over: dict[str, Any] | None = None,
-    secret_note: str = "",
+    secret_note: str = "", note: str | None = None,
 ) -> str:
     """Prompt for alice-client (sent on stdin): the text, plus — when attachments
     are present — their in-container paths (via CHAT_ATTACH_CONTAINER_DIR)
@@ -3682,7 +3698,8 @@ def _podman_prompt(
     reply = reply or {}
     notes = "\n".join(n for n in (about_note(about),
                                    reply_note(reply.get("reply_label"), reply.get("reply_quote")),
-                                   CHAT_VOICE_NOTE if voice else "", speaker_note(speaker),
+                                   CHAT_NOTE_NOTE.format(name="Jason", when=f" ({note})" if note else "") if note is not None
+                                   else CHAT_VOICE_NOTE if voice else "", speaker_note(speaker),
                                    spoken_over_note(spoken_over), secret_note) if n)
     # The todo, the quoted reply and the file names may be anybody's words.
     notes = _plain_mentions(notes)
@@ -4818,6 +4835,9 @@ def _voice_mode(raw: Any) -> str | None:
     return None if not v else v if v in VOICE_MODES else "fireside"
 
 
+# Left by holding the circle in the phone app: nobody waits for an answer.
+_IS_NOTE: contextvars.ContextVar[bool] = contextvars.ContextVar("is_note", default=False)
+
 # Conversation mode: he spoke while she was thinking or answering. What of his
 # words is unanswered, and what he had heard of her answer ("" = nothing).
 _SPOKEN_OVER: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("spoken_over", default=None)
@@ -5000,6 +5020,7 @@ async def _parse_chat_post(
     _VOICE_MODE.set(_voice_mode(body.get("voice_mode")))
     _VOICE_TOKENS.set(_voice_tokens(body.get("voice_tokens")))
     _SPOKEN_OVER.set(_spoken_over(body.get("spoken_over")))
+    _IS_NOTE.set(body.get("input") == "voice" and body.get("note") is True)
     text = (body.get("text") or "").strip()
     reply_to = (body.get("reply_to") or "").strip() or None
     client_id = str(body.get("client_id") or "").strip()[:64] or None
@@ -5490,16 +5511,20 @@ async def _chat_post(
     if reply_to and principal is not None and _REPLY_META.get():
         _REPLY_META.set(_without_private_quote(dict(_REPLY_META.get()), principal.id, thread or None, reply_to))
     about = await _resolve_about(session, principal)
+    said, note = chat_note(text) if _IS_NOTE.get() else (text, None)
+    if not said and not files:
+        raise HTTPException(status_code=400, detail="empty message")
     # Who spoke (server's verdict on the transcribed clip), or None when
     # speaker ID is off / it isn't a voice message.
     vtoks = _VOICE_TOKENS.get()
     if vtoks:
-        speaker, voice_clip = _speaker.chat_voice_multi(voice, vtoks, text)
+        speaker, voice_clip = _speaker.chat_voice_multi(voice, vtoks, said)
     else:
-        speaker, voice_clip = _speaker.chat_voice(voice, voice_token, text)
+        speaker, voice_clip = _speaker.chat_voice(voice, voice_token, said)
 
     if CHAT_MODE == "podman-exec":
         # In statussite mode the status site does this, where it writes the row.
+        text = said
         secret_note = ""
         if (net := _secret_net()) is not None:
             text = net.clean(text)
@@ -5558,6 +5583,8 @@ async def _chat_post(
             user_row["client_id"] = client_id
         if voice:
             user_row["input"] = "voice"
+        if note is not None:
+            user_row["note"] = note or True
         if speaker:
             user_row["speaker"] = speaker
         if voice_clip:
@@ -5571,7 +5598,7 @@ async def _chat_post(
         _chat_podman_append(user_row)
         _start_podman_turn(_podman_prompt(text, attach_meta, voice=voice, speaker=speaker,
                                           reply=rmeta, about=about, spoken_over=_SPOKEN_OVER.get(),
-                                          secret_note=secret_note),
+                                          secret_note=secret_note, note=note),
                            user_row["id"])
         # Accepted: replies (and live drafts) arrive on /api/chat/stream
         # and GET /api/chat. Never hold this POST open for the turn.
@@ -5611,6 +5638,8 @@ async def _chat_post(
         payload["client_id"] = client_id
     if voice:
         payload["input"] = "voice"
+    if note is not None:
+        payload["note"] = True           # the text goes as it came: a status site from before this shows "Note: …"
     if speaker:
         payload["speaker"] = speaker
     if voice_clip:

@@ -1161,6 +1161,11 @@ export function vadStep(prev, db, frameMs, {playing = false, flat = null,
 //            reply must not approve anything on its own)
 //   "drop" — noise / filler, nothing to show
 const FILLER = new Set(["uh", "um", "umm", "uhm", "hm", "hmm", "mm", "mhm", "ah", "eh", "er", "oh", "huh"]);
+// Left by holding the circle in the phone app (``row.note``: true, or what the app says about it) → in front of who said it.
+export function noteLabel(note) {
+  return !note ? "" : typeof note === "string" ? `note, ${note} · ` : "note · ";
+}
+
 // Speaker-ID verdict on a voice row (``row.speaker``, set server-side) →
 // the chip next to the time. None (ID off / old rows) → plain "voice".
 // ``phone``: whose phone it was said on, on a call. Nobody checked the voice

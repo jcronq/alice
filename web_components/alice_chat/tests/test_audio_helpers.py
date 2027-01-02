@@ -55,6 +55,7 @@ console.log(JSON.stringify({
   tapUnknown: ux.convNeedsTap({speaker: "unknown"}), tapShort: ux.convNeedsTap({speaker: "short"}),
   tapKnown: ux.convNeedsTap({speaker: "katie"}), tapOff: ux.convNeedsTap(null),
   multi: ux.speakerLabel("multiple"),
+  note: [undefined, true, "said Tue Dec 30, 14:05"].map(ux.noteLabel),
   call: [null, "short", "katie", "unknown", "probably:katie"].map(s => ux.speakerLabel(s, "Jason").text),
   tapMultiKnown: ux.convNeedsTap({speaker: "multiple", all_known: true}),
   tapMultiStranger: ux.convNeedsTap({speaker: "multiple", all_known: false}),
@@ -68,6 +69,7 @@ def test_speaker_chip_and_conversation_hold(tmp_path):
     out = json.loads(subprocess.run(["node", str(js)], capture_output=True, text=True,
                                     check=True, timeout=30).stdout)
     assert out["katie"] == {"text": "Katie (voice)", "kind": "known"}
+    assert out["note"] == ["", "note · ", "note, said Tue Dec 30, 14:05 · "]
     assert out["unknown"]["text"] == "unrecognized voice"
     assert out["short"]["kind"] == "short"
     assert out["none"] == {"text": "voice", "kind": ""}
