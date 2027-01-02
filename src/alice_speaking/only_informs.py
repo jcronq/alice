@@ -59,8 +59,13 @@ _COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
 _IN_WORDS = re.compile(r"\b(?:status-(?:chat|reply)|notify)\s", re.I)
 _CHAT_FILES = re.compile(r"/\.chat[\w-]*\.jsonl$|/status/threads/[^/]+\.jsonl$")
 
-#: The end of a record: ``TELL robin [soon]: The boats are counted.``
-_TELL = re.compile(r"^[ \t>*_-]*TELL[ \t]+(?P<to>[^\n\[\]]{1,80}?)[ \t]*\[(?P<when>now|soon|later)\][ \t*_]*:[ \t*_]*", re.M | re.I)
+#: The end of a record: ``TELL robin [soon]: The boats are counted.`` Written in capitals it counts without the
+#: brackets, too. Copies left them off a whole evening (2027-01-01), and what they wanted said was said by nobody.
+_TELL = re.compile(
+    r"^[ \t>*_-]*(?:"
+    r"TELL[ \t]+(?P<to>[^\n\[\]]{1,80}?)[ \t]*\[(?P<when>now|soon|later)\]"
+    r"|(?-i:TELL)[ \t]+(?P<to2>[^\n\[\]:]{1,80}?)[ \t,(]+(?P<when2>now|soon|later)\)?"
+    r")[ \t*_]*:[ \t*_]*", re.M | re.I)
 
 
 @dataclass(frozen=True)
@@ -118,7 +123,7 @@ def read(words: str) -> tuple[str, list[Tell]]:
     if not found:
         return words, []
     ends = [m.start() for m in found[1:]] + [len(words)]
-    tells = [Tell(m["to"].strip(" `*_"), text, m["when"].lower())
+    tells = [Tell((m["to"] or m["to2"]).strip(" `*_"), text, (m["when"] or m["when2"]).lower())
              for m, end in zip(found, ends) if (text := words[m.end():end].strip())]
     return words[: found[0].start()].rstrip(), tells
 

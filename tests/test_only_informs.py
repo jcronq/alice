@@ -394,3 +394,15 @@ def test_copies_are_no_secret() -> None:
     talk = load_prompt("speaking.talk", handle="talk-1", name="Robin", again=False)
     for text in (record, talk):
         assert "nobody else knows" not in text and "never mention" not in text and "honestly" in text
+
+
+@pytest.mark.parametrize("line", ["TELL Robin now: The boats are in", "**TELL Robin (now):** The boats are in",
+                                  "TELL Robin [now]: The boats are in", "TELL Robin, now: The boats are in"])
+def test_a_suggestion_counts_without_the_brackets_too(line) -> None:
+    """Copies left them off for a whole evening, and nobody was told anything."""
+    assert only_informs.read(f"Counted.\n\n{line}") == ("Counted.", [Tell("Robin", "The boats are in", "now")])
+
+
+@pytest.mark.parametrize("words", ["Tell Robin now: no", "I will TELL Robin now: no", "TELL Robin: no", "TELL Robin\nnow: no"])
+def test_what_only_looks_like_a_suggestion(words) -> None:
+    assert only_informs.read(words) == (words, [])
