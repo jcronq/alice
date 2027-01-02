@@ -97,6 +97,7 @@ class AddressBook:
     def __init__(self, principals: Iterable[PrincipalRecord]) -> None:
         self._by_id: dict[str, PrincipalRecord] = {}
         self._native_index: dict[tuple[str, str], str] = {}
+        self._also: dict[str, str] = {}          # a name from before → id
         for record in principals:
             self._add(record)
 
@@ -130,7 +131,18 @@ class AddressBook:
         for record in self._by_id.values():
             if record.id.lower() == lowered or record.display_name.lower() == lowered:
                 return record
-        return None
+        return self._by_id.get(self._also.get(lowered, ""))
+
+    def goes_by(self, name: str, called: str) -> None:
+        """``name`` (an id or display name) is addressed as ``called``, and still found as before."""
+        record = self.lookup_by_id(name)
+        if record is None or record.display_name == called:
+            return
+        if self.lookup_by_id(called) not in (None, record):
+            log.warning("personae.yml: user.called is the name of somebody else in the address book, so it isn't used there")
+            return
+        self._also[record.display_name.lower()] = record.id
+        record.display_name = called
 
     def lookup_by_native(
         self, transport: str, native_id: str
@@ -289,12 +301,17 @@ def load(
         if fallback_cli_display_name == "Owner (local CLI)":
             fallback_cli_display_name = f"{personae.user.name} (CLI)"
 
+    def theirs(book: AddressBook) -> AddressBook:
+        if personae is not None and personae.user.called:
+            book.goes_by(personae.user.name, personae.user.called)
+        return book
+
     if yaml_path is not None and yaml_path.is_file():
         try:
             data = yaml.safe_load(yaml_path.read_text()) or {}
         except yaml.YAMLError as exc:
             raise ValueError(f"{yaml_path}: invalid YAML: {exc}") from exc
-        return _from_dict(data, source=str(yaml_path))
+        return theirs(_from_dict(data, source=str(yaml_path)))
 
     log.warning(
         "principals.yaml not found at %s; synthesizing from ALLOWED_SENDERS "
@@ -303,12 +320,12 @@ def load(
         yaml_path,
         fallback_cli_uid,
     )
-    return _synth(
+    return theirs(_synth(
         fallback_signal_senders or {},
         fallback_cli_uid,
         fallback_cli_principal_id,
         fallback_cli_display_name,
-    )
+    ))
 
 
 def _from_dict(data: dict, *, source: str) -> AddressBook:

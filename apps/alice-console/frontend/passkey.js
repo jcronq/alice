@@ -85,6 +85,11 @@
   const fresh = (signal) => prove("/api/account/fresh", signal);
 
   async function prove(at, signal) {
+    return post(`${at}/verify`, await answer(at, signal), signal);
+  }
+
+  // The answer alone, for a request that takes it along with what it is for.
+  async function answer(at = "/api/account/fresh", signal) {
     const o = await post(`${at}/options`, undefined, signal);
     const publicKey = {
       ...o,
@@ -92,7 +97,7 @@
       allowCredentials: (o.allowCredentials || []).map((c) => ({ ...c, id: b64uToBuf(c.id) })),
     };
     const cred = await navigator.credentials.get(signal ? { publicKey, signal } : { publicKey });
-    return post(`${at}/verify`, credToJSON(cred), signal);
+    return credToJSON(cred);
   }
 
   window.alicePasskey = {
@@ -101,5 +106,6 @@
     setup,
     login,
     fresh,
+    answer,
   };
 })();

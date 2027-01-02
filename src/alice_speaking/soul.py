@@ -57,6 +57,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
+from core.config.personae import goes_by
 from prompts import load as load_prompt
 
 from .retrieval import cue_query
@@ -471,7 +472,7 @@ def refuse_edit(
         owner = _owner(ctx)
         if owner is not None and owner.id == audience.person:
             return ""
-    name = getattr(getattr(getattr(ctx, "_personae", None), "user", None), "name", "")
+    name = goes_by(getattr(ctx, "_personae", None))
     mine = f"only {own} can be changed" if own else "no soul page can be changed"
     return (
         f"Blocked: in this turn {mine}. Other soul pages can be changed when "

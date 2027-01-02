@@ -30,8 +30,11 @@ agent:
       - "One task, one reply."
 
 user:
-  # Replace with your name (or how you want Alice to address you).
+  # Replace with your name. If the address book (config/principals.yaml) lists
+  # you, it must be your id or display name there.
   name: Friend
+  # What Alice calls you, if not that. The app writes it (Profile & sign-in).
+  # called: Fred
   # pronouns: he/him
   # addressing: "first name"     # "first name" | "last name" | "nickname" | "honorific"
   # honorific: null              # only used when addressing == "honorific"

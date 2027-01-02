@@ -13,6 +13,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable, Iterable, Optional
 
+from core.config.personae import goes_by
 from core.send_log import MARK
 
 from ..call_answer import SAID
@@ -141,6 +142,9 @@ class PrivacyGuard:
 
     def _owner_name(self) -> str:
         return str(getattr(getattr(getattr(self._d, "_personae", None), "user", None), "name", "") or "")
+
+    def _owner_goes_by(self) -> str:
+        return goes_by(getattr(self._d, "_personae", None))
 
     def _agent_name(self) -> str:
         return str(getattr(getattr(getattr(self._d, "_personae", None), "agent", None), "name", "") or "") or "Alice"
@@ -310,7 +314,7 @@ class PrivacyGuard:
         try:
             owner = self._owner_id()
             people: dict[str, Optional[bool]] = {}
-            names = {self._agent_name(), self._owner_name()}
+            names = {self._agent_name(), self._owner_name(), self._owner_goes_by()}
             book, agents = self._d.address_book.all_principals(), {str(getattr(self._d.cfg, "a2a_principal", None) or "a2a")}
             for person in book:
                 if person.channels and all(c.transport == "a2a" for c in person.channels) and not person.acts_on_behalf_of:
@@ -320,7 +324,7 @@ class PrivacyGuard:
                 for c in person.channels:
                     people[c.address] = own if people.get(c.address, own) == own else None
             # His own socket and the viewer log his name instead of an address.
-            for name in {owner, self._owner_name(), self._owner_name().lower()} - {""}:
+            for name in {owner, *(n for x in (self._owner_name(), self._owner_goes_by()) for n in (x, x.lower()))} - {""}:
                 people.setdefault(name, True)
             folder = getattr(getattr(self._d, "turn_runner", None), "chat_status_dir", None)
             logs = [(folder / ".chat.jsonl", True)] + [
@@ -417,7 +421,7 @@ class PrivacyGuard:
             # Staged as ``<32 hex digits>-name``.
             files=tuple(re.sub(r"^[0-9a-f]{32}-", "", os.path.basename(f)) for f in new),
             agent=self._agent_name(),
-            owner=self._owner_name() or "the owner",
+            owner=self._owner_goes_by() or "the owner",
             to_owner=reader.name if reader.scope == HOUSEHOLD else "",
             ask_file=bool(new) and reader.scope == GROUPS and not self._from_an_owner(),
         )
@@ -503,7 +507,7 @@ class PrivacyGuard:
         if source == sources.CONFIDENCE:
             # Not even the category: that could tell him who it was.
             notice.text = f"{head} It holds something I was told in confidence, so the text stays with me."
-            aside = f"\nDon't tell {self._owner_name() or 'the owner'} what it was, or who told you."
+            aside = f"\nDon't tell {self._owner_goes_by() or 'the owner'} what it was, or who told you."
         elif source == sources.UNKNOWN:
             # How often this happens: count these events, next to privacy_stopped.
             self._log("privacy_source_unknown", f"{channel.transport}:{channel.address}", category)
@@ -526,7 +530,7 @@ class PrivacyGuard:
                     notice.message = ""
         shown = notice.text
         there = await self.notices.tell(notice)
-        return (f"{self._owner_name() or 'The owner'} {'has got' if there else 'will get, as soon as Signal takes it,'} "
+        return (f"{self._owner_goes_by() or 'The owner'} {'has got' if there else 'will get, as soon as Signal takes it,'} "
                 f"this notice:\n«{shown}»" + ("" if text in shown else f"\nThe text (not in the notice): {text}{aside}"))
 
     def take_news(self) -> str:
@@ -576,7 +580,7 @@ class PrivacyGuard:
             if not notice.releasable:
                 return await self._say("That one can't go out: I couldn't show you all of it.")
             channel = ChannelRef(notice.transport, notice.address, durable=True)
-            label, owner = self._reader(channel).label, self._owner_name() or "The owner"
+            label, owner = self._reader(channel).label, self._owner_goes_by() or "The owner"
             if self._moved_on(notice):
                 self.notices.close(notice)
                 self._ask_her_anew(label, owner)

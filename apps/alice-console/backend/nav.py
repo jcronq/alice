@@ -840,10 +840,13 @@ def build_router(require_session: Callable, alice_mind: Path, status_site_url: s
 
     @r.get("/about-me")
     async def about_me(s: dict = Depends(require_session)) -> dict:
-        user = s.get("u", "jason")
-        if not SLUG_RE.match(user):
+        # She files it under a name of theirs; after a new sign-in name that may still be the old one.
+        names = [n for n in s.get("names") or [s.get("u", "jason")] if SLUG_RE.match(n)]
+        if not names:
             raise HTTPException(400, "bad user")
-        path = alice_mind / "cortex-memory/people" / f"{user}.md"
+        people = alice_mind / "cortex-memory/people"
+        user = next((n for n in names if (people / f"{n}.md").is_file()), names[-1])
+        path = people / f"{user}.md"
         if not path.is_file():
             return {"exists": False, "path": f"cortex-memory/people/{user}.md"}
         fm, body = _split_frontmatter(path.read_text())

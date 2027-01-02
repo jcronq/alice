@@ -9,7 +9,7 @@ iOS 16.4+ supports for home-screen apps. Pieces:
   ``~/.config/alice-console-experimental/``. Same layout as passkeys/avatars,
   so each host is its own push origin; nothing is shared or committed.
 * **Subscriptions** — ``<auth dir>/push-subscriptions.json`` (mode 600):
-  ``{id, user, endpoint, keys{p256dh,auth}, label, created, last_ok}`` per
+  ``{id, user (their principal id), endpoint, keys{p256dh,auth}, label, created, last_ok}`` per
   device. A user only sees / deletes their own. 404/410 from the push
   service prunes the entry.
 * **Presence** — every open console page posts ``visible`` on
@@ -230,6 +230,16 @@ class SubscriptionStore:
             doc["subscriptions"] = keep
             self._save(doc)
             return True
+
+    def rename(self, old: str, new: str) -> None:
+        """Subscriptions from when they were kept under the sign-in name."""
+        with self._lock:
+            doc = self._load()
+            theirs = [s for s in doc["subscriptions"] if s.get("user") == old]
+            for s in theirs:
+                s["user"] = new
+            if theirs:
+                self._save(doc)
 
     def keep_only(self, user: str, endpoint: str) -> None:
         """Every other device of this user is signed out."""
@@ -596,7 +606,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path, sender: Sender | N
 
     def primary(user: str) -> bool:
         """``push_recent_rows`` reads the primary owner's chat: nobody else gets alerts from it."""
-        p = m._principal_for_username(user)
+        p = m._principals_map().get(user)
         return p is not None and p.primary
 
     notifier = Notifier(store=store, presence=presence, sender=sender or webpush_sender, vapid=vapid, theirs=primary)
@@ -622,7 +632,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path, sender: Sender | N
         return {"public_key": vapid()["public_key"]}
 
     def _user(s: dict[str, Any]) -> str:
-        return str(s.get("u") or "")
+        return m._session_principal(s).id
 
     @app.get("/api/push/subscriptions")
     async def subs_list(s: dict[str, Any] = Depends(require_session)) -> dict[str, Any]:

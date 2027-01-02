@@ -432,7 +432,8 @@ def _session_payload(cookie: str | None) -> dict[str, Any] | None:
 
     The unverified body only picks *whose* key to check: the MAC must
     verify with that principal's own ``session_key`` and the signed
-    ``u`` must be that principal's login username. A cookie with no
+    ``u`` must be that principal's login username, today's or an earlier
+    one: a new name signs nobody out, a new key does. A cookie with no
     ``p`` claim (every cookie minted before multi-user) is checked only
     against the primary's ``auth.json``, exactly as before."""
     if not cookie or not isinstance(cookie, str):
@@ -451,7 +452,11 @@ def _session_payload(cookie: str | None) -> dict[str, Any] | None:
             return None
         auth = _load_auth_for(p)
         payload = _verify_session(_b64d(auth["session_key"]), cookie)
-        if payload is None or payload.get("u") != auth.get("username") or _ended.is_ended(AUTH_FILE, payload):
+        names = _principals.names_of(auth)
+        if payload is None or payload.get("u") not in names:
+            return None
+        payload["u"], payload["names"] = names[-1], names
+        if _ended.is_ended(AUTH_FILE, payload):
             return None
         payload["p"], payload["role"] = p.id, p.role
         return payload
@@ -3476,7 +3481,7 @@ async def logout(
     resp = JSONResponse({"ok": True})
     if s is not None:
         if endpoint := await _push.endpoint_in(request):
-            app.state.push.store.delete_endpoint(str(s.get("u") or ""), endpoint)
+            app.state.push.store.delete_endpoint(s["p"], endpoint)
         try:
             _ended.end(AUTH_FILE, s, SESSION_TTL_SECONDS)
         except OSError as e:     # the browser forgets it all the same
@@ -3507,7 +3512,7 @@ async def me(request: Request, session: dict[str, Any] = Depends(require_session
         "chat_trace": CHAT_TRACE and p.is_owner,
         # The status site keeps reactions on the default thread only.
         "chat_react": CHAT_MODE != "podman-exec" and not p.chat_thread,
-        "avatar_version": _avatar.avatar_version(_sys_ic.modules[__name__], session["u"]),
+        "avatar_version": _avatar.avatar_version(_sys_ic.modules[__name__], p.id),
     }
 
 
@@ -6798,6 +6803,11 @@ async def push_recent_rows() -> list[dict[str, Any]]:
 from . import push as _push  # noqa: E402
 
 _PUSH = _push.register(app, _sys_ic.modules[__name__], FRONTEND_DIR)
+
+# The name they sign in with, and what Alice calls them.
+from . import own_name as _own_name  # noqa: E402
+
+_own_name.register(app, _sys_ic.modules[__name__])
 
 # ---------- voice mode (backend/voice.py) ----------
 #

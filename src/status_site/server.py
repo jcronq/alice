@@ -6986,6 +6986,7 @@ class Handler(BaseHTTPRequestHandler):
         self._get(head=True)
 
     def do_POST(self) -> None:
+        _owner.refresh()
         route = urlsplit(self.path).path
         # Phase 4 — simple-shape send endpoint for the shared
         # ``<alice-chat>`` component. Key rides in ``?k=<key>`` (the
@@ -7113,7 +7114,7 @@ def main() -> None:
     if dropped:
         print(f"status_site: dropped root -> uid={dropped[0]} gid={dropped[1]}", flush=True)
     cfg = Config.from_env()
-    _owner.apply(globals())
+    _owner.apply(globals(), cfg.settings_dir)
     srv = make_server(cfg)
     # Slice-2: rename ``item-history/`` and ``threads/`` files that
     # were written under the pre-fix ``title_slug`` algorithm (which

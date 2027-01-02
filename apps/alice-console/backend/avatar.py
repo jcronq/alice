@@ -1,6 +1,6 @@
 """Profile picture for the top-bar avatar (Account tab → Profile picture).
 
-Stored per user as ``<auth dir>/avatars/<user>.webp`` — the console's
+Stored per user as ``<auth dir>/avatars/<principal id>.webp`` — the console's
 per-host data dir (aimax1 ``~/.config/alice-console``, Bazzite
 ``~/.config/alice-console-experimental``), never the deployed tree. Each
 host keeps its own picture; nothing syncs them.
@@ -361,7 +361,7 @@ def register(app: FastAPI, m: ModuleType) -> None:
 
     @app.get("/api/account/avatar")
     async def get_avatar(request: Request, s: dict[str, Any] = Depends(require_session)) -> Response:
-        p = avatar_path(m, s["u"])
+        p = avatar_path(m, m._session_principal(s).id)
         try:
             data = p.read_bytes()
         except OSError:
@@ -380,7 +380,7 @@ def register(app: FastAPI, m: ModuleType) -> None:
             webp = await run_in_threadpool(process_image, data, file.content_type or "", file.filename or "")
         except ValueError as e:
             raise _http(e)
-        return _saved(s["u"], webp)
+        return _saved(m._session_principal(s).id, webp)
 
     @app.post("/api/account/avatar/preview")
     async def preview_avatar(file: UploadFile, s: dict[str, Any] = Depends(require_session)) -> JSONResponse:
@@ -390,11 +390,11 @@ def register(app: FastAPI, m: ModuleType) -> None:
                 make_preview, data, file.content_type or "", file.filename or "")
         except ValueError as e:
             raise _http(e)
-        return JSONResponse({"ok": True, "token": PENDING.put(s["u"], prev, media), "width": w, "height": h})
+        return JSONResponse({"ok": True, "token": PENDING.put(m._session_principal(s).id, prev, media), "width": w, "height": h})
 
     @app.get("/api/account/avatar/preview/{token}")
     async def get_preview(token: str, s: dict[str, Any] = Depends(require_session)) -> Response:
-        got = PENDING.get(s["u"], token)
+        got = PENDING.get(m._session_principal(s).id, token)
         if not got:
             raise HTTPException(status_code=404, detail="Preview expired — pick the picture again.")
         return Response(got[0], media_type=got[1], headers={"Cache-Control": "private, no-store"})
@@ -403,7 +403,7 @@ def register(app: FastAPI, m: ModuleType) -> None:
     async def save_avatar(body: dict[str, Any] = Body(...),
                           s: dict[str, Any] = Depends(require_session)) -> JSONResponse:
         tok = body.get("token") if isinstance(body.get("token"), str) else ""
-        got = PENDING.get(s["u"], tok)
+        got = PENDING.get(m._session_principal(s).id, tok)
         if not got:
             raise HTTPException(status_code=410, detail="Preview expired — pick the picture again.")
         try:
@@ -411,10 +411,10 @@ def register(app: FastAPI, m: ModuleType) -> None:
         except ValueError as e:
             raise _http(e)
         webp = await run_in_threadpool(crop_to_avatar, got[0], crop)
-        PENDING.pop(s["u"], tok)
-        return _saved(s["u"], webp)
+        PENDING.pop(m._session_principal(s).id, tok)
+        return _saved(m._session_principal(s).id, webp)
 
     @app.post("/api/account/avatar/delete")
     async def delete_avatar(s: dict[str, Any] = Depends(require_session)) -> JSONResponse:
-        avatar_path(m, s["u"]).unlink(missing_ok=True)
+        avatar_path(m, m._session_principal(s).id).unlink(missing_ok=True)
         return JSONResponse({"ok": True, "avatar_version": None})

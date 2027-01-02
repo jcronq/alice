@@ -23,7 +23,11 @@ household emails, so it lives on the host and never in the repo
 * Everyone else: ``users/<id>/auth.json`` + ``users/<id>/passkeys.json``
   (mode 600, created by ``scripts/add_principal.py``), login username =
   the id, chat thread = the id.
-* No file: legacy single user (the primary from ``auth.json``), owner.
+* No file: a single user, the owner. Their id is ``id`` in ``auth.json``, written with the first
+  sign-in and never changed again; before there was one it was the sign-in name, and still is where
+  nobody has changed that (:func:`primary_id`).
+* What is kept for a person is kept under their id, never under the name they sign in with
+  (``username`` in ``auth.json``), which the primary can change (own_name.py).
   A broken file **fails safe**: logged, and only the primary can sign in.
 
 Roles: ``owner`` reaches everything. ``household`` is deny-by-default:
@@ -90,18 +94,37 @@ def passkeys_path(auth_file: Path, p: Principal) -> Path:
     return auth_file.parent / "users" / p.id / "passkeys.json"
 
 
-def _primary_username(auth_file: Path) -> str:
+def primary_auth(auth_file: Path) -> dict[str, Any]:
     try:
-        u = json.loads(auth_file.read_text()).get("username")
+        doc = json.loads(auth_file.read_text())
     except (OSError, ValueError):
-        u = None
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _primary_username(auth_file: Path) -> str:
+    u = primary_auth(auth_file).get("username")
     return u if isinstance(u, str) and u else "owner"
 
 
-def _legacy(auth_file: Path) -> dict[str, Principal]:
+def primary_id(auth_file: Path) -> str:
+    """The owner's id where no principals.yaml says it."""
+    pid = primary_auth(auth_file).get("id")
+    if isinstance(pid, str) and ID_RE.match(pid):
+        return pid
     u = _primary_username(auth_file)
-    pid = u if ID_RE.match(u) else "owner"
-    return {pid: Principal(pid, "owner", u.capitalize(), True)}
+    return u if ID_RE.match(u) else "owner"
+
+
+def names_of(auth: dict[str, Any]) -> list[str]:
+    """Every name somebody has signed in with, the first one first, today's last."""
+    earlier = auth.get("earlier_names")
+    return [*(n for n in (earlier if isinstance(earlier, list) else ()) if isinstance(n, str) and n), str(auth.get("username") or "")]
+
+
+def _legacy(auth_file: Path) -> dict[str, Principal]:
+    pid = primary_id(auth_file)
+    return {pid: Principal(pid, "owner", _primary_username(auth_file).capitalize(), True)}
 
 
 def parse(text: str, primary_username: str) -> dict[str, Principal]:

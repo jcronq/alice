@@ -751,7 +751,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         auth["session_key"] = m._b64e(secrets.token_bytes(32))
         auth["password_changed"] = _now_iso()
         write_private_json(m._auth_file_for(p), auth)
-        app.state.push.store.keep_only(str(_s.get("u") or ""), str(body.get("endpoint") or ""))
+        app.state.push.store.keep_only(p.id, str(body.get("endpoint") or ""))
         resp = JSONResponse({"ok": True})
         m._issue_session(request, resp, auth, p, auth_at=time.time())
         return resp
@@ -768,7 +768,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         auth["session_key"] = m._b64e(secrets.token_bytes(32))
         auth["sessions_revoked"] = _now_iso()
         write_private_json(m._auth_file_for(p), auth)
-        app.state.push.store.keep_only(str(_s.get("u") or ""), await endpoint_in(request))
+        app.state.push.store.keep_only(p.id, await endpoint_in(request))
         resp = JSONResponse({"ok": True})
         m._issue_session(request, resp, auth, p, auth_at=_s.get("at"))
         return resp
@@ -891,15 +891,16 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
     # ---- passkey login (public, rate-limited) ----
 
     async def accept_passkey(
-        request: Request, ip: str, pool: _Challenges, kind: str, only: str | None = None
+        request: Request, ip: str, pool: _Challenges, kind: str, only: str | None = None, cred: Any = None
     ) -> tuple[Any, str]:
         """Check the answer to a challenge from ``pool``: whose passkey it is,
-        and the address it is for. ``only``: nobody else's will do."""
+        and the address it is for. ``only``: nobody else's will do. ``cred``: the
+        answer, if it isn't the whole request."""
         wa = _webauthn()
         from webauthn.helpers import base64url_to_bytes  # noqa: PLC0415
 
         rp_id, origin = passkey_rp(request)
-        cred = await request.json()
+        cred = await request.json() if cred is None else cred
         if not isinstance(cred, dict):
             raise HTTPException(status_code=400, detail="credential required")
         challenge = _challenge_of(cred)
@@ -994,6 +995,25 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path) -> None:
         p = m._session_principal(s)
         await accept_passkey(request, ip, CHALLENGES.register, f"fresh:{p.id}", only=p.id)
         return renewed(request, p)
+
+    async def prove(request: Request, p: Any, body: dict[str, Any]) -> None:
+        """That it is ``p`` who asks, now: ``current``, their password, or ``passkey``, the answer to
+        /api/account/fresh/options. Raises if it isn't."""
+        ip = LIMITER.guard(request, global_cap=False)
+        if body.get("passkey") is not None:
+            await accept_passkey(request, ip, CHALLENGES.register, f"fresh:{p.id}", only=p.id, cred=body["passkey"])
+            return
+        if m.passkey_only():
+            raise HTTPException(status_code=403, detail="Passwords are switched off here. Use your passkey.")
+        key = guard_principal(p.id)
+        if not m._password_ok(m._load_auth_for(p), str(body.get("current") or "")):
+            LIMITER.fail(ip, global_cap=False)
+            PRINCIPAL_LIMITER.fail(key, global_cap=False)
+            raise HTTPException(status_code=403, detail="That isn't your password.")
+        LIMITER.success(ip)
+        PRINCIPAL_LIMITER.success(key)
+
+    app.state.prove = prove
 
     @app.post("/api/account/fresh/password")
     async def fresh_password(request: Request, s: dict[str, Any] = Depends(require_session)) -> Response:

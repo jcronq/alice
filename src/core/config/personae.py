@@ -26,7 +26,8 @@ short:
         summary: "..."            # optional
         rules: ["...", "..."]     # optional
     user:
-      name: Friend                # required
+      name: Friend                # required; the address book knows them by it
+      called: Fred                # optional; what she calls them, if not that (the app writes it)
       pronouns: he/him            # optional
       addressing: "first name"    # optional
       honorific: null             # optional, used when addressing == honorific
@@ -47,6 +48,7 @@ __all__ = [
     "PersonaeError",
     "UserPersona",
     "from_mapping",
+    "goes_by",
     "load",
     "placeholder",
 ]
@@ -74,12 +76,18 @@ class AgentPersona:
 
 @dataclass(frozen=True)
 class UserPersona:
+    #: Who they are: the address book finds the owner by it. To address them: ``goes_by``.
     name: str
     pronouns: str = ""
     addressing: str = "first name"
     honorific: str = ""
     relationship: str = ""
     about: tuple[str, ...] = ()
+    called: str = ""
+
+    @property
+    def goes_by(self) -> str:
+        return self.called or self.name
 
 
 @dataclass(frozen=True)
@@ -103,7 +111,7 @@ class Personae:
                 "works_for": list(self.agent.works_for),
             },
             "user": {
-                "name": self.user.name,
+                "name": self.user.goes_by,
                 "pronouns": self.user.pronouns,
                 "addressing": self.user.addressing,
                 "honorific": self.user.honorific,
@@ -111,6 +119,12 @@ class Personae:
                 "about": list(self.user.about),
             },
         }
+
+
+def goes_by(personae: Any) -> str:
+    """What to call the user in a text; "" if nobody knows."""
+    user = getattr(personae, "user", None)
+    return str(getattr(user, "called", "") or getattr(user, "name", "") or "")
 
 
 def placeholder() -> Personae:
@@ -191,6 +205,7 @@ def _user_from_dict(data: Mapping[str, Any]) -> UserPersona:
         honorific=_coerce_str(data.get("honorific"), "user.honorific"),
         relationship=_coerce_str(data.get("relationship"), "user.relationship"),
         about=_coerce_string_tuple(data.get("about"), "user.about"),
+        called=" ".join(_coerce_str(data.get("called"), "user.called").split()),
     )
 
 
