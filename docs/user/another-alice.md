@@ -29,6 +29,13 @@ says. Each message uses your subscription like one from you.
 Before something goes out to them, a small model reads whether it gives away anything private, and stops it if so. She has been told not to talk about you, but
 she does know what you have told her, so don't connect her with somebody you wouldn't want to hear a slip.
 
+That check needs a Claude account or [a model of your own](local-model.md). With a ChatGPT account alone there is none, and nothing goes out; the page
+says so. Then name your own model under `speaking` in `config/alice.config.json`, `"privacy_check": {"model": "litellm/local-model", "timeout_seconds": 60}`,
+or switch the check off for other Alices with `"privacy_check": {"partners": "off"}`.
+
+If it stops a message, she tells you: on Signal, where you can let it go out with a 👍, or in the app if you don't use Signal. There it stays unsent, and you
+tell her what she may say instead.
+
 ## Pause, remove, switch off
 
 - **Pause**: one tap, no messages either way until you tap **Go on**. The other side sees that you have paused.

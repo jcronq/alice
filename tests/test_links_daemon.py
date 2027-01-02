@@ -209,6 +209,58 @@ def test_an_owner_whom_only_the_app_reaches_is_told_there(houses):
     houses(what)
 
 
+def test_she_says_why_nothing_goes_out(houses):
+    async def what(ann, ben):
+        with pytest.raises(Exception, match="12001 characters"):
+            await ann.say("x" * 12_001, "Ben's Alice")
+        assert ann.judged == []                     # the privacy check would only say that it couldn't read it
+        await ann.app("switch", on=False)
+        with pytest.raises(Exception, match="switched connections with other households off"):
+            await ann.say("Hello?", "Ben's Alice")
+    houses(what)
+
+
+def test_the_same_short_answer_to_two_questions_arrives_twice(houses):
+    async def what(ann, ben):
+        ben.does = lambda p: [(SEND, {"recipient": "self", "message": "Yes."})]
+        for question in ("Saturday?", "With cake?"):
+            await ann.say(question, "Ben's Alice")
+        await until(lambda: sum("Yes." in p for p in ann.prompts) == 2)
+    houses(what)
+
+
+@pytest.mark.parametrize("signal", [True, False])
+def test_the_owner_hears_of_a_stopped_message_also_without_signal(houses, signal):
+    async def what(ann, ben):
+        if not signal:
+            ann.d.signal_transport = None
+        ann.verdict = "health"
+        with pytest.raises(Exception, match="stopped"):
+            await ann.say("Ann is ill.", "Ben's Alice")
+        if signal:
+            assert not ann.chat.exists()
+            return
+        told = json.loads(ann.chat.read_text())["text"]
+        assert "Ann is ill." in told and "Ben's Alice" in told and "Tell me here" in told and "👍" not in told
+        assert ben.prompts == [] and ann.d.privacy.notices.open_ones() == []
+    houses(what)
+
+
+def test_the_page_says_that_the_check_has_no_model(houses, monkeypatch, tmp_path):
+    from alice_speaking.outbound_privacy import judge
+
+    async def what(ann, ben):
+        monkeypatch.setattr(judge, "_login", lambda: {"CLAUDE_CODE_OAUTH_TOKEN": "x"})
+        assert (await ann.app("view"))["warning"] == ""
+        monkeypatch.setattr(judge, "_login", dict)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        assert "Claude account or a model of your own" in (await ann.app("view"))["warning"]
+        for fine in ({"partners": "off"}, {"model": "litellm/local-model"}):
+            ann.d.cfg.speaking["privacy_check"] = fine
+            assert (await ann.app("view"))["warning"] == ""
+    houses(what)
+
+
 def test_cut_off_with_one_tap(houses):
     async def what(ann, ben):
         pid = (await ben.app("view"))["partners"][0]["id"]
@@ -217,7 +269,8 @@ def test_cut_off_with_one_tap(houses):
             await ann.say("Hello?", "Ben's Alice")
         await ben.app("remove", id=pid)
         assert ben.d.address_book.lookup_by_id("Ann's Alice") is None
-        await until(lambda: ann.d.address_book.lookup_by_id("Ben's Alice") is None)
+        with pytest.raises(Exception, match="they have ended the connection"):        # and not that she knows no such person
+            await ann.say("Hello?", "Ben's Alice")
         assert ben.prompts == [] and refuses(ann.port)
     houses(what)
 

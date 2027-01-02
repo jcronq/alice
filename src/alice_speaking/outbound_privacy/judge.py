@@ -130,6 +130,11 @@ def _login() -> dict[str, str]:
     return {}
 
 
+def has_model(model: str) -> bool:
+    """Is there a login for it? With a ChatGPT account alone there is none, and every check ends without a verdict."""
+    return model.startswith(OWN_MODEL) or bool(_login()) or (pathlib.Path.home() / ".claude/.credentials.json").exists()
+
+
 def options(model: str, system: str, cwd: str) -> Any:
     from claude_agent_sdk import ClaudeAgentOptions
 

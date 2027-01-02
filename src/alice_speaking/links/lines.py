@@ -257,8 +257,8 @@ class Links:
             reader, writer = await asyncio.wait_for(asyncio.open_connection(
                 host, port, ssl=context(code.guest(), server=False, any_server=True), limit=MAX_RECORD), HANDSHAKE_S)
         except (OSError, asyncio.TimeoutError, UnicodeError):
-            raise LinkError(f"Nobody answers at {code.address}. The one who invited you has to forward that port in their router "
-                            "to the computer their Alice runs on.") from None
+            raise LinkError(f"Nobody answers at {code.address}. Either the code has run out (it works for 15 minutes), or the one who "
+                            "invited you still has to forward that port in their router to the computer their Alice runs on.") from None
         try:
             cert = writer.get_extra_info("ssl_object").getpeercert(True) or b""
             if not hmac.compare_digest(mark(cert), code.mark):
@@ -517,8 +517,12 @@ class Links:
     async def send(self, pid: str, text: str, hop: int = 0) -> None:
         """Until they have it. :class:`LinkError` says why not."""
         p = self.store.get(pid)
-        if not self.on or p is None or p.ended:
+        if not self.on:
+            raise LinkError("not sent: the person you work for has switched connections with other households off")
+        if p is None:
             raise LinkError("not sent: there is no connection with them any more")
+        if p.ended:
+            raise LinkError("not sent: they have ended the connection. For a new one, one of the two owners invites the other again")
         if not p.confirmed:
             raise LinkError("not sent: the connection isn't confirmed on both sides yet")
         if p.paused:

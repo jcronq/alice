@@ -1650,8 +1650,11 @@ async def handle_link(ctx: DaemonContext, event: "LinkEvent") -> None:
 
 async def _agent_turn(ctx: DaemonContext, msg: Any, transport: Any, kind: str) -> None:
     """A turn another agent's message starts, over ``transport`` (A2A or a link)."""
+    from .tools.messaging import forget_self_sends
+
     turn_id = uuid.uuid4().hex[:12]
     started = time.time()
+    forget_self_sends()         # the same short answer to the next question is no replay
 
     ctx.events.emit(
         f"{kind}_turn_start",

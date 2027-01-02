@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import datetime
 import hashlib
 import ipaddress
@@ -144,11 +145,20 @@ class Code:
 
     @classmethod
     def read(cls, text: str) -> "Code":
+        """Also out of a whole message: with words around it, and broken into lines on the way."""
         bad = CodeError("That isn't a whole invitation code. Copy all of it, from alice1- to the end.")
-        text = re.sub(r"\s+", "", text or "")
-        if not text.startswith(PREFIX) or len(text) > 500:
-            raise bad
-        raw = text[len(PREFIX):]
+        for start in re.finditer(re.escape(PREFIX), (text or "")[:5000]):
+            raw = ""
+            for part in text[start.end():].split():
+                raw += re.match(r"[A-Za-z0-9_-]*", part)[0]
+                if len(raw) > 500:
+                    break
+                with contextlib.suppress(CodeError):
+                    return cls._read(raw, bad)
+        raise bad
+
+    @classmethod
+    def _read(cls, raw: str, bad: CodeError) -> "Code":
         try:
             body = base64.b64decode(raw + "=" * (-len(raw) % 4), altchars=b"-_", validate=True)
         except (binascii.Error, ValueError):

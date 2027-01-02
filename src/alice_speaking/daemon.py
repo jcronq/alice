@@ -803,6 +803,7 @@ class SpeakingDaemon:
             emit=self.events.emit,
             own_name=self._name_for_others,
             classifier=_link_classifier(cfg),
+            mute=lambda: self.privacy.nothing_to_partners(),
             unfit=(
                 "It needs the harness Claude Code or pi: on Hermes nothing would keep the other side's messages to talking."
                 if self._model_config.speaking.harness == "hermes-agent" else ""
@@ -981,6 +982,7 @@ class SpeakingDaemon:
             self,
             path=cfg.state_dir / "privacy-notices.json",
             send_notice=self._send_privacy_notice,
+            by_signal=lambda: self.signal_transport is not None,
             surface_dir=cfg.mind_dir / "inner" / "surface",
         )
         # Phase 6a of plan 01: outbound dispatch + quiet-queue
@@ -4012,6 +4014,9 @@ class SpeakingDaemon:
         if turn_of is not None and turn_of.partner and channel.transport != "link" and self._told_in_app(channel, text):
             return ""
 
+        if channel.transport == "link":
+            links_rules.fits(text)
+
         forks = getattr(self, "forks", None)
         line = _about_to_say(self, forks.who(channel), text) if forks is not None else None
         try:
@@ -4260,14 +4265,19 @@ class SpeakingDaemon:
         )
 
     async def _send_privacy_notice(self, text: str) -> list[int]:
-        """To the owner's own Signal chat, whatever the hour. Plain code only:
-        it isn't checked, and nothing of it is logged."""
+        """To the owner's own Signal chat, or to the app's where there is no Signal, whatever
+        the hour. Plain code only: it isn't checked, and nothing of it is logged."""
         owner_id = signal_group_module.owner_principal_id(
             self.address_book, self._personae.user.name
         )
         owner = self.address_book.lookup_by_id(owner_id) if owner_id else None
         channel = owner.channel_for("signal") if owner is not None else None
-        if channel is None or self.signal_transport is None:
+        if self.signal_transport is None:
+            from status_site.cli import post_in_thread
+
+            post_in_thread(self.turn_runner.chat_status_dir, "", text, reply=False)
+            return [int(time.time() * 1000)]
+        if channel is None:
             raise RuntimeError("nobody to send the privacy notice to on Signal")
         return await self.signal_transport.send_notice(channel.address, text)
 

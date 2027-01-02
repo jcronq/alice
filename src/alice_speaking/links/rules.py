@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ..other_people import TELL_OWNER
+from .lines import MAX_TEXT, LinkError
 
 _SEND = "mcp__alice__send_message"
 
@@ -23,6 +24,12 @@ def refused(tool: str, given: Any, whom: Callable[[Any], str]) -> str:
     if tool == _SEND and isinstance(given, dict) and not given.get("attachments") and whom(given.get("recipient")) in ("", TELL_OWNER):
         return ""
     return REFUSAL
+
+
+def fits(text: str) -> None:
+    """Asked before the privacy check, which would only say that it couldn't read it."""
+    if len(text) > MAX_TEXT:
+        raise LinkError(f"not sent: {len(text)} characters, and {MAX_TEXT} at most fit. Make it shorter")
 
 
 OWNERS_ONLY = "Blocked: connections with another household are set up only by the person you work for, in the app under Config. Tell them where."

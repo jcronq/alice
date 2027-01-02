@@ -69,7 +69,7 @@
 
   function draw(got) {
     now = got;
-    trouble(got.unfit || "");
+    trouble(got.unfit || got.warning || "");
     const sw = $("#linksSwitch");
     sw.setAttribute("aria-checked", String(got.on));
     sw.disabled = !!got.unfit;

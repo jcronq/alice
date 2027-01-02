@@ -22,7 +22,7 @@ from ..signal_group import owner_principal_id, parse_group_address
 from ..signal_reactions import clean_emoji, plain as plain_emoji
 from ..transports.base import ChannelRef
 from . import rules, sources
-from .judge import MODEL, TIMEOUT_S, Line, NoVerdict, Question, Verdict, judge
+from .judge import MODEL, TIMEOUT_S, Line, NoVerdict, Question, Verdict, judge, has_model
 from .notices import RELEASE_S, Notice, Notices
 
 log = logging.getLogger(__name__)
@@ -101,9 +101,12 @@ class PrivacyGuard:
         send_notice: Callable[[str], Awaitable[list[int]]],
         surface_dir: Optional[pathlib.Path] = None,
         judge: Callable[..., Awaitable[Verdict]] = judge,
+        by_signal: Callable[[], bool] = lambda: True,
     ) -> None:
         self._d = daemon
         self._judge = judge
+        #: Else the notices stand in the app's chat, where no 👍 lets a message go out.
+        self._by_signal = by_signal
         self._surface_dir = surface_dir
         self.notices = Notices(path, send_notice)
         self._stops: dict[str, int] = {}
@@ -140,6 +143,10 @@ class PrivacyGuard:
         if value is False:
             return "off"
         return value if value in ("off", "watch") else "on"
+
+    def nothing_to_partners(self) -> bool:
+        """The check is on for other households' Alices and has no model it could ask: then all of it is held back."""
+        return self.mode(PARTNERS) == "on" and not has_model(str(self._cfg.get("model") or MODEL))
 
     def _owner_name(self) -> str:
         return str(getattr(getattr(getattr(self._d, "_personae", None), "user", None), "name", "") or "")
@@ -521,6 +528,8 @@ class PrivacyGuard:
             notice.text += f"\n\n{text}"
             if not watch and secret:
                 notice.text += "\n\nIt stays unsent: with a credential in it, a 👍 can't release it."
+            elif not watch and not self._by_signal():
+                notice.text += "\n\nIt stays unsent. Tell me here what may be said, and I'll write it anew."
             elif not watch:
                 notice.transport, notice.address, notice.message = channel.transport, channel.address, q.message
                 try:

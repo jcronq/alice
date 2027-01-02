@@ -27,6 +27,8 @@ LINK_CAPS = Capabilities(
     markdown="full", code_blocks=True, images_outbound=False, files_outbound=False, max_message_bytes=MAX_TEXT,
     long_message_strategy="split", typing_indicator=False, reactions=False, interactive=False,
 )
+MUTE = ("Your Alice can't write to them yet: a small model reads each message first, whether it gives away anything private, and that needs "
+        "a Claude account or a model of your own. How to set it: docs/user/another-alice.md.")
 #: So many of their messages may wait for a turn.
 WAITING = 8
 
@@ -43,10 +45,12 @@ class LinkTransport:
 
     def __init__(self, *, path: Path, port: Optional[int], host: str = "0.0.0.0", book: Callable[[], Any] = lambda: None,
                  emit: Callable[..., None] = lambda event, **kw: None, own_name: Callable[[], str] = lambda: "",
-                 classifier: Optional[ContentClassifier] = None, unfit: str = "") -> None:
+                 classifier: Optional[ContentClassifier] = None, unfit: str = "", mute: Callable[[], bool] = lambda: False) -> None:
         self.folder = str(path.parent)
         self._inbox: asyncio.Queue[InboundMessage] = asyncio.Queue(maxsize=WAITING)
         self._book, self._own_name, self._classifier = book, own_name, classifier
+        #: Would the privacy check hold back all she writes?
+        self._mute = mute
         #: Whose message the running turn answers, and how many went before it.
         self._answers: Optional[tuple[str, int]] = None
         try:
@@ -65,10 +69,11 @@ class LinkTransport:
         await self.links.stop()
 
     def _people(self) -> None:
-        """Who is in the address book: the confirmed ones, while this is switched on."""
+        """Who is in the address book: those the owner has said yes to. Whether anything goes to them now, and why not,
+        is for :meth:`Links.send`; she would otherwise say that she doesn't know them."""
         book = self._book()
         if book is not None:
-            book.set_partners(NAME, [(p.id, p.name) for p in self.links.store.partners if p.confirmed] if self.links.on else [])
+            book.set_partners(NAME, [(p.id, p.name) for p in self.links.store.partners if p.mine])
 
     # -- in
 
@@ -164,6 +169,7 @@ class LinkTransport:
             return 500, {"error": f"That couldn't be saved ({type(exc).__name__})."}
         view = links.view()
         view["name"] = view["name"] or self._own_name()
+        view["warning"] = MUTE if view["on"] and self._mute() else ""
         return 200, view
 
 
