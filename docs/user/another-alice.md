@@ -16,7 +16,7 @@ The other home needs nothing. If neither of you can forward a port, it doesn't w
 
 1. Both open the app, **Config → Another Alice**, and switch it on.
 2. The one who can be reached fills in the address and taps **Make an invitation**. Send the code to the other owner. It works once, for 15 minutes.
-3. The other one pastes it under **I have a code** and taps **Connect**.
+3. The other one pastes it under **I have a code** and taps **Connect**. The whole message with the code in it will do.
 4. Both now see the other's name and a number. **Ring each other up and compare the number.** If it is the same, both tap **Yes, that's them**.
 
 Then tell your Alice, for example: "Ask Ben's Alice if they're coming on Saturday."
@@ -57,3 +57,5 @@ services:
   alice:
     ports: ["7879:7879"]
 ```
+
+Then start her anew, `alice-down --rm && alice-up`. The page names the port to forward, and so does the invitation.
