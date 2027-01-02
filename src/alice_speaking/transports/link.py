@@ -27,7 +27,7 @@ LINK_CAPS = Capabilities(
     markdown="full", code_blocks=True, images_outbound=False, files_outbound=False, max_message_bytes=MAX_TEXT,
     long_message_strategy="split", typing_indicator=False, reactions=False, interactive=False,
 )
-MUTE = ("Your Alice can't write to them yet: a small model reads each message first, whether it gives away anything private, and that needs "
+MUTE = ("Nothing can be sent to them yet: a small model reads each message first, whether it gives away anything private, and that needs "
         "a Claude account or a model of your own. How to set it: docs/user/another-alice.md.")
 #: So many of their messages may wait for a turn.
 WAITING = 8
