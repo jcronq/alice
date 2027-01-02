@@ -418,3 +418,20 @@ def test_copies_are_no_secret() -> None:
     talk = load_prompt("speaking.talk", handle="talk-1", name="Robin", again=False)
     for text in (record, talk):
         assert "nobody else knows" not in text and "never mention" not in text and "honestly" in text
+
+
+@pytest.mark.parametrize("words", ["Tell Robin now: the boats are in", "Counted. I'd tell Robin that they are in.",
+                                   "Let Robin know: twelve.", "Robin should hear of it.", "TELL Robin now, the boats are in"])
+def test_what_wasnt_recognised_is_asked_about_and_not_lost(told, words) -> None:
+    t = told()
+    t.words = words
+    asyncio.run(through(t, job()))
+    assert "Should somebody hear of it now?" in t.main[0]
+
+
+@pytest.mark.parametrize("words", ["Counted them.", "Nobody needs to hear about this.", "There is nothing to tell you.", "Tell nobody."])
+def test_a_record_that_speaks_of_nobody_is_only_noted(told, words) -> None:
+    t = told()
+    t.words = words
+    asyncio.run(through(t, job()))
+    assert t.main[0].rstrip().endswith("Answer only: noted.") and "Should somebody" not in t.main[0]
