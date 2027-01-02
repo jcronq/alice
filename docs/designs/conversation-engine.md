@@ -86,8 +86,9 @@ attachment. She can speak before and after it. When she speaks in the middle, it
 - **The wire.** Speech stays as it is. A page or app gets an address and plays the file itself, streamed, in the quality it has,
   told by the engine: `player: load / play / pause / seek / volume`. It reports the position it has really played. It must go through the same audio engine
   as her voice, or its echo isn't cancelled. On a call the engine mixes it into her sound, in telephone quality.
-- **He speaks**, to anybody: the voice detection says so within 0.1 s, before any word (`Ear.talking`). The file pauses, really, never only
-  quieter, book and music alike. It stays paused until he tells her to go on, and resumes exactly where it stopped.
+- **He speaks**, to anybody: the file pauses, really, never only quieter, book and music alike. It stays paused until he tells her to go on, and
+  resumes exactly where it stopped. Until 2026-12-30 the voice detection alone decided that, within 0.1 s; it took four in ten loud noises for him.
+  Now his first word does, and a stop without any word undoes itself (`docs/components/conversation_audio.md`).
 - **The system interrupts** (a call, a spoken notification): the client reports it with the exact position, and its end.
   It stays paused then, too: it goes on only when he says so.
 - **Its own voices aren't him.** A narrator is a voice for the detector. The client's echo cancelling, the learned level and, on a call, the known

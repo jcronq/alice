@@ -513,8 +513,9 @@ function owesAnswer(st) {
 function lookedTwice(clips) { return clips.some(c => (c.pending ? c.cuts >= TM_LOOKS : c.text)); }
 
 // Do these words stop her voice? Her name alone does as well; what he wants he'll say then.
-function stopsHer(st, text) {
-  return tmCutsIn(text, {interrupt: st.interrupt}) || /^(?:hey|alice|hey alice)$/.test(plainWords(text));
+function stopsHer(st, text) { return tmStops(text, st.interrupt); }
+export function tmStops(text, interrupt = TM_INTERRUPTS[0]) {
+  return tmCutsIn(text, {interrupt}) || /^(?:hey|alice|hey alice)$/.test(plainWords(text));
 }
 
 function talking(st) { return st.alice.state === "speaking" || (st.alice.state === "reply_queued" && st.playing); }
@@ -739,8 +740,9 @@ export function tmStep(prev, ev) {
       // Barge-in, tentatively: an onset over Alice ducks her; only words
       // (clip_transcribed → tmConfirms) stop her. Noise restores her volume.
       if (talking(st) && (!st.tentative || (ev.voice && !st.tentative.ducked))) {
-        const ducked = ev.voice !== false && !tmNoisy(st);
-        if (ducked) fx.push({do: "duck", silent: st.interrupt === "voice" || !!ev.sure});
+        // ``unsure``: it may as well be a cough. Then she isn't even quieter before there is a word.
+        const ducked = ev.voice !== false && !ev.unsure && !tmNoisy(st);
+        if (ducked) fx.push({do: "duck", silent: st.interrupt === "voice"});
         const open = openStreams(st.utt)[0];     // it may have begun as a mere sound
         st.tentative = {start: st.tentative ? st.tentative.start : Math.min(at, open ? open.start : at), ducked};
       }

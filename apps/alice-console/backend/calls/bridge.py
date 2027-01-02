@@ -275,10 +275,14 @@ class Bridge:
         if who is None:
             log.warning("calls: turned away a call from someone not on the list (%s)", _tail(ev))
             self._spawn(self._quietly("rejectCall", cid))
-        elif self.call is not None and self.call.ring_back and self.call.who.id == who.id and not self.call.answered:
-            log.info("calls: %s calls again, so she needn't call back", who.id)
-            self.call.over("they_called_again")
-            self._answer(cid, who)
+        elif self.call is not None and self.call.outgoing and self.call.who.id == who.id and not self.call.answered:
+            log.info("calls: %s calls while she is calling them: theirs is taken", who.id)
+            hers = self.call
+            hers.over("they_called_again")
+            # What she wanted to say she says on theirs; that their first call didn't connect they know.
+            hers.instead = self._answer(cid, who, opening="" if hers.ring_back else hers.opening)
+            if hers.page:
+                self._spawn(hers.instead.player.ready(hers.page))
         elif self.call is not None:
             log.info("calls: %s called during another call: busy", who.id)
             self._spawn(self._quietly("rejectCall", cid))
@@ -298,10 +302,11 @@ class Bridge:
             self._library = Library(folders) if folders else None
         return self._library
 
-    def _answer(self, cid: int, who: Caller) -> None:
+    def _answer(self, cid: int, who: Caller, *, opening: str = "") -> Call:
         if (talk := self.talks.get(who.id)) is not None:
             talk.over("on_the_phone")
-        self._start(self._new_call(who, call_id=cid))
+        self._start(call := self._new_call(who, call_id=cid, opening=opening))
+        return call
 
     def tell(self, **msg: Any) -> bool:
         """A word to Alice's daemon. She may be restarting, or from before this:
@@ -662,20 +667,23 @@ class Bridge:
             await say(ok=False, error="unavailable")
             return
         call = self._new_call(who, opening=opening.strip()[:MAX_OPENING])
+        call.page = page
         self._start(call)                      # taken from here on: nobody else gets in between
         if page:
             try:
                 why = await asyncio.wait_for(call.player.ready(page), PAGE_S)
             except asyncio.TimeoutError:
                 why = {"error": "unreadable"}
-            if why:
+            if why and call.instead is None:
                 call.over("no_page")
                 await say(ok=False, error="no_page", why=why["error"], items=why.get("items") or [])
                 return
         log.info("calls: calling %s", who.id)
         error = await self._dial(call)
-        if error is not None:
+        if error is not None and call.instead is None:
             await say(ok=False, error=error)
             return
         await say(ok=True, status="ringing")
-        await say(status="answered" if await call.decided() else "no_answer")
+        while not (answered := await call.decided()) and call.instead is not None:
+            call = call.instead                # they have called meanwhile
+        await say(status="answered" if answered else "no_answer")

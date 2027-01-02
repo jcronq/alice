@@ -1,8 +1,10 @@
 """While she speaks: has the caller begun to?
 
 The recogniser needs a word, and loudness needs 0.3 s. Silero's voice detection
-knows a voice from a noise after about 0.1 s, so this opens the ears that much
-sooner, and with ``interrupt: "voice"`` it is what stops her.
+takes 0.1 s, so this opens the ears that much sooner. It doesn't know a voice from
+every noise: of 320 loud ones about the house (coughs, a dog, a door) it took 133 for
+a voice (scripts/interrupt_eval.py). So by itself it stops her only with ``interrupt:
+"voice"``, and a book only when it lasts (:attr:`Ear.lasting`). Else a word does.
 
 Some of her own voice comes back from a phone on speaker, and that is a voice too.
 How loud it comes back is learned as she talks: what isn't clearly louder is hers.
@@ -35,6 +37,7 @@ PAUSE_S = 0.16               # no voice for so long: they have paused
 EARLY = 3                    # windows: after so many (0.1 s) it is worth getting ready for one
 ECHO_LAG = (3, 16)           # windows from her sound being sent to its coming back: 0.1 to 0.5 s
 HERS_DB = -35.0              # quieter than that nothing of her comes back
+LASTING = (26, 32, 0.8)      # so many of so many windows (1 s), more likely a voice than that: none of those noises
 
 
 def level(x: np.ndarray) -> float:
@@ -65,6 +68,8 @@ class Ear:
         self.talking = False                   # a voice that isn't hers, and no pause since
         self._silent = 0                       # windows without it
         self.careful = False                   # a file is playing: whoever reads it is a voice, too, and never pauses for long
+        self._long: deque[bool] = deque(maxlen=LASTING[1])
+        self.loudest, self.voiced = -120.0, 0  # dB and windows of the last sound that was taken for a voice
         self._since: int | None = None         # windows since the caller's voice; None: they are quiet
 
     def hear(self, x: np.ndarray, hers: float) -> bool:
@@ -87,6 +92,16 @@ class Ear:
     def lately(self) -> bool:
         """Has there been a voice just now, whether or not it has stopped?"""
         return self._since is not None
+
+    @property
+    def lasting(self) -> bool:
+        """A voice for so long that no word is needed to believe it."""
+        return sum(self._long) >= LASTING[0]
+
+    @property
+    def sound(self) -> dict[str, int]:
+        """The last one, for the log."""
+        return {"level_db": round(self.loudest), "voice_ms": self.voiced * 1000 * WINDOW // STT_RATE}
 
     @property
     def paused(self) -> bool:
@@ -113,8 +128,13 @@ class Ear:
         room = float(np.percentile(self._room, 20))
         if her > HERS_DB:
             self._unsure.append(db - her if db > room + 6 else ECHO_DB - 10)
-        if p > VOICE and db > max(her + self._echo + (SURE_MARGIN_DB if self.careful else self._margin), room + ROOM_DB, MIN_DB):
+        near = db > max(her + self._echo + (SURE_MARGIN_DB if self.careful else self._margin), room + ROOM_DB, MIN_DB)
+        self._long.append(near and p > LASTING[2])
+        if p > VOICE and near:
             self._run += 1
+            if self._since is None and self._run == 1:
+                self.loudest, self.voiced = -120.0, 0
+            self.loudest, self.voiced = max(self.loudest, db), self.voiced + 1
             if self.talking or self._run >= IN_A_ROW:
                 self.talking, self._silent = True, 0
             if self._since is not None or self._run >= IN_A_ROW:

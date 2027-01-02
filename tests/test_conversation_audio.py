@@ -24,6 +24,7 @@ from tests.test_console_conversation import Desk, greeted  # noqa: E402
 
 from backend.calls import duo as duo_module, pair, quick  # noqa: E402
 from backend.calls.audio import RATE, CallAudio  # noqa: E402
+from backend.calls.delay import Echo  # noqa: E402
 from backend.calls.session import Call  # noqa: E402
 from backend.conversation import waiting  # noqa: E402
 from backend.playing import player as player_module  # noqa: E402
@@ -818,6 +819,178 @@ def test_if_they_say_something_it_stays_paused(house, hears, no_fillers, media, 
             assert not p.playing and p._held is None
 
     run(go())
+
+
+# ── what isn't speech ──
+
+
+async def listening_to(d, m):
+    c = await desk_with(d, m)
+    p = d.talk().player
+    await ask(d.h, do="play", what="long walk")
+    await until(lambda: p.playing and p._now > RATE)
+    return c, p
+
+
+def stops(caplog):
+    return [json.loads(r.getMessage().partition("stopped ")[2]) for r in caplog.records if r.getMessage().startswith("playing: stopped")]
+
+
+@pytest.mark.parametrize("heard", ["", "yeah"])                # nothing, or what a cough is often taken for
+def test_a_noise_does_not_stop_it(house, hears, no_fillers, media, monkeypatch, caplog, heard):  # noqa: F811
+    caplog.set_level("INFO")
+    if not heard:
+        monkeypatch.setattr(voice._ENGINES["stt"], "words_of", lambda _x: ("", []))
+
+    async def go():
+        async with Desk(house) as d:
+            c, p = await listening_to(d, media)
+            hears(heard)
+            c.say(tone(0.6)[::3].tobytes())
+            at = p._now
+            await until(lambda: d.talk()._ear.lately)            # it was taken for a voice
+            await asyncio.sleep(3)
+            assert p.playing and p._now - at > 2.8 * RATE and d.h.posts == [] and stops(caplog) == []
+            assert any("goes on over a sound" in r.getMessage() for r in caplog.records)
+
+    run(go())
+
+
+@pytest.mark.parametrize("client", ["mixed", "own"])
+def test_a_stop_for_nothing_ends_by_itself(house, hears, no_fillers, media, monkeypatch, caplog, client):  # noqa: F811
+    """A voice that lasts stops it before a word is known. There is none, so it goes on, a little before. The next
+    minute that takes a word."""
+    caplog.set_level("INFO")
+    monkeypatch.setattr(voice._ENGINES["stt"], "words_of", lambda _x: ("", []))
+
+    async def go():
+        async with Desk(house) as d:
+            c = await desk_with(d, media, player=client == "own")
+            if client == "own":
+                FilePlayer(c)
+            p = d.talk().player
+            await ask(d.h, do="play", what="long walk")
+            await until(lambda: p.playing and p._now > 3 * RATE)
+            hears("")
+            c.say(tone(1.5)[::3].tobytes())
+            await until(lambda: not p.playing)
+            at, t = p._at, time.monotonic()
+            assert "goes on by itself" in p.line()
+            await until(lambda: p.playing and p._audio.rolling)
+            assert 1.9 < time.monotonic() - t < 2.8 and p._from == pytest.approx(at - 1.5 * RATE, abs=RATE * 0.3)
+            [why] = stops(caplog)
+            assert why["by"] == "voice" and why["level_db"] > -20 and why["voice_ms"] > 700
+            c.say(tone(1.5)[::3].tobytes())
+            await asyncio.sleep(2)
+            assert p.playing and len(stops(caplog)) == 1 and d.h.posts == []
+
+    run(go())
+
+
+@pytest.mark.parametrize("said,goes_on", [("over there", True), ("stop that", False)])
+def test_words_that_turn_out_to_be_none(house, hears, no_fillers, media, monkeypatch, caplog, said, goes_on):  # noqa: F811
+    """The final pass finds nothing in it. But "stop" was heard twice, and that is enough."""
+    caplog.set_level("INFO")
+
+    async def nothing(*_a):
+        return {"text": "", "noise": True}
+
+    monkeypatch.setattr(voice, "transcribe_file", nothing)
+
+    async def go():
+        async with Desk(house) as d:
+            c, p = await listening_to(d, media)
+            hears(said)
+            c.say(words(said)[::3].tobytes())
+            await until(lambda: not p.playing)
+            assert stops(caplog)[0]["by"] == "words" and said not in caplog.text
+            if goes_on:
+                await until(lambda: p.playing and p._audio.rolling, 6)
+            else:
+                await asyncio.sleep(4)
+                assert not p.playing and p._held is None
+            assert d.h.posts == []
+
+    run(go())
+
+
+@pytest.mark.parametrize("by", ["him", "alice"])
+def test_a_cough_does_not_take_go_on_back(house, hears, no_fillers, media, by):  # noqa: F811
+    async def go():
+        house.reply = ""
+        async with Desk(house) as d:
+            c, p = await listening_to(d, media)
+            talk = d.talk()
+            await say(d, c, hears, "who was that man")
+            await until(lambda: d.h.posts and not p.playing)
+            await until(lambda: d.h.at in talk._ours and not talk._turns.hearing)
+            if by == "him":
+                await say(d, c, hears, "no i said nothing keep playing it")
+                await until(lambda: p.playing)
+                hears("yeah")
+                c.say(tone(0.5)[::3].tobytes())
+            else:
+                hears("yeah")
+                c.say(tone(0.5)[::3].tobytes())
+                await until(lambda: talk._ear.talking)
+                assert (await ask(d.h, do="resume", at=d.h.at))["ok"]
+            await until(lambda: p.playing and p._audio.rolling)
+            await asyncio.sleep(2)
+            assert p.playing and len(d.h.posts) == 1
+
+    run(go())
+
+
+@pytest.mark.parametrize("echo", [True, False])
+def test_what_the_book_says_does_not_stop_it(house, hears, no_fillers, media, monkeypatch, echo):  # noqa: F811
+    monkeypatch.setattr(Echo, "is_all", property(lambda _self: echo))
+
+    async def go():
+        async with Desk(house) as d:
+            c, p = await listening_to(d, media)
+            hears("the road went on")
+            c.say(words("the road went on")[::3].tobytes())
+            await until(lambda: d.talk()._ear.lately)
+            await asyncio.sleep(1.2)
+            assert p.playing == echo
+
+    run(go())
+
+
+def test_an_echo_is_known_by_its_sound():
+    rng = np.random.default_rng(3)
+
+    def voice_like(secs):                                        # noise in syllables
+        n = int(secs * RATE)
+        x = np.fft.irfft(np.fft.rfft(rng.normal(size=n)) * (np.fft.rfftfreq(n, 1 / RATE) < 4000), n)
+        loud = np.repeat(rng.uniform(0, 1, n // 7200 + 1) ** 2, 7200)[:n]
+        return x / x.std() * loud * 4000
+
+    def heard(back, book, secs):
+        e = Echo()
+        for i in range(0, int(secs * RATE) - 683, 683):
+            e.hear(back[i:i + 683].astype("<i2"), book[i:i + 683].astype("<i2"))
+        return e.is_all
+
+    book, him, late = voice_like(4), voice_like(4), int(0.3 * RATE)
+    back = np.concatenate([np.zeros(late), book[:-late]]) / 5 + rng.normal(0, 10, len(book))
+    assert heard(back, book, 4) and heard(back, book, 1.5) and heard(back, book, 1.0) is None
+    assert [heard(x, book, 4) for x in (him, him + back, book * 0)] == [False] * 3
+
+
+@pytest.mark.parametrize("text", [
+    "No, keep going.", "No. I didn't say anything. Go on.", "Did you stop? Keep playing.", "Why did you stop? Go on with the book.",
+    "That was just a noise, keep reading.", "It was the dog. Continue, please.", "Don't stop.", "Turn it back on.", "Press play.",
+    "Yeah, go ahead and keep reading.", "Could you start it back up?", "I wasn't talking to you. Keep playing.",
+    "That was the dog, though. Carry on.", "I said nothing, though, so continue."])
+def test_go_on_after_a_stop_nobody_wanted(text):
+    assert understand(text, near=True) == Wish("resume")
+
+
+@pytest.mark.parametrize("text", ["Did you stop?", "Why did you stop?", "I didn't say anything.", "That was the dog.", "Though I'd rather talk.", "I don't want to go on.",
+                                  "Turn the lights back on", "Start the car again", "Don't stop at the store", "Turn off the light again"])
+def test_that_alone_is_no_go_on(text):
+    assert understand(text, near=True) is None
 
 
 # ── with the quick one in front ──

@@ -626,8 +626,7 @@ def test_what_stops_her_can_be_switched(house, hears, no_fillers, spoken, monkey
         async with house as h:
             line = await ask(h, hears, "tell me about the garden")
             await h.speaks(" ".join(LONG * 2))
-            # In the first second any voice silences her, whatever the setting.
-            await until(lambda: len(answers(spoken)) == 2 and not h.bridge.call._just_begun)
+            await until(lambda: len(answers(spoken)) == 2)
             hears("tuesday")
             stops, n = stopping(monkeypatch, h.bridge.call, line), len(line.heard)
             line.say(tone(1.2))
@@ -779,6 +778,43 @@ def test_agreement_and_noise_do_not_stop_her(house, hears, no_fillers, spoken, s
             assert len(h.posts) == 1 and d.told() == []
 
     run(go())
+
+
+def test_a_noise_is_not_even_heard_in_her_voice(house, hears, no_fillers, spoken, monkeypatch):
+    """From her first word on she gets neither quieter nor silent for what may be a cough."""
+    async def go():
+        async with house as h:
+            line = await ask(h, hears, "tell me about the garden")
+            did = []
+            call = h.bridge.call
+            monkeypatch.setattr(call._audio, "stop", lambda: did.append("stop"))
+            monkeypatch.setattr(audio.CallAudio, "gain", property(lambda a: a._gain, lambda a, g: did.append(g) if g != 1.0 else None))
+            await h.speaks(" ".join(LONG[:2]))
+            await until(lambda: call._speaking)
+            hears("mhm")
+            for _ in range(2):
+                line.say(tone(0.5))
+                await until(lambda: call._ear.talking)
+                await until(lambda: not call._ear.talking)
+                await asyncio.sleep(0.5)
+            await until(lambda: not call._answering)
+            assert did == [] and len(h.posts) == 1
+
+    run(go())
+
+
+def test_a_voice_that_lasts():
+    E = importlib.import_module("backend.calls.ear")
+    loud = (np.sin(np.arange(512) / 9) * 2500).astype("<i2")
+    for says, lasts in (([0.95] * 40, True), ([0.95] * 20 + [0.0] * 20, False), ([0.7] * 40, False)):
+        it = iter([0.0] * 9 + says)
+        ear, out = E.Ear(lambda _x: next(it)), []
+        for i in range(9 + len(says)):
+            ear._window(loud if i > 8 else np.zeros(512, "<i2"), -120)
+            out.append(ear.lasting)
+        assert any(out) == lasts
+        if lasts:
+            assert out.index(True) == 9 + 25 and ear.sound["voice_ms"] >= 26 * 32
 
 
 def test_if_nothing_comes_of_it_she_goes_on(house, hears, no_fillers, spoken, monkeypatch):
@@ -1934,6 +1970,49 @@ def test_a_second_call_is_busy_and_the_first_goes_on(house):
             await h.answered(line)
             assert (await h.request(op="call", to="sam", opening="Hi"))[0] == {"ok": False, "error": "busy"}
             assert h.bridge.call.who.id == "robin" and h.signal.did("startCall") == []
+
+    run(go())
+
+
+@pytest.mark.parametrize("says", ["hello", "", "somebody else"])
+def test_who_calls_while_she_is_calling_them_gets_through(house, hears, no_fillers, spoken, says):
+    """Hers is dropped, and what she wanted to say comes after the hellos. Anybody else is busy as ever."""
+    async def go():
+        async with house as h:
+            h.reply, h.signal.answers = "", False
+            first, r = await h.request(op="call", to="robin", opening=OPENING)
+            assert first["ok"]
+            line = await h.signal.ring(7, number=SAM if says == "somebody else" else ROBIN)
+            if says == "somebody else":
+                await until(lambda: h.signal.did("rejectCall") == [{"callId": 7}])
+                assert h.bridge.call.outgoing and h.signal.did("hangupCall") == []
+                return
+            await until(lambda: h.signal.did("acceptCall") == [{"callId": 7}])
+            assert h.signal.did("rejectCall") == []
+            await until(lambda: h.signal.did("hangupCall") == [{"callId": 900}])
+            assert json.loads(await r.readline()) == {"status": "answered"}      # so she writes nothing instead
+            await h.answered(line)
+            if says:
+                hears(says)
+                line.say(words(says))
+            await until(lambda: len(spoken) == 2)
+            assert [k for _, k, _ in spoken] == ["greeting", "answer"] and spoken[1][2] == OPENING
+            assert h.bridge.call.call_id == 7
+
+    run(go())
+
+
+def test_who_calls_before_her_call_has_rung_gets_through(house, spoken, monkeypatch):
+    monkeypatch.setattr(bridge, "LINE_CHECK_S", (0.4,))
+
+    async def go():
+        async with house as h:
+            asked = asyncio.create_task(h.request(op="call", to="robin", opening=OPENING))
+            await until(lambda: h.bridge.call is not None)
+            await h.signal.ring(7, number=ROBIN)
+            first, r = await asked
+            assert first["ok"] and json.loads(await r.readline()) == {"status": "answered"}
+            assert h.signal.did("startCall") == [] and h.bridge.call.call_id == 7
 
     run(go())
 

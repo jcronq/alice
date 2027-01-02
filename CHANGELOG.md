@@ -148,7 +148,7 @@ write where, under "Another model later".
   chat, it is removed before it reaches her, her notes or a log, and she says so. It
   can't catch everything, so don't send her any. To switch it off: `docs/components/secrets.md`.
 - **Books, music and sounds in a conversation (off).** While you talk with Alice by voice, she can play an
-  audiobook or music from folders you name. It stops when anybody speaks and goes on only when you say "go on",
+  audiobook or music from folders you name. It stops when anybody speaks and then goes on only when you say "go on",
   and it keeps your place on every device. She knows a book only as far as you have heard it. "Pause" gets a word from
   her at once; when she has something to say, the book stops for it and goes on by itself. Short sounds to compare are
   announced, and "next" plays the next one without a wait. How to switch it on:
@@ -215,6 +215,10 @@ write where, under "Another model later".
   and "it's live", "I read it" and "to read". It got about one in four of them wrong.
 - **She stops again when you talk over her.** In conversation mode she often didn't notice an ordinary voice, because of the short
   gaps between syllables, and never did if a sound was already there when she began. A quiet echo of her own still doesn't stop her.
+- **Noises no longer interrupt her or a book.** A cough, a sneeze or a door stopped an audiobook for good and made her quieter or
+  silent for a moment. Now it takes a word. So it takes a good third of a second longer until your voice stops her or it. If a book does stop and nothing was said, it goes on by itself
+  after two seconds, and "No, keep playing" works at once. A television that can be understood still stops it.
+- **Call her while she is calling you, and you get through.** You used to get "busy" from her own call.
 - **One answer to what you say, not two.** In conversation mode a message could be answered a second time after a cough or an "okay",
   or when you went on talking for more than 15 seconds.
 

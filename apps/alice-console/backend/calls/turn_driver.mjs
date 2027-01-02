@@ -13,10 +13,10 @@
 //        long after the last word a finished sentence ends their turn (ms). ``sounds``: her
 //        listening sounds, if they are on: {people, sounds: [{id, kind, ms}]} (listening-sounds.js)
 //   {t: "who", at, speaker}              whose voice their last message was, for the listening sounds
-//   {t: "pcm", at, rate, b64, playing, busy, voice, talking, sure}   int16 mono that ended at ``at``;
+//   {t: "pcm", at, rate, b64, playing, busy, voice, talking, unsure}   int16 mono that ended at ``at``;
 //        ``busy``: part of an answer is still to be said; ``voice``: while she speaks, has a
 //        voice that isn't hers just begun (calls/ear.py)? ``talking``: there is one;
-//        ``sure``: she is silent for it at once, before a word is known
+//        ``unsure``: it may be a noise, so she goes on as she is until there is a word
 //   {t: "partial", at, id, msg}          stream_stt's partial for stream ``id``
 //   {t: "heard", at, id, text}           …transcribed in a pause: how it reads as a whole
 //   {t: "final", at, id, res}            the final transcript of that stream; its voice_token comes
@@ -36,9 +36,13 @@
 // send / stop_tts / duck / unduck / reply / check / cut / go_on / bubble effects, plus
 //   {do: "stream_start", id, samples}    open a stream with the last ``samples``
 //                                        samples received, then all that follow
+//   {do: "speech", id, stop}             somebody really speaks: words that would stop her, in TM_LOOKS looks
+//                                        in a row or in the final transcript. Once per stream. ``stop``: "stop",
+//                                        "wait" or the like is among them; the final pass loses one now and then
 //   {do: "ahead", text}                  they have paused: their message, if that was all
 //   {do: "sound", id} / {do: "sound_stop"}    a listening sound; it isn't speech, nothing waits for it
 //   {do: "stream_final", id} / {do: "stream_cancel", id}
+//   ``agrees`` with a send: only "yeah" or the like, which a cough is taken for, too
 //   ``open`` with a send after hang_up: the sentence breaks off
 //   ``ids`` with a send: the streams it was said in
 import {createInterface} from "node:readline";
@@ -106,6 +110,7 @@ export class CallTurns {
     this.finals = new Map();  // id → capture start, awaiting the final transcript
     this.said = new Map();    // capture start → id, of the streams since the last send
     this.looks = {id: "", text: "", n: 0};   // what was heard last, and how often in a row
+    this.spoke = {id: "", n: 0};             // so many looks in a row had words that stop her
     this.timers = [];
     this.seq = 0;
     this.held = 0;            // samples since the last stream ended (pre-roll)
@@ -146,6 +151,7 @@ export class CallTurns {
       if (e.do === "send") {
         e.ids = (e.starts || []).map(x => this.said.get(x)).filter(Boolean);
         this.said.clear();
+        e.agrees = T.tmAgrees(e.text);
       }
       if (e.do === "arm") this.timers.push(e.at);
       else if (e.do === "finalize") this._close(e.capture_start, "stream_final");
@@ -185,7 +191,7 @@ export class CallTurns {
     this.sounds.frame(this.tm, this.vad, x, ms, {talking: playing || this.busy, noisy: T.tmNoisy(this.tm)});
   }
 
-  _pcm({at, rate, b64, playing, busy, voice, talking, sure}) {
+  _pcm({at, rate, b64, playing, busy, voice, talking, unsure}) {
     this.busy = !!busy;
     if (talking) this.quietSince = null;
     else if (this.voiceSince != null) this.quietSince = at - PAUSE_MS;
@@ -224,7 +230,7 @@ export class CallTurns {
         this.stream = {id: `s${++this.seq}`, start, t0: at - samples / rate * 1000};
         this.fx.push({do: "stream_start", id: this.stream.id, samples});
       }
-      this._dispatch({type: "vad_start", at: start, voice, sure: !!sure});
+      this._dispatch({type: "vad_start", at: start, voice, unsure: !!unsure});
     } else if (event === "end") {
       this._dispatch({type: "vad_end", at: at - st.silenceMs});
     }
@@ -237,9 +243,20 @@ export class CallTurns {
     if (this.sounds) msg = this.sounds.words(msg, this.stream);
     const text = String(msg.text || ""), again = this.looks.id === id && this.looks.text === text;
     this.looks = {id, text, n: again ? this.looks.n + 1 : 1};
+    this._speech(id, T.tmStops(text) ? 1 : 0, text);
     const {start} = this.stream;
     this._dispatch({...T.tmPartialEvent(msg, this.stream), at});
     if (msg.settled) this._ahead(start, text);
+  }
+
+  // ``looks``: so many more that say so; 0: this one doesn't.
+  _speech(id, looks, text) {
+    const had = this.spoke.id === id ? this.spoke.n : 0;
+    if (had >= T.TM_LOOKS) return;
+    this.spoke = {id, n: looks && had + looks};
+    if (this.spoke.n >= T.TM_LOOKS) {
+      this.fx.push({do: "speech", id, stop: text.toLowerCase().split(/[^a-z]+/).some(w => T.TM_STOP_WORDS.has(w))});
+    }
   }
 
   _heard({id, text}) { if (this.stream && this.stream.id === id) this._ahead(this.stream.start, text); }
@@ -265,6 +282,7 @@ export class CallTurns {
     const speechMs = res && res.speech_s != null ? res.speech_s * 1000 : null;
     const noise = !res || !!res.noise || !text || H.transcriptVerdict(text, {speechMs}).action === "drop"
       || (this.tm.gone && !this._wasSaid(id, start, text, speechMs));
+    if (!noise && T.tmStops(text)) this._speech(id, T.TM_LOOKS, text);
     this._dispatch({type: "clip_transcribed", at, capture_start: start, text: noise ? "" : text, noise,
                     speaker: "", confidence: "none", token: (res && res.voice_token) || null});
   }

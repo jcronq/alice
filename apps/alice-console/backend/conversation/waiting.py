@@ -27,7 +27,7 @@ CALLED_S = 10.0              # after "Yes?": so long for what they want
 YES = "Yes?"
 HONEST = "I'm only listening for my name. I don't keep anything else you say."
 #: Of what the turn machine wants, this goes on while she waits: it only opens and closes the ears.
-_EARS = frozenset({"stream_start", "stream_final", "stream_cancel", "unduck"})
+_EARS = frozenset({"stream_start", "stream_final", "stream_cancel", "unduck", "speech"})
 
 
 def after_s(person: str) -> tuple[float, tuple[str, ...]]:
@@ -151,6 +151,11 @@ class Waits(Call):
         matter if the voice can't be told. As ever, nothing of it is written down, and no sound is kept: what
         was heard so far is dropped at once, before anything can go wrong. If it is something else, it stays
         in memory, and :meth:`_do` decides. "Alice, keep that. Next" is something else: she has to hear it."""
+        if e.get("agrees") and self.player.lets_pass(self._asked):
+            self._unsure.clear()
+            self._voice = "short"
+            await self._turns.ask("unsaid", turn=e["turn"])
+            return True
         self.player.they_said(e["turn"])
         wish = self.player.understand(e["text"], "", False) if meant(e["text"]) else None
         if wish is None or wish.more or somebody_else(self._voice, *self._for):

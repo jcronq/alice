@@ -5,12 +5,30 @@ music, a recording, or short sounds one after the other. Why it is built this wa
 
 ## What it does
 
-- **Somebody speaks, to her or to anybody else: it stops.** About 0.2 s after the voice begins, before there is a word. It never just gets quieter for him.
-- **It goes on only when they say so**, where it stopped. Not after a pause, not when her answer is over, not when a phone call that took the sound has ended,
-  not when a broken line is back. If a voice was only a television or a cough, it stays paused too.
+- **Somebody speaks, to her or to anybody else: it stops**, with their first word, about half a second after they begin. It never just gets quieter for him.
+  A cough, a sneeze, a door or a dog doesn't stop it, nor "yeah" or "okay" alone, which a cough is often taken for (as an answer to a question she
+  has just asked they count). Nor does its own sound, coming back from a loudspeaker (`Echo` in `calls/delay.py`). A voice that goes on for a second stops it
+  without a word.
+- **If it stopped and nothing was said after all, it goes on by itself** two seconds later, from a second and a half before.
+- **Once something was said, it goes on only when they say so**, where it stopped. Not after a pause, not when her answer is over, not when a phone call that took
+  the sound has ended, not when a broken line is back. A television whose words can be made out counts as somebody: she can't tell it from a guest.
+- Measured on 2026-12-30, with recorded noises, computer voices and a simulated phone, the same scenes before (any voice for 0.1 s stopped it) and after:
+
+  | | before | now |
+  |---|---|---|
+  | a loud noise near the phone stops the book | 132 of 320, all for good | 22 of 320, 13 of them for good |
+  | …makes her quieter, silent, or cuts her off | 145 of 320 | 24 of 320 |
+  | somebody near the phone stops the book | 105 of 108, after 0.20 s | 105 of 108, after 0.56 s |
+  | somebody 2 m away, quietly | 15 of 108 | 15 of 108 |
+  | its echo, 12 dB below it | 10 of 12 | 2 of 12 |
+  | a television, quiet / louder | 1 of 6 / 4 of 6 | 0 of 6 / 4 of 6 |
+
+  What is left are noises in which the recogniser hears words: mostly sneezes and dogs.
+- **The log says what stopped it**: `playing: stopped {"by": "words", "level_db": -31, "voice_ms": 420, "after_s": 95.2}`. `by` is `words`, `voice` (a second of it, no word
+  known), `her` (she speaks) or `asked`. A sound that was taken for a voice and didn't stop it: `goes on over a sound`. Never a word of what was said.
 - **"Go on", "pause", "go back thirty seconds", "skip ahead a minute", "next chapter", "start the chapter over"** work at once, by rules and without a model
   (`playing/words.py`, English). Up to 15 minutes after it stopped "go on" is enough; later, in another conversation, or while she is answering, it takes
-  "go on with the book"; but within half a minute after it stopped, "go on" is enough whatever she is saying. A voice she knows as somebody else's doesn't count. While she waits for her name: "Alice, go on". Everything else, in any words, goes through Alice and her tool `conversation_audio`.
+  "go on with the book"; "No, I didn't say anything, keep playing" and "Why did you stop? Go on" count as well. But within half a minute after it stopped, "go on" is enough whatever she is saying. A voice she knows as somebody else's doesn't count. While she waits for her name: "Alice, go on". Everything else, in any words, goes through Alice and her tool `conversation_audio`.
 - **The place** is kept per person, on the server, every five seconds. The next conversation, on whatever device, has the last book ready, silent.
 - **"Pause" gets "Paused." from her**, made beforehand and said as soon as the word is over, not when the turn is. "Go on" gets no word: the book is the answer.
   Nothing is said when it stops because somebody talks. One short word that sounds like "pause", "stop", "play" or "go on" ("puzzle") is taken for it while something plays and for 15 s after.
@@ -100,4 +118,4 @@ that calls itself an MP3 is refused. A folder of files is one item (a book in ch
 Mixed in, it is mono at 24 kHz (a call: what Signal leaves of it). Fine for a book; for music a client should play the file itself. A device that can't cancel its echo gets no books or music, because nobody could be heard over them.
 
 Tests: `tests/test_conversation_audio.py`, `tests/test_conversation_audio_tool.py`; pages: `tests/test_read_page_on_call.py`, and with the
-real voice, for the times: `apps/alice-console/scripts/time_page_on_call.py`.
+real voice, for the times: `apps/alice-console/scripts/time_page_on_call.py`. What stops a book, with recorded noises: `apps/alice-console/scripts/interrupt_eval.py`.

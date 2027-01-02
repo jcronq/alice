@@ -31,6 +31,11 @@ HERS = 0.4                   # so much of a chunk she has to be speaking
 FLAT = round(0.5 / PART_S)   # only what changes faster than this counts
 SURE, CLEAR = 0.5, 1.5       # how alike the two must be, and how much more than at any other delay
 AUDIBLE = 0.05               # of the loudest
+ECHO_PARTS = round(1.5 / PART_S)
+ECHO_LEAST = round(0.6 / PART_S)          # less of it says nothing
+ECHO_FROM = round(1.1 / PART_S)           # …with the way there and back
+ECHO_LAGS = (LEAST_LAG, round(0.8 / PART_S))
+ECHO_ALIKE = 0.8
 _NFFT = 1024
 _EDGES = [round(f * _NFFT / RATE) for f in BANDS]
 _WINDOW = np.hanning(FRAME // FRAMES)
@@ -66,6 +71,35 @@ class Clock:
         t = self._n / RATE + min(self._ahead)
         self.late = now - t
         return t
+
+
+class Echo:
+    """Is what comes in only what plays, back from the loudspeaker? The recogniser hears words in it, and too often others
+    than were read, so the sound is compared: how it rises and falls in three bands. Measured over 1.5 s with a voice
+    reading a book (scripts/interrupt_eval.py): 0.82 to 0.97 for an echo 12 dB below it, 0.77 at most for people speaking."""
+
+    def __init__(self) -> None:
+        self._pairs: deque[tuple[np.ndarray, np.ndarray]] = deque(maxlen=ECHO_PARTS + ECHO_LAGS[1])
+
+    def forget(self) -> None:
+        self._pairs.clear()
+
+    def hear(self, back: np.ndarray, played: np.ndarray) -> None:
+        self._pairs.append((Way._bands(back), Way._bands(played)))
+
+    @property
+    def is_all(self) -> "bool | None":
+        """``None``: what plays has only just begun, and it can't be told yet."""
+        if len(self._pairs) < ECHO_FROM:
+            return None
+        back, played = (np.array(x) for x in zip(*self._pairs))
+        flat = lambda a: a - a.mean(axis=0)      # noqa: E731
+        for lag in range(ECHO_LAGS[0], min(ECHO_LAGS[1], len(back) - ECHO_LEAST) + 1):
+            n = min(ECHO_PARTS, len(back) - lag)
+            x, y = flat(back[-n:]), flat(played[len(played) - lag - n:len(played) - lag])
+            if float((x * y).sum()) > ECHO_ALIKE * np.sqrt(float((x * x).sum() * (y * y).sum()) + 1e-9):
+                return True
+        return False
 
 
 class Way:
