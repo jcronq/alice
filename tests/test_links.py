@@ -101,11 +101,18 @@ def test_a_code_says_where_and_who_and_nothing_else(address):
     assert me.pem not in text.encode() and len(text) < 100
 
 
-@pytest.mark.parametrize("spoil", [lambda c: c[:-1], lambda c: c[:30] + ("A" if c[30] != "A" else "B") + c[31:], lambda c: "x" + c,
-                                   lambda c: "", lambda c: "alice1-!!!", lambda c: c + "é", lambda c: "alice1-" + "A" * 600])
+@pytest.mark.parametrize("spoil", [lambda c: c[:-1], lambda c: c[:30] + ("A" if c[30] != "A" else "B") + c[31:],
+                                   lambda c: "", lambda c: "alice1-!!!", lambda c: "é" + c[1:], lambda c: "alice1-" + "A" * 600])
 def test_a_code_with_a_slip_in_it_is_refused(spoil):
     with pytest.raises(CodeError, match="whole invitation code"):
         Code.read(spoil(Code.new("home.example.org", Identity.from_seed(b"a" * 32)).text()))
+
+
+@pytest.mark.parametrize("sent", ["Here it is:\n{}\nSee you on Saturday!", "{}.", "“{}”", "The code alice1- something: {} ok"])
+def test_a_code_is_found_in_the_message_it_came_in(sent):
+    code = Code.new("home.example.org", Identity.from_seed(b"a" * 32))
+    assert Code.read(sent.format(code.text())) == code
+    assert Code.read(sent.format(code.text()[:30] + "\n" + code.text()[30:])) == code
 
 
 @pytest.mark.parametrize("address", ["", "a b", "https://x.org", "x.org:0", "x.org:99999", "me@x.org", "[zz]:1", "x/y", "x.org:7878:1", "-x"])
@@ -381,7 +388,7 @@ async def test_removed_is_removed_at_once(two, who):
     assert gone.links.view()["partners"] == [] and base64.b64encode(left.links.store.identity().cert).decode() not in kept
     await until(lambda: left.one["state"] == "ended")
     await until(lambda: refuses(ann.port))
-    with pytest.raises(LinkError, match="no connection"):
+    with pytest.raises(LinkError, match="no connection|they have ended"):
         await left.links.send(left.one["id"], "hi")
 
 

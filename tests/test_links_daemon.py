@@ -19,6 +19,7 @@ from alice_speaking.domain.principals import AddressBook, PrincipalChannel, Prin
 from alice_speaking.internal.inbound_journal import describe_event
 from alice_speaking.links import rules
 from alice_speaking.other_people import OtherPerson
+from alice_speaking.outbound_privacy import sources
 from alice_speaking.outbound_privacy.judge import Verdict
 from alice_speaking.transports.base import ChannelRef, InboundMessage, Principal
 from alice_speaking.transports.link import LinkEvent
@@ -133,7 +134,7 @@ def houses(tmp_path, monkeypatch):
                 assert ann.d.address_book.lookup_by_id("Ben's Alice") is None        # nobody to write to yet
                 await ann.app("confirm", id=a["id"])
                 await ben.app("confirm", id=b["id"])
-                await until(lambda: ann.d.address_book.lookup_by_id("Ben's Alice") and ben.d.address_book.lookup_by_id("Ann's Alice"))
+                await until(lambda: all(h.d.link_transport.links.view()["partners"][0]["state"] == "up" for h in (ann, ben)))
                 await what(ann, ben)
             finally:
                 for h in (ann, ben):
@@ -235,6 +236,10 @@ def test_the_owner_hears_of_a_stopped_message_also_without_signal(houses, signal
         if not signal:
             ann.d.signal_transport = None
         ann.verdict = "health"
+
+        async def source(*a):
+            return sources.SHOWN
+        ann.d.privacy._source = source
         with pytest.raises(Exception, match="stopped"):
             await ann.say("Ann is ill.", "Ben's Alice")
         if signal:
@@ -269,6 +274,7 @@ def test_cut_off_with_one_tap(houses):
             await ann.say("Hello?", "Ben's Alice")
         await ben.app("remove", id=pid)
         assert ben.d.address_book.lookup_by_id("Ann's Alice") is None
+        await until(lambda: ann.d.link_transport.links.view()["partners"][0]["state"] == "ended")
         with pytest.raises(Exception, match="they have ended the connection"):        # and not that she knows no such person
             await ann.say("Hello?", "Ben's Alice")
         assert ben.prompts == [] and refuses(ann.port)
