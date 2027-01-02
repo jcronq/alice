@@ -28,6 +28,15 @@ out.rs48 = ux.resampleTo(F(4800, 0.5), 48000).length;
 out.rs44 = ux.resampleTo(F(44100, 0.5), 44100).length;
 out.rsVal = ux.resampleTo(F(480, 0.5), 48000)[10];
 out.rs16 = ux.resampleTo(F(160, 0.25), 16000).length;
+// A tone in pieces, as the browser hands them out: its loudness afterwards, and how far it is from the true one.
+const piecewise = (rate, hz) => {
+  const r = new ux.Resampler(rate), n = rate, o = [];
+  for (let i = 0; i < n; i += 2048) o.push(...r.add(Float32Array.from({length: Math.min(2048, n - i)}, (_, j) => Math.sin(2 * Math.PI * hz * (i + j) / rate))));
+  const y = o.slice(200, -200);
+  return [o.length, Math.sqrt(2 * y.reduce((s, v) => s + v * v, 0) / y.length),
+          Math.max(...y.map((v, i) => Math.abs(v - Math.sin(2 * Math.PI * hz * (i + 200) / 16000))))];
+};
+out.pieces = [48000, 44100, 96000].map(rate => ({speech: piecewise(rate, 1000), s: piecewise(rate, 6000), above: piecewise(rate, 10000)}));
 const wav = ux.encodeWav16(Float32Array.from([0, 1, -1, 2]), 16000);
 const dv = new DataView(wav.buffer);
 out.wav = [String.fromCharCode(...wav.slice(0, 4)), String.fromCharCode(...wav.slice(8, 12)),
@@ -71,7 +80,9 @@ def test_voice_helpers():
     assert o["ring"] == [2, 50, 2, 3] and o["ringShort"] == 1
     assert o["cat"] == [1, 1, 2]
     assert (o["rs48"], o["rs44"], o["rs16"]) == (1600, 16000, 160)
-    assert abs(o["rsVal"] - 0.5) < 1e-6
+    assert abs(o["rsVal"] - 0.5) < 1e-3
+    for p in o["pieces"]:                      # nothing lost where two pieces meet, and no "s" folded back into speech
+        assert p["speech"][0] > 15980 and p["speech"][2] < 0.005 and p["s"][1] > 0.95 and p["above"][1] < 0.01
     assert o["wav"] == ["RIFF", "WAVE", 16000, 1, 8, 52, 0, 32767, -32768, 32767]
     assert o["elsewhere"] == [False, False, True]          # he talks to her in the phone app: not a second time here
     assert o["sigZero"] is False and o["sig"] is True

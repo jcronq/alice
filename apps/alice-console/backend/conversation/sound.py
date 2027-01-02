@@ -70,6 +70,7 @@ class ClientAudio(CallAudio):
         self._file_ended = False
         self._mixed = False                    # what played last went through here all the same
         self._fed_at = time.monotonic()        # when the client was last heard of
+        self.mic_s = [0.0, 0.0]                # seconds of sound that came, and in how many
         self._words: tuple[str, Any] | None = None     # what is on the screen with what she is saying
         self._tell_words = False               # …and the client has to be told where it is in that
 
@@ -92,7 +93,11 @@ class ClientAudio(CallAudio):
         self.more.set()
 
     def feed(self, pcm: bytes) -> None:
-        self._fed_at = time.monotonic()
+        now = time.monotonic()
+        if now - self._fed_at < GONE_S:
+            self.mic_s[1] += now - self._fed_at
+            self.mic_s[0] += len(pcm) / 2 / STT_RATE
+        self._fed_at = now
         if self.muted or self._waiting > MOST_S * STT_RATE * 2:
             return
         self._in.append(pcm[:len(pcm) // 2 * 2])
@@ -126,7 +131,10 @@ class ClientAudio(CallAudio):
                     starved = True
                     if not self.there.is_set() and time.monotonic() - self._gone_at > RESUME_S:
                         return
-                    yield np.zeros(n, "<i2")
+                    buf = np.concatenate([buf, np.zeros((n + 2) // 3 * 3, "<i2")])      # by threes, as below
+                    while len(buf) >= n:
+                        yield buf[:n]
+                        buf = buf[n:]
                 continue
             starved = False
             raw = self._in.popleft()

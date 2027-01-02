@@ -375,7 +375,7 @@ def test_muted_and_without_echo_cancelling():
         a.muted = True
         a.feed(mic(0.2))
         await until(lambda: len(got) > 5)
-        assert not loud()                                            # but time goes on
+        assert not any(np.abs(x).max() > 1000 for x in got[1:])      # but time goes on, after the last bit of before
         a.muted, a.echoes, a._pcm = False, True, np.ones(10, "<i2")
         a.feed(mic(0.2))
         await asyncio.sleep(0.1)
@@ -472,3 +472,48 @@ def test_something_else_takes_the_sound(house, hears, no_fillers):
             assert not c.why
 
     run(go())
+
+
+@pytest.mark.parametrize("begins", [0, 100, 227, 300, 455, 600])     # samples: it has to be found in every third of a frame
+@pytest.mark.parametrize("stalls", [False, True])
+def test_his_sound_comes_as_the_page_sent_it(house, monkeypatch, begins, stalls):
+    """To the last bit, whenever he begins to speak and whether or not the network has stalled before. The
+    engine works with 48 kHz; a page's 16 have to come out of that as they went in, or every "s" is dull."""
+    kept = []
+    monkeypatch.setattr(session.Call, "_keep_sound", lambda self, _s, x, *a: kept.append(np.rint(x * 32768).astype("<i2")))
+    monkeypatch.setattr(session.stream_stt.StreamSession, "keep", True, raising=False)
+    monkeypatch.setattr(session.Call, "_final", (lambda real: lambda self, s, early: (setattr(s, "keep", True), real(self, s, early))[1])(session.Call._final))
+    rng = np.random.default_rng(begins)
+    said = (np.frombuffer(mic(1.6), "<i2") * 0.7 + rng.integers(-40, 40, 25600)).astype("<i2")      # no two samples alike
+
+    async def go():
+        async with Desk(house) as d:
+            c = await d.client()
+            await greeted(d, c)
+            if stalls:
+                line, sock = d.talk().sound, d.talk().sound.feed
+                line.feed = lambda pcm: None
+                await asyncio.sleep(sound.STARVED_S + 0.3)
+                line.feed = sock
+            c.say(bytes(begins * 2) + said.tobytes())
+            await until(lambda: kept)
+
+    run(go())
+    x = kept[0]
+    at = next(i for i in range(len(x)) if np.array_equal(x[i:i + 40], said[4000:4040]))
+    n = min(len(x) - at, len(said) - 4000)
+    assert n > 16000 and np.array_equal(x[at:at + n], said[4000:4000 + n])
+
+
+def test_how_much_of_the_microphone_came(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(sound.time, "monotonic", lambda: now[0])
+    a = sound.ClientAudio()
+    for i in range(100):
+        now[0] += 0.05
+        if i % 10:                             # the browser loses every tenth piece
+            a.feed(mic(0.05))
+    now[0] += 60                               # muted: nothing was expected
+    a.feed(mic(0.05))
+    came, secs = a.mic_s
+    assert 4.4 < came < 4.6 and 4.9 < secs < 5.1

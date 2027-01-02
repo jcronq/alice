@@ -73,6 +73,8 @@ class Conversation(Waits):
             raise
         finally:
             self.sound.tell(type="over", why=self.why)
+            # Much less than all of it: the browser was too busy to take it, or the network lost it.
+            log.info("calls: %.1f s of sound came from the microphone in %.1f s", *self.sound.mic_s)
             await asyncio.shield(self._clean_up(hang_up=False))
 
     @property

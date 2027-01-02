@@ -9,7 +9,7 @@
 //   EngineLine  the socket: what is said on it, and what happens when it breaks
 //   talkOnLine  both in <alice-chat>, instead of the page's own engine (which stays for whoever
 //               the server hasn't switched this on for)
-import { frameDb, frameFlatness, pcm16, resampleTo, vadInit, vadStep } from "./chat-helpers.js";
+import { frameDb, frameFlatness, pcm16, Resampler, vadInit, vadStep } from "./chat-helpers.js";
 import { FETCH_MS, placeIn } from "./as-said.js";
 
 export const LINE_OUT_RATE = 24000;
@@ -359,7 +359,8 @@ export class EngineLine {
   sound(x, rate) {
     if (!this.ready || this.muted || this.taken) return;
     if (this.ws.bufferedAmount > LINE_STUCK_BYTES) { this._broken(); return; }
-    const y = resampleTo(x, rate), n = 16 * PIECE_MS;
+    if (!this.down || this.down.rate !== rate) this.down = Object.assign(new Resampler(rate), {rate});
+    const y = this.down.add(x), n = 16 * PIECE_MS;
     for (let i = 0; i < y.length; i += n) this._piece(y.subarray(i, i + n));
   }
 
@@ -434,7 +435,9 @@ export const LINE_OVER = {
 };
 
 // What he is saying, until it stands in the chat. Some of it never does ("can you hear me?").
+// Once it is sent it is a bubble of its own (LINE_SENT) until its message is there: what he says next stands below it.
 const BUBBLE = "line", BUBBLE_MS = 6000;
+export const LINE_SENT = "line-sent";
 
 /** Carry conversation ``c`` of <alice-chat> ``el`` on a line. ``held``: one that he has just ended and wants back. */
 export function talkOnLine(el, c, held = null) {
@@ -466,10 +469,12 @@ export function talkOnLine(el, c, held = null) {
   line.onSignedOut = () => { if (el._conv === c) el._convStop(""); el._authCheck({force: true}); };
   line.onHeard = (text, state) => {
     if (el._conv !== c) return;
-    clearTimeout(c.bubble);
     if (!text) { el._removeLiveBubble(BUBBLE); return; }
     el._convBubble(c, {utt: BUBBLE, text, status: state});
-    if (state === "sent") c.bubble = setTimeout(() => line.onHeard(""), BUBBLE_MS);
+    if (state !== "sent") return;
+    el._renameLiveBubble(BUBBLE, LINE_SENT);
+    clearTimeout(c.bubble);
+    c.bubble = setTimeout(() => { if (el._conv === c) el._removeLiveBubble(LINE_SENT); }, BUBBLE_MS);
   };
   line.onOver = (why) => {
     if (el._conv !== c) return;

@@ -18,6 +18,8 @@ As verify_words_as_spoken.py, which does the same for the page's own engine.
   calm        "reduce motion" → sentence by sentence
   draft       she writes it as a draft first → held back like a stored message
   undo        he ends it in the middle and takes that back → she goes on in the same message
+  order       his message is stored a second after she has begun to answer it, and he cuts her off → from top to bottom
+              it is always him, her, him
   greeting    what isn't in the chat ("Hey there.") leaves nothing there
 
     python3 apps/alice-console/scripts/verify_words_on_line.py --out /tmp/words-line [--cases a,b-phone]
@@ -42,7 +44,7 @@ import verify_local_backends as vlb  # noqa: E402
 import verify_turn_taking as vtt  # noqa: E402
 from verify_words_as_spoken import ANSWER, ONE, SEEN, THREE, TWO, WATCH, tones  # noqa: E402
 
-CASES = ["offset", "first", "over", "after-all", "tap", "fails", "stuck", "unsaid", "dropped", "calm", "greeting", "draft", "undo"]
+CASES = ["offset", "first", "over", "after-all", "tap", "fails", "stuck", "unsaid", "dropped", "calm", "greeting", "draft", "undo", "order"]
 PIECES = [ONE.rstrip(), " " + TWO.rstrip(), " " + THREE]
 RATE = 24000
 FAILS: list[str] = []
@@ -206,8 +208,12 @@ async def case(p, base: str, out: Path, run: str, wav: Path, rows: list) -> None
     await page.wait_for_timeout(400)
     his = {"from": "jason", "at": datetime.now(timezone.utc).isoformat(), "text": "what does the lamp cost", "id": f"h-{run}",
            "client_id": f"call-{run}", "input": "voice"}
-    rows.append(his)
-    vtt.DRAFTS.append({"type": "chat.message", "row": his})
+    if name == "order":                                        # the engine stores it when she has been heard for a second
+        server.say(type="heard", text=his["text"], state="hearing")
+        server.say(type="heard", text=his["text"], state="sent")
+    else:
+        rows.append(his)
+        vtt.DRAFTS.append({"type": "chat.message", "row": his})
     await page.wait_for_timeout(300)
     server.say(type="state", state="thinking")
 
@@ -275,6 +281,40 @@ async def case(p, base: str, out: Path, run: str, wav: Path, rows: list) -> None
             want(run, await shown() == there, f"it went on by itself: {await shown()!r}")
             await chat.locator(".conv-end").click()
             await whole(3)
+    elif name == "order":
+        async def column() -> list[str]:
+            return await page.evaluate("""() => [...document.querySelector("alice-chat")._log.querySelectorAll(".chat-bubble")]
+              .filter(b => b.offsetParent && b.innerText.trim()).map(b => b.classList.contains("alice") ? "her" : "him: " + b.querySelector(".body").innerText.trim())""")
+
+        async def stands(order: list[str], when: str) -> None:
+            await page.wait_for_timeout(250)
+            want(run, await column() == order, f"{when}: {await column()}")
+
+        first, then = "him: what does the lamp cost", "is there a cheaper one"
+        half = asyncio.create_task(server.piece(PIECES[0], f"r-{run}", upto=2.5))
+        await until(lambda: words(2), "her second word")
+        await stands([first, "her"], "she begins")
+        his["at"] = datetime.now(timezone.utc).isoformat()
+        rows.append(his)
+        vtt.DRAFTS.append({"type": "chat.message", "row": his})
+        await stands([first, "her"], "his message is stored")
+        await shot("1-stored")
+        server.say(type="heard", text=then, state="hearing")
+        server.say(type="stop")
+        await half
+        await stands([first, "her", f"him: {then} …"], "he speaks again")
+        store(" ".join(ANSWER.split()[:5]) + " …")
+        await stands([first, "her", f"him: {then} …"], "hers is stored as far as it was heard")
+        server.say(type="heard", text=then, state="sent")
+        await server.piece("Yes, the small one.", f"s-{run}", upto=1.0)
+        # He goes on before his last message is stored.
+        server.say(type="heard", text="and in red", state="hearing")
+        await stands([first, "her", f"him: {then}", "her", "him: and in red …"], "he goes on before it is stored")
+        his = {**his, "at": datetime.now(timezone.utc).isoformat(), "text": then, "id": f"h2-{run}", "client_id": f"call-2-{run}"}
+        rows.append(his)
+        vtt.DRAFTS.append({"type": "chat.message", "row": his})
+        await stands([first, "her", f"him: {then}", "her", "him: and in red …"], "…and then it is")
+        await shot("2-goes-on")
     elif name == "undo":
         await server.piece(PIECES[0], f"r-{run}")
         half = asyncio.create_task(server.piece(PIECES[1], f"r-{run}", upto=2.0))
@@ -327,7 +367,7 @@ async def case(p, base: str, out: Path, run: str, wav: Path, rows: list) -> None
 
     log = await page.evaluate("window.__shown")
     want(run, all("**" not in x["s"] and "](" not in x["s"] for x in log), f"marks were to be seen: {[x['s'] for x in log if '**' in x['s'] or '](' in x['s']][:2]}")
-    if name not in ("unsaid", "greeting"):
+    if name not in ("unsaid", "greeting", "order"):
         back = [(a["s"], b["s"]) for a, b in zip(log, log[1:]) if a["s"] and not b["s"].startswith(a["s"].rstrip())]
         want(run, not back, f"words vanished: {back[:2]}")
     if name in ("offset", "first"):
