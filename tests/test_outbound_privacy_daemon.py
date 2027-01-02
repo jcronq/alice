@@ -10,6 +10,7 @@ import pytest
 from alice_speaking import _dispatch as dispatch
 from alice_speaking.infra.signal_rpc import SignalEnvelope
 from alice_speaking.outbound_privacy import OutboundStopped, judge
+from alice_speaking.pipeline import outbox as outbox_module
 from alice_speaking.transports.base import ChannelRef
 from alice_speaking.transports.signal import SignalEvent
 from kernels.anthropic.kernel import AnthropicKernel
@@ -24,6 +25,7 @@ def d(cfg, monkeypatch):
         return '{"verdict":"stop","category":"health","whose":"owner","secrets":[]}'
 
     monkeypatch.setattr(judge, "_ask", stop)
+    monkeypatch.setattr(outbox_module, "is_quiet_hours", lambda *_a, **_k: False)      # these tests run at night, too
     d = _daemon(cfg, monkeypatch)
     d.privately = []
 
@@ -62,6 +64,19 @@ def test_only_he_in_his_own_chat_can_release_it(d):
     assert d.signal.sent == []
     assert _receive(d, _react(OWNER, NOW + 15, notice)) == []
     assert d.signal.sent == [(GROUP, SECRET)]
+
+
+def test_what_she_sent_after_all_withdraws_the_notice(d, monkeypatch):
+    _stopped(d)
+
+    async def go(model, question):
+        return '{"verdict":"go"}'
+
+    monkeypatch.setattr(judge, "_ask", go)
+    asyncio.run(d._send_message(ChannelRef("signal", GROUP, durable=True), "He can't make it."))
+    assert _receive(d, _react(OWNER, NOW + 15, NOW + 6)) == []
+    assert d.signal.sent == [(GROUP, "He can't make it.")]
+    assert "There's a newer one" in d.privately[-1][1]
 
 
 def test_send_it_starts_no_turn(d):

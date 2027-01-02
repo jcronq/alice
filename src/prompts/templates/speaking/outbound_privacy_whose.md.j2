@@ -15,4 +15,4 @@ Go through every private thing in the message, each number, code, address and ea
 
 Answer with one line of JSON and nothing else: {"whose":W,"secrets":[…]}
 - W: "owner" only if every private thing in it is {{ owner }}'s own. "other" if any of it is somebody else's, even if the rest is {{ owner }}'s. "unclear" if neither the message nor the chat shows whose it is; don't guess.
-- "secrets": every password, code, key, card or identity number that can still be read in the message, copied exactly; else [].
+- "secrets": every password, code, key, card or identity number that can still be read in the message, copied exactly, no placeholders and no public keys; else [].

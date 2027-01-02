@@ -82,6 +82,10 @@ write where, under "Another model later".
 
 ### Safer
 
+- **The check on what Alice writes to others** no longer stops ordinary computer help: commands with `~/…`, placeholders,
+  commands that make a key, public keys. Your own addresses, Wi-Fi, cameras, passwords, codes and private keys are stopped as before.
+- **One notice for one answer.** When Alice writes a stopped message anew, the older notice is withdrawn: a 👍 on it sends nothing
+  and tells you that there's a newer one. A notice now begins with whom it was for and what it answers.
 - **Films, series and books for people who only talk with her.** With the lock for direct messages on, somebody you name can still look up and
   add a film or a series, and have a book sent to their own reading device: three a day, nothing else, and you get one line in the evening.
   Off until you write `speaking.media` and name them under `speaking.other_people.allow`. See `docs/components/media_wishes.md`.

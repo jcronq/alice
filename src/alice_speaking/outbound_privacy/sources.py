@@ -119,6 +119,12 @@ def _weight(found: Iterable[str]) -> int:
     return sum(2 if "@" in w or (w.isdigit() and len(w) > 6) else 1 for w in found)
 
 
+def covers(new: str, old: str) -> bool:
+    """Does ``new`` say at least half of what ``old`` does?"""
+    was = words(old)
+    return _weight(was) >= 2 and 2 * _weight(was & words(new)) >= _weight(was)
+
+
 def decide(message: str, told: Told, turn: Turn, *, whose: str = "unclear", names: frozenset[str] = frozenset(),
            house: bool = False, copied: bool = False) -> str:
     """:data:`SHOWN`, :data:`CONFIDENCE` or :data:`UNKNOWN`.

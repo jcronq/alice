@@ -40,6 +40,9 @@ TransportLookup = Callable[[str], Optional[Transport]]
 # (see :mod:`alice_speaking.outbound_privacy`).
 Check = Callable[..., Awaitable[str]]
 
+# This text has gone to this channel; she began sending it at this time.
+Sent = Callable[[ChannelRef, str, float], None]
+
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +73,7 @@ class OutboxRouter:
         quiet_queue: QuietQueue,
         speaking_cfg: dict,
         check: Optional[Check] = None,
+        sent: Optional[Sent] = None,
     ) -> None:
         # ``transport_for`` is a callable rather than a mapping so
         # the router always sees the daemon's current transport
@@ -81,12 +85,13 @@ class OutboxRouter:
         self._quiet_queue = quiet_queue
         self._speaking_cfg = speaking_cfg
         self._check = check
+        self._sent = sent
         self._closed: Optional[Callable[[], Exception]] = None
 
-    def with_check(self, check: Check) -> "OutboxRouter":
+    def with_check(self, check: Check, sent: Optional[Sent] = None) -> "OutboxRouter":
         """The same way out, for another turn with a check of its own."""
         new = copy.copy(self)
-        new._check = check
+        new._check, new._sent = check, sent
         return new
 
     def closed(self, why: Callable[[], Exception]) -> "OutboxRouter":
@@ -140,13 +145,14 @@ class OutboxRouter:
                 "(disabled or not configured)"
             )
 
-        remark = ""
+        remark, began = "", time.time()
         if self._check is not None and not cleared:
             remark = await self._check(channel, text, attachments, emergency=emergency)
 
         queueable = channel.transport in _QUEUEABLE_TRANSPORTS
         if queueable and not bypass_quiet and is_quiet_hours(self._speaking_cfg):
             self._queue_for_quiet_hours(channel, text, turn_id=turn_id)
+            self._tell_sent(channel, text, began, cleared)
             return remark
 
         caps = getattr(transport, "caps", None)
@@ -193,10 +199,15 @@ class OutboxRouter:
             turn_id=turn_id,
             principal_display_name=principal_display_name,
         )
+        self._tell_sent(channel, text, began, cleared)
         return remark
 
     # ------------------------------------------------------------------
     # Internals
+
+    def _tell_sent(self, channel: ChannelRef, text: str, began: float, cleared: Optional[str]) -> None:
+        if self._sent is not None and not cleared:
+            self._sent(channel, text, began)
 
     def _queue_for_quiet_hours(
         self,

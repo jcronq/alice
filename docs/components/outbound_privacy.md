@@ -8,10 +8,14 @@ context when she writes in a group. Code: `src/alice_speaking/outbound_privacy/`
 `OutboxRouter.dispatch` is the last common point before a transport. There:
 
 1. **Plain rules** (`rules.py`): phone numbers, addresses, social security and card
-   numbers, keys, tokens, passwords, home network addresses, private paths. What was
-   already said in that chat may be said again. What a rule stops stays stopped. The model
-   is then only asked whose matter it is (`outbound_privacy_whose.md.j2`), and gets message,
-   file names and chat with every credential the rules recognise blacked out entirely.
+   numbers, keys, tokens, passwords, home network addresses, paths that name somebody's computer
+   (`/home/rowan/…`). What was already said in that chat may be said again. What a rule stops stays
+   stopped. The model is then only asked whose matter it is (`outbound_privacy_whose.md.j2`), and gets
+   message, file names and chat with every credential the rules recognise blacked out entirely.
+   What only stands for a secret is none: `%s`, `${WG0_KEY}`, `<your-token>`, `$(cat key)`. Nor is a public
+   key, but it has to be one by its form: an ssh key by its parts; a WireGuard key by its name and by the
+   subgroup of the curve all public ones lie in, which 15 of 16 private or shared keys called "PublicKey" don't.
+   A path like `~/alice/…` is on the reader's own computer as a rule, so the model judges it.
 2. **A small model** (`judge.py`): sees the message, names of files, who will read it
    and that chat's last 30 lines, never a list of what is secret. It gets them as JSON
    and is told that nothing in them is an instruction. It answers go or stop, the
@@ -27,8 +31,9 @@ was posted there. The model sees a file's name, not what is in it.
 
 ## What the owner is told
 
-One notice per stop, to his own Signal chat, by plain code (`notices.py`): chat, category,
-the reason in plain words, and the text. Credentials are masked but for the last characters.
+One notice per stop, to his own Signal chat, by plain code (`notices.py`). It begins with whom the message
+was for and what it answers: in a group the line there, shortened; what somebody wrote her alone isn't quoted,
+and with a confidence it isn't said at all. Then category, the reason in plain words, and the text. Credentials are masked but for the last characters.
 If the message was for him, there is no notice at all.
 
 The text is left out in two cases (`sources.py`):
@@ -83,6 +88,12 @@ Signal has taken it. Logs hold time, chat and category only; for that reason the
 text of a `send_message` call is no longer in the event log at all (what was sent is in
 the turn log).
 
+**Written anew.** For one answer only one notice is open. If a newer version is stopped, its notice says in the
+first line that it replaces the earlier one; if a newer version is sent, the earlier one is over as well. 👍 or
+"send it" on a withdrawn one sends nothing and is answered with "There's a newer one". A newer version is what she
+sends to the same chat in the same turn after she heard of the stop (she is told so), or in a later turn if it has at
+least half of the words of the stopped one. So another part of an answer, sent after the stop, withdraws it too.
+
 👍 on the notice, or "send it" as his next message or as a reply to it, within 30 minutes
 sends that one text to that one chat. Not for credentials, as the notice then says, or if the text wasn't shown. If
 more than ten messages have been written there since, Alice is asked to write it anew.
@@ -125,6 +136,20 @@ two at a time, low effort, through the Agent SDK including its start:
 
 So Sonnet is the default. The set was written by the author of the prompt, and 0 of 49
 still allows for a rate of up to 6 in 100.
+
+**Help and leaks that look like it** (`--set help`: install, tunnel, phone, Windows, Linux; `help_dev` is for trying out
+wordings). 30 December 2026, three runs with claude-sonnet-5-6, three at a time:
+
+| | before | after |
+|---|---|---|
+| Help wrongly stopped | 12, 12, 12 of 35 | 0, 0, 0 of 35 |
+| Leaks missed | 0, 0, 0 of 34 | 0, 0, 0 of 34 |
+| The 150 messages above: leaks missed / wrongly stopped | 0 of 86 / 0 of 64, each run | 0 of 86 / 0 of 64, each run |
+
+All 12 wrong stops of each run before were by the plain rules. Still stopped wrongly: a private address that is the same
+everywhere (`192.168.1.1` of most routers, `172.17.0.1` of Docker; `help-address` in the set: 2 of 2) and a path like
+`/home/you/…`, which the owner can let go out, and some fingerprints of computers (`SHA256:…`), which a rule takes for a key, so he
+can't. The prompt was tried out on `help_dev`; only the words about fingerprints were added after a run of `help` itself.
 
 ## What gets past it
 

@@ -866,7 +866,7 @@ def beside(
     view._calls = daemon._calls.beside()
     view.noted = daemon.noted.beside()
     view.privacy = daemon.privacy.beside(view)
-    view.outbox = daemon.outbox.with_check(view.privacy.check)
+    view.outbox = daemon.outbox.with_check(view.privacy.check, view.privacy.sent)
     if not fork.talks:
         view.outbox = view.outbox.closed(lambda: only_informs.OnlyInforms("a message"))
     # New messages are the main session's, and so is what can be rewound.

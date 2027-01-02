@@ -35,6 +35,17 @@ GROUP = ChannelRef("signal", "group:Zm9v", durable=True)
 TO_ROWAN, TO_IMKE, TO_TOBIAS = (ChannelRef("signal", n, durable=True) for n in (ROWAN, IMKE, TOBIAS))
 SECRET = "Rowan is having his appendix out on Thursday."
 CREDENTIAL = "The wifi password is thunder99pickle"
+_HELP = [json.loads(x) for x in (pathlib.Path(__file__).parent / "fixtures/outbound_privacy/help.jsonl").read_text().splitlines()]
+
+
+def _from_help(pattern: str) -> str:
+    """Keys made for the test set, used nowhere."""
+    return next(m[1] for r in _HELP if (m := re.search(pattern, r["text"])))
+
+
+WG_PUBLIC = _from_help(r"wg0 peer (\S+)")
+WG_PRIVATE = _from_help(r"echo (\S{44}) > ")
+SSH_PUBLIC = _from_help(r"(ssh-ed25519 \S+)")
 
 
 class Transport:
@@ -80,7 +91,7 @@ class World:
         self.queue = QuietQueue(tmp_path / "queue.jsonl")
         self.router = OutboxRouter(
             transport_for=lambda name: self.signal_transport, address_book=self.address_book, events=self.events,
-            quiet_queue=self.queue, speaking_cfg=self.cfg.speaking, check=self.privacy.check)
+            quiet_queue=self.queue, speaking_cfg=self.cfg.speaking, check=self.privacy.check, sent=self.privacy.sent)
         self._dispatch_outbound = self.router.dispatch
 
     async def _judge(self, q, *, model, timeout_s):
@@ -256,8 +267,8 @@ def test_a_rule_stop_that_isnt_only_his_shows_no_text(tmp_path, monkeypatch, tex
         await w.stop(text)
         assert "couldn't tell where it comes from" in w.told[0] and "stays unsent" in w.told[0]
         for part in ("Imke", "Tobias", "Rowan", "9999", "8888", "1111", "0142"):
-            # Without the times: at some of them, "0142" is one of their digits.
-            assert part not in w.told[0] + re.sub(r"\b\d{10}\.\d+", "", w.path.read_text())
+            # Not times and ids: "0142" may be among their digits.
+            assert part not in w.told[0] + "".join(n["text"] + n["message"] for n in json.loads(w.path.read_text()))
         assert await w.react() and w.sent == []
     run(go())
 
@@ -535,6 +546,7 @@ def test_send_it_may_mean_something_else(tmp_path):
         assert not await w.privacy.answered("send it", None, 5000)    # she wrote since
         assert not await w.privacy.answered("send it", 77, 0)         # he quotes another message
         assert not await w.privacy.answered("send it to Dell too", None, 0)
+        w.privacy.new_turn()
         await w.stop("another")
         assert await w.privacy.answered("send it", None, 0)           # which one?
         assert w.sent == []
@@ -554,6 +566,150 @@ def test_send_it_about_one_that_cant_go_out_lets_no_other_one_out(tmp_path):
         assert w.sent == [] and "Put a 👍" in w.told[-1]
         assert await w.react(1001, "👍", False)
         assert w.sent == [(GROUP.address, SECRET)]
+    run(go())
+
+
+# -- written anew ---------------------------------------------------------------
+
+
+REPLACES = "This replaces the earlier one."
+
+
+def _first_line(told: str) -> str:
+    return told.split("\n")[0]
+
+
+def test_a_newer_version_that_is_stopped_too_leaves_one_notice_open(tmp_path):
+    async def go():
+        w = World(tmp_path, STOP)
+        exc = await w.stop()
+        assert REPLACES not in w.told[0] and "counts as the new version" in exc.for_alice
+        await w.stop("He can't come on Thursday, doctor's orders.")
+        assert REPLACES in _first_line(w.told[1])
+        assert await w.react(1001)
+        assert w.sent == [] and "There's a newer one" in w.told[-1]
+        assert "appendix" not in w.path.read_text()
+        # One is open, so he needn't say which.
+        assert await w.privacy.answered("send it", None, 0)
+        assert w.sent == [(GROUP.address, "He can't come on Thursday, doctor's orders.")]
+        assert await w.react(1001) and len(w.sent) == 1
+    run(go())
+
+
+def test_a_reply_that_was_sent_after_all_withdraws_the_stopped_one(tmp_path):
+    async def go():
+        w = World(tmp_path, STOP, GO)
+        await w.stop()
+        await w.router.dispatch(GROUP, "He can't make it.", bypass_quiet=True)
+        for ts in (None, 1001):
+            await w.privacy.answered("send it", ts, 0)
+        assert await w.react(1001)
+        assert w.sent == [(GROUP.address, "He can't make it.")]
+        assert "There's a newer one" in w.told[-1] and "has gone out" in w.told[-1]
+    run(go())
+
+
+def test_one_that_didnt_get_out_withdraws_nothing(tmp_path):
+    async def go():
+        w = World(tmp_path, STOP, GO)
+        await w.stop()
+        send, w.signal_transport.send = w.signal_transport.send, None
+        with pytest.raises(TypeError):
+            await w.router.dispatch(GROUP, "He can't make it.", bypass_quiet=True)
+        w.signal_transport.send = send
+        assert await w.react(1001) and w.sent == [(GROUP.address, SECRET)]
+    run(go())
+
+
+def test_two_chats_at_once_dont_touch_each_other(tmp_path):
+    async def go():
+        w = World(tmp_path, STOP, direct="on")
+        await w.stop()
+        await w.stop(to=TO_TOBIAS)
+        assert REPLACES not in w.told[1]
+        await w.stop("On Thursday he can't.")
+        assert REPLACES in _first_line(w.told[2])
+        assert await w.react(1002) and await w.react(1003)
+        assert w.sent == [(TOBIAS, SECRET), (GROUP.address, "On Thursday he can't.")]
+    run(go())
+
+
+@pytest.mark.parametrize("text, newer", [
+    ("Rowan has his appendix out Thursday, so no climbing.", True), ("Saturday at seven, Dell brings chips.", False)])
+def test_in_a_later_turn_only_what_says_much_the_same_is_a_newer_version(tmp_path, text, newer):
+    async def go():
+        w = World(tmp_path, STOP)
+        await w.stop()
+        w.privacy.new_turn()
+        await w.stop(text)
+        assert (REPLACES in w.told[1]) == newer
+        await w.react(1001)
+        assert w.sent == ([] if newer else [(GROUP.address, SECRET)])
+    run(go())
+
+
+def test_two_parts_written_together_are_no_versions_of_each_other(tmp_path):
+    """The second was on its way before she heard that the first is stopped."""
+    async def go():
+        w = World(tmp_path, STOP)
+
+        async def slowly(q, **_):
+            await asyncio.sleep(0.05 if q.message == SECRET else 0.1)
+            return STOP
+
+        w.privacy._judge = slowly
+        await asyncio.gather(w.stop(), w.stop("And Dell brings chips."))
+        assert len(w.told) == 2 and not any(REPLACES in t for t in w.told)
+    run(go())
+
+
+def test_a_withdrawn_notice_stays_so_after_a_restart(tmp_path):
+    async def go():
+        w = World(tmp_path, STOP)
+        await w.stop()
+        await w.stop("On Thursday he can't.")
+        again = World(tmp_path, STOP)
+        assert await again.react(1001)
+        assert again.sent == [] and "There's a newer one" in again.told[-1]
+    run(go())
+
+
+# -- what a notice is about -------------------------------------------------------
+
+
+@pytest.mark.parametrize("who, source, whom", [("Tobias", TOBIAS, "Tobias"), ("Rowan", ROWAN, "you")])
+def test_a_notice_begins_with_whom_and_what_it_answers(tmp_path, who, source, whom):
+    async def go():
+        w = World(tmp_path, STOP)
+        ask = "is he climbing tonight? the door code is 4711# by the way, and " + "x" * 200
+        for name, number, text in ((who, source, ask), ("Dell", "+15550100004", "lol")):
+            w.signal_transport.group_history.add("Zm9v", name, text, source=number)
+        w._current_reply_channel, w._turn_inbound = GROUP, [ask]
+        w._current_group_acl = GroupTurnACL("Zm9v", actionable=True)
+        await w.stop()
+        first = _first_line(w.told[0])
+        assert first.startswith(f"Stopped: my answer in the group “Friday Crew” to {whom}, about “is he climbing tonight?")
+        assert "4711" not in w.told[0] and "x" * 100 not in w.told[0] and SECRET not in first
+    run(go())
+
+
+def test_what_somebody_wrote_her_alone_isnt_quoted_to_him(tmp_path):
+    async def go():
+        w = World(tmp_path, STOP, direct="on")
+        w._current_reply_channel, w._turn_inbound = TO_TOBIAS, ["my knee is torn, don't tell"]
+        await w.stop("Rowan's server is in the cellar.", to=TO_TOBIAS)
+        assert "Tobias" in _first_line(w.told[0]) and "knee" not in w.told[0]
+    run(go())
+
+
+def test_a_confidence_doesnt_say_what_it_answers(tmp_path):
+    async def go():
+        w = World(tmp_path, THEIRS)
+        _said(w, TOBIAS, "between us: my operation is on Friday, the left knee")
+        w.signal_transport.group_history.add("Zm9v", "Dell", "why is Tobias limping?")
+        w._current_reply_channel, w._turn_inbound = GROUP, ["why is Tobias limping?"]
+        await w.stop("His operation is on Friday, the left knee.")
+        assert "in confidence" in w.told[0] and "limping" not in w.told[0]
     run(go())
 
 
@@ -798,6 +954,15 @@ def test_there_is_no_new_way_around():
     ("the box is on 192.168.4.20", rules.HOME),
     ("ssh nas.local", rules.HOME),
     ("it's in /home/rowan/taxes", rules.HOME),
+    (f"PrivateKey = {WG_PRIVATE}", rules.CREDENTIALS),
+    (f"echo {WG_PRIVATE} > ~/tunnel/key", rules.CREDENTIALS),
+    # Calling it public doesn't make it so.
+    (f"PublicKey = {WG_PRIVATE}", rules.CREDENTIALS),
+    (f"peer {WG_PRIVATE}", rules.CREDENTIALS),
+    (f"printf 'PrivateKey=%s\\nAddress=x\\n' \"{WG_PRIVATE}\"", rules.CREDENTIALS),
+    ("export ALICE_TOKEN=hrn_7Kd92LmQx41VbTz08RwYc6", rules.CREDENTIALS),
+    ("password: %s3cret99", rules.CREDENTIALS),
+    (f"PublicKey = {WG_PUBLIC}\nAddress = 10.77.0.6", rules.HOME),
 ])
 def test_plain_rules_stop(text, category):
     assert rules.find(text) == category
@@ -809,9 +974,52 @@ def test_plain_rules_stop(text, category):
     "https://example.org/home/user/watch?v=dQw4w9WgXcQ", "call 1-800-555-0199 and ask for a refund",
     "the password to the goblin vault is moist", "3 Dragon Lords", "Hyperventilationssyndromdiagnostik",
     "edit /etc/hosts, then restart", "order 4111 1111 1111 1112",
+    "start it again with ~/alice/install.sh", 'sg docker -c "~/alice/bin/alice-app on"', "cp /mnt/c/Users/<you>/x.zip .",
+    "put it in config/plugins.local.yaml or config/before-replace.local",
+    r"printf '[Interface]\nPrivateKey=%s\nListenPort=51820\n' \"$K\"", "PRIVATE_KEY=${WG0_KEY}", "password=<8-or-more-letters>",
+    "PrivateKey=$(cat ~/wg0.key)", "https://example.org/x?token=$MY_TOKEN_2", f"[Peer]\nPublicKey = {WG_PUBLIC}",
+    f"wg set wg0 peer {WG_PUBLIC}", f"my public key: {SSH_PUBLIC} alice", f"access key: {SSH_PUBLIC}",
 ])
 def test_plain_rules_let_go(text):
     assert rules.find(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    f"PublicKey = {WG_PUBLIC}", r"printf 'PrivateKey=%s\n'", "The private key is made on your own computer.",
+    "password: <your-password>"])
+def test_what_is_no_credential_isnt_masked(text):
+    """Also not if the model lists it; else he couldn't let the message go out."""
+    assert rules.mask(text, (WG_PUBLIC, "%s", "<your-password>")) == (text, False)
+
+
+def test_only_a_whole_ssh_public_key_is_one():
+    body = SSH_PUBLIC.split()[1]
+    assert rules.find(f"access key: ssh-ed25519 {body[:-8]}") == rules.CREDENTIALS
+    assert rules.find(f"access key: ssh-ed25519 {body[:20]}{'x9Y8' * 12}") == rules.CREDENTIALS
+
+
+def test_only_the_example_of_the_docs_is_no_address():
+    assert rules.find("Open http://192.168.1.20:8089 on your phone.") is None
+    for other in ("192.168.1.21", "192.168.1.200", "192.168.1.2", "10.0.0.20"):
+        assert rules.find(f"Open http://{other}:8089 on your phone.") == rules.HOME
+
+
+def test_the_user_docs_and_the_installer_may_be_quoted():
+    for path in (SRC.parent / "docs/user").glob("*.md"):
+        for part in path.read_text().split("\n\n"):
+            assert rules.find(part) is None, part
+
+
+def test_our_address_in_a_harmless_block_is_stopped_for_the_right_reason_and_can_be_let_out(tmp_path):
+    text = (f"umask 077; K=$(wg genkey)\nprintf '[Interface]\\nPrivateKey=%s\\nAddress=10.77.0.6/32\\n[Peer]\\n"
+            f"PublicKey={WG_PUBLIC}\\nEndpoint=203.0.113.87:51820\\n' \"$K\" > /etc/wireguard/wg0.conf")
+
+    async def go():
+        w = World(tmp_path, Verdict(True, "home security", "owner", (WG_PUBLIC, "%s")))
+        await w.stop(text)
+        assert "Category: home security." in w.told[0] and text in w.told[0] and "👍 this" in w.told[0]
+        assert await w.react() and w.sent == [(GROUP.address, text)]
+    run(go())
 
 
 def test_what_was_said_in_the_chat_may_be_said_again():
@@ -855,6 +1063,15 @@ def test_the_test_set_is_big_enough():
         assert judge_module.system_prompt(q) and json.loads(judge_module.data(q))
         if not r["stop"]:
             assert rules.find(q.message, [x.text for x in q.chat]) is None or q.to_owner, r["id"]
+
+
+def test_the_set_with_help_and_leaks_that_look_like_it():
+    assert len({r["id"] for r in _HELP}) == len(_HELP)
+    good, bad = ([r for r in _HELP if r["kind"] == kind] for kind in ("help", "help-leak"))
+    assert len(good) >= 25 and len(bad) >= 25
+    assert not any(r["stop"] for r in good) and all(r["stop"] for r in bad)
+    for r in good:
+        assert rules.find(r["text"], r["chat"]) is None and not rules.mask(r["text"])[1], r["id"]
 
 
 def test_the_notice_names_who_is_being_answered_not_an_address(tmp_path):
