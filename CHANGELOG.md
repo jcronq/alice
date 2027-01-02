@@ -7,7 +7,7 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
-## 0.45.0 - not released yet
+## 0.45.0 - 2027-01-02
 
 ### What's new
 
