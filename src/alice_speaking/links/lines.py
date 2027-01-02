@@ -28,7 +28,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
-from .identity import Code, CodeError, checked_cert, compare_number, context, join_address, mark, split_address
+from .identity import PORT, Code, CodeError, checked_cert, compare_number, context, join_address, mark, split_address
 from .store import Partner, Store, clean_name
 
 log = logging.getLogger(__name__)
@@ -229,7 +229,9 @@ class Links:
     async def invite(self, name: object, address: object) -> None:
         self._need_on()
         name = self._named(name)
-        code = Code.new(address if isinstance(address, str) else "", self.store.identity())      # CodeError
+        # Without a port it is the one we listen on, which isn't 7878 where A2A has that. CodeError
+        address = join_address(*split_address(address if isinstance(address, str) else "", self._port or PORT))
+        code = Code.new(address, self.store.identity())
         self.store.name, self.store.address = name, code.address
         self.store.save()
         before = self._invitation

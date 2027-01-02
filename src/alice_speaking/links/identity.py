@@ -97,12 +97,12 @@ def context(me: Identity, *, server: bool, trust: Iterable[bytes] = (), any_serv
 # -- the address -----------------------------------------------------------------
 
 
-def split_address(text: str) -> tuple[str, int]:
-    """``home.example.org``, ``203.0.113.5:7878``, ``[2001:db8::1]:7878``. ``CodeError`` if it is none."""
+def split_address(text: str, port: int = PORT) -> tuple[str, int]:
+    """``home.example.org``, ``203.0.113.5:7878``, ``[2001:db8::1]:7878``. ``port``: if it says none. ``CodeError`` if it is none."""
     text = (text or "").strip()
     m = re.fullmatch(r"\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?|([^\s:/\[\]@]+)(?::(\d{1,5}))?", text)
     host = (m.group(1) or m.group(3)) if m else ""
-    port = int((m.group(2) or m.group(4)) or PORT) if m else 0
+    port = int((m.group(2) or m.group(4)) or port) if m else 0
     ok = bool(host) and len(host) <= 253 and 0 < port < 65536
     if ok and m.group(1):
         try:
@@ -112,7 +112,7 @@ def split_address(text: str) -> tuple[str, int]:
     elif ok:
         ok = re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?", host) is not None
     if not ok:
-        raise CodeError("That isn't an address. It looks like home.example.org or 203.0.113.5, with :port behind it if it isn't 7878.")
+        raise CodeError("That isn't an address. It looks like home.example.org or 203.0.113.5, with :port behind it if it is another one than usual.")
     return host, port
 
 

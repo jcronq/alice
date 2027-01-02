@@ -108,6 +108,18 @@ def test_a_code_with_a_slip_in_it_is_refused(spoil):
         Code.read(spoil(Code.new("home.example.org", Identity.from_seed(b"a" * 32)).text()))
 
 
+@pytest.mark.parametrize("typed,says", [("home.example.org", "home.example.org:{}"), ("home.example.org:9000", "home.example.org:9000")])
+def test_an_invitation_names_the_port_we_listen_on(tmp_path, typed, says):
+    async def go():
+        side = Side(tmp_path)
+        await side.links.start()
+        await side.links.switch(True)
+        await side.links.invite("Ann's Alice", typed)
+        assert Code.read(side.links.view()["invitation"]["code"]).address == says.format(side.port)
+        await side.links.stop()
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize("sent", ["Here it is:\n{}\nSee you on Saturday!", "{}.", "“{}”", "The code alice1- something: {} ok"])
 def test_a_code_is_found_in_the_message_it_came_in(sent):
     code = Code.new("home.example.org", Identity.from_seed(b"a" * 32))
