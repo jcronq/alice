@@ -697,11 +697,18 @@ def test_she_is_told_who_is_speaking(site, thread, name, who, told):
     assert row["voice_mode"] == "call" and row.get("speaker") == who.get("speaker")
 
 
+def _told(site, d) -> str:
+    """What she is told because of this message. Not "the newest file": older kernels give two writes within 4 ms the same time."""
+    before = set(site.surface_dir.glob("*.md"))
+    server.handle_chat(site, d)
+    [doc] = set(site.surface_dir.glob("*.md")) - before
+    return doc.read_text()
+
+
 def test_who_said_what_is_still_unanswered(site):
     d = {"key": "k", "text": "three", "input": "voice", "voice_mode": "call", "speaker": "robin"}
     for by in (["kate", ""], None):
-        server.handle_chat(site, {**d, "spoken_over": {"before": ["one", "two"], **({"before_by": by} if by else {})}})
-        doc = max(site.surface_dir.glob("*.md"), key=lambda p: p.stat().st_mtime_ns).read_text()
+        doc = _told(site, {**d, "spoken_over": {"before": ["one", "two"], **({"before_by": by} if by else {})}})
         assert f"{'kate' if by else 'somebody'} on Jason's phone: one\nsomebody on Jason's phone: two\n" in doc
 
 
@@ -719,8 +726,7 @@ def test_the_recent_chat_says_who_spoke_on_a_call(site):
                       ("four", {"speaker": "probably:kate"})):
         server.handle_chat(site, {**d, "text": text, **who})
     server.handle_chat(site, {"key": "k", "text": "typed"})
-    server.handle_chat(site, {"key": "k", "text": "last"})
-    doc = max(site.surface_dir.glob("*.md"), key=lambda p: p.stat().st_mtime_ns).read_text()
+    doc = _told(site, {"key": "k", "text": "last"})
     for line in ("kate on jason's phone: one", "somebody on jason's phone: two", "an unknown voice on jason's phone: three",
                  "probably kate on jason's phone: four", "jason: typed"):
         assert f"  {line}\n" in doc
