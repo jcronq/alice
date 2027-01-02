@@ -1,0 +1,17 @@
+# The narrator of Modern MUD (its scripts/tts/tts_service.py, same model and voices as on the game's host) for the lines
+# of a fight, which are read the moment they are made: this CPU is quicker than the game host's.
+[Unit]
+Description=Modern MUD narrator for live fight lines (Kokoro, CPU)
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/mud-teller/teller.env
+ExecStart=%h/apps/mud-teller/voice/venv/bin/python %h/apps/mud-teller/voice/tts_service.py \
+  --model %h/apps/mud-teller/voice/kokoro-v1.0-timed.onnx --voices %h/apps/mud-teller/voice/voices-v1.0.bin \
+  --host ${MUD_TELLER_HOST} --port 8797 --threads 6
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
