@@ -223,6 +223,10 @@ SPEAKING_DEFAULTS: dict[str, Any] = {
     # here, so that an update doesn't change how somebody's Alice behaves.
     # See alice_speaking.soul.
     "soul_pages": False,
+    # Pages: documents the owner and Alice write together in the app. ``false``
+    # takes them out of it, and she isn't told of them. Hot-reloadable.
+    # See core.pages and docs/components/pages.md.
+    "pages": True,
     # Self-merge policy (issue #784). Gate the auto-merge path on a
     # /code-review run so the pipeline catches diffs that pass CI but
     # still carry dead code / off-by-ones / subtle regressions.

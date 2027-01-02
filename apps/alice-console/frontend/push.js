@@ -3,7 +3,7 @@
 //  * reports this page's visibility (visibilitychange + 15 s heartbeat) so
 //    the server doesn't push while any console page is in view,
 //  * Account → Notifications: On/Off, Send test, other devices,
-//  * a tapped notification opens Chat and scrolls to that reply.
+//  * a tapped notification opens Chat and scrolls to that reply, or the page it is about, at the comment.
 (() => {
   "use strict";
   const $ = (sel) => document.querySelector(sel);
@@ -52,6 +52,7 @@
       return id;
     } catch { return fresh(); }
   })();
+  let page = "";   // the document that is open (pages.js): about that one he isn't told while he looks at it
   const visibleNow = () => document.visibilityState === "visible";
   // redirect: "manual" — when the Cloudflare Access session lapses the edge
   // 302s this to its login page; followed, that's a silent CORS failure, and
@@ -59,7 +60,7 @@
   // as an opaqueredirect / 401 instead, it tells <alice-chat> to show
   // "Signed out — tap to sign in".
   const beat = (visible) => {
-    post("/api/push/presence", { client_id: clientId, visible }, { keepalive: true, redirect: "manual" })
+    post("/api/push/presence", { client_id: clientId, visible, page }, { keepalive: true, redirect: "manual" })
       .then((r) => {
         if (r && (r.type === "opaqueredirect" || r.status === 401 || r.status === 403)) {
           window.dispatchEvent(new CustomEvent("alice-auth-lapsed", { detail: { source: "presence" } }));
@@ -72,6 +73,7 @@
   window.addEventListener("pageshow", () => beat(visibleNow()));
   setInterval(() => { if (visibleNow()) beat(true); }, 15000);
   beat(visibleNow());
+  document.addEventListener("console-doc", (e) => { page = e.detail.page; beat(visibleNow()); });
 
   // ---- notification tap → Chat, scrolled to the reply ----
   function openChatAt(msgId) {
@@ -103,7 +105,9 @@
     navigator.serviceWorker.addEventListener("message", (e) => {
       if (!e.data || e.data.type !== "alice-push-open") return;
       const review = /^\/review\/([a-z0-9-]+)$/.exec(e.data.url || "");
+      const doc = /^\/#page\/([a-z0-9-]+)(?:\/(c\d+(?:\.\d+)?))?$/.exec(e.data.url || "");
       if (review) window.consoleOpenReview(review[1], true);
+      else if (doc) window.consoleOpenDoc(doc[1], doc[2]);
       else openChatAt(String(e.data.msg_id || ""));
     });
   }
@@ -216,7 +220,7 @@
       current = local;
       toggle.textContent = "Turn off";
       testBtn.hidden = false;
-      return show("on", "Notifications: On", "This device gets a notification when Alice replies and no console page is open in front of you.");
+      return show("on", "Notifications: On", "This device gets a notification when Alice replies and no console page is open in front of you, and when she answers your comment on a page you aren't looking at.");
     }
     toggle.textContent = "Turn on";
     return show("off", "Notifications: Off", "");

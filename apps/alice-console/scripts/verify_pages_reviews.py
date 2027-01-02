@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Review pages in the console's Pages menu (computer) and Pages sheet (phone).
+"""Review pages in the app's list of Pages.
 
 All loopback, invented data: this tree's console in front of the REAL status
 site on a temporary STATUS_DIR. Per viewport, and with the device set to light
 and to dark, without a reload in between:
-  none   the menu and the top bar are as they were before review pages.
-  few    a new page shows up by itself, first and marked as waiting; the top bar
-         keeps its four pages; a tap opens /review/<slug>; after his answer it is
+  none   the pages programs keep up, and no word of reviews.
+  few    a new page shows up by itself, first and marked as waiting; a tap opens /review/<slug>; after his answer it is
          among the answered ones, and opens with the answer shown.
-  many   a few of each kind, and the rest on request with the menu still open;
+  many   a few of each kind, and the rest on request in place;
          everything can be scrolled to, nothing is wider than the screen.
   gone   without the status site there is no script error.
 
@@ -97,22 +96,16 @@ async def run(base: str, cfg, srv, out: Path) -> None:
                 page.on("pageerror", lambda e, errors=errors: errors.append(str(e)))
                 await login(page, base)
                 await page.evaluate("window.notReloaded = true")
-                opener, box = ("#pagesSheetBtn", "#pagesSheetList") if phone else ("#pagesMoreBtn", "#pagesMoreMenu")
-                scroller = "#pagesSheet .sheet" if phone else box
-                entries = page.locator(f"{box} > *")
+                opener, box = '.tab[data-tab="pages"] >> visible=true', "#pagesView"
+                entries = page.locator("#pagesWaiting > *, #pagesRest > *")
                 texts = lambda: entries.all_inner_texts()  # noqa: E731, B023
-                top = lambda: page.locator("#pageTabs .page-tab").all_inner_texts()  # noqa: E731, B023
-
-                async def closed() -> None:
-                    if await page.locator(box).is_visible():
-                        await page.keyboard.press("Escape")
 
                 async def shot(what: str) -> None:
                     await page.screenshot(path=str(out / f"{name}-{what}.png"))
 
                 await page.wait_for_selector(f"{box} .page-tab", state="attached")
                 await page.click(opener)
-                check(await texts() == (PAGES if phone else PAGES[4:]), f"{name}: none: the menu as before")
+                check((await texts())[1:] == PAGES, f"{name}: none: the pages of programs")
                 await shot("none")
 
                 add(cfg, "voice", TITLES[0], 0)
@@ -124,8 +117,6 @@ async def run(base: str, cfg, srv, out: Path) -> None:
                 check(got[1].lower() == f"{TITLES[0]} waiting".lower() and got[-3].startswith(f"{TITLES[4]} Answered · ")
                       and got[-2].startswith(f"{TITLES[1]} Closed · ") and got[-1].startswith(f"{TITLES[3]} Changes asked · ") and got[-1].split()[-1].isdigit(),
                       f"{name}: few: waiting first, answered last, newest first, with dates: {got}")
-                check(phone or await top() == PAGES[:4], f"{name}: few: the top bar keeps its pages")
-                check(await page.locator(box).is_visible(), f"{name}: few: the open menu stayed open")
                 await shot("few")
 
                 await page.click(f'{box} [data-review="voice"]')
@@ -137,8 +128,6 @@ async def run(base: str, cfg, srv, out: Path) -> None:
                 await page.wait_for_selector(f'{box} [data-review="voice"]:not(:has(.status))', state="attached", timeout=12000)
                 await page.click(opener)
                 check("waiting for your answer" not in " ".join(await texts()).lower(), f"{name}: after the answer nothing waits")
-                check(page.url == f"{base}/review/voice" and await page.locator("#reviewPage").is_visible(), f"{name}: opening the menu leaves the page behind it")
-                check(await page.locator(f'{box} [data-review="voice"].active').count() == 1, f"{name}: the open page is marked")
                 await shot("answered")
                 await page.click(f'{box} [data-review="evening"]')
                 await page.wait_for_selector("text=You wrote: Softer, please.")
@@ -157,7 +146,7 @@ async def run(base: str, cfg, srv, out: Path) -> None:
                 check((await page.locator(f"{box} .menu-more").all_inner_texts()) == ["Show all 12", "Show older (39)"], f"{name}: many: says how many more")
                 await shot("many")
                 await page.click(f'{box} [data-more="waiting"]')
-                check(await count() == 17 and await page.locator(box).is_visible(), f"{name}: many: all that wait, menu still open")
+                check(await count() == 17 and await page.locator(box).is_visible(), f"{name}: many: all that wait, in place")
                 check(await page.evaluate("document.activeElement.dataset.review") == "wait-5", f"{name}: many: the focus is on the first new one")
                 await page.click(f'{box} [data-more="done"]')
                 await page.wait_for_selector(f'{box} [data-review="done-20"]')
@@ -168,17 +157,14 @@ async def run(base: str, cfg, srv, out: Path) -> None:
                 check(await count() == 56, f"{name}: many: a poll leaves them there")
                 last = page.locator(f'{box} [data-review="done-39"]')
                 await last.scroll_into_view_if_needed()
-                fits = await page.evaluate("""s => { const e = document.querySelector(s), r = e.getBoundingClientRect();
-                    return r.top >= 0 && r.bottom <= innerHeight + 1 && e.scrollWidth <= e.clientWidth && document.documentElement.scrollWidth <= innerWidth; }""", scroller)
-                check(fits, f"{name}: many: fits the screen and scrolls inside")
+                check(await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: many: nothing is wider than the screen")
                 if phone:
-                    small = await page.locator(f"{box} > *:not(.menu-label)").evaluate_all("l => l.filter(e => e.getBoundingClientRect().height < 44).length")
+                    small = await page.locator("#pagesWaiting > *:not(.menu-label), #pagesRest > *:not(.menu-label)").evaluate_all("l => l.filter(e => e.getBoundingClientRect().height < 44).length")
                     check(small == 0, f"{name}: many: everything is big enough to tap")
                 await shot("many-end")
-                await closed()
+                await page.evaluate("window.consoleActivateTab('chat')")
                 await page.click(opener)
                 check(await count() == 10, f"{name}: many: folded again the next time")
-                await closed()
                 check(await page.evaluate("window.notReloaded"), f"{name}: all without a reload")
                 check(not errors, f"{name}: no script errors {errors}")
                 pages.append((name, page, errors))

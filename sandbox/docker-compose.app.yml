@@ -41,7 +41,7 @@ services:
       ALICE_MIND: /home/alice/alice-mind
       ALICE_CONSOLE_INSTANCE: "Alice"
       # What it shows. Everything else in the console belongs to the author's house.
-      ALICE_CONSOLE_PARTS: "${ALICE_APP_PARTS:-chat,tasks,activity,about,config,services,credentials}"
+      ALICE_CONSOLE_PARTS: "${ALICE_APP_PARTS:-chat,tasks,activity,pages,about,config,services,credentials}"
       ALICE_CONSOLE_ADDRESS: "${ALICE_APP_ADDRESS:-}"
       ALICE_UPDATE_NOTICE: "${ALICE_UPDATE_NOTICE:-on}"
       ALICE_CONSOLE_AUTH: /data/auth.json

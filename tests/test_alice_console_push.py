@@ -657,3 +657,192 @@ def test_what_he_heard_on_the_phone_is_not_pushed(store):
     assert sender.sent == []
     run(n.on_alice_row(alice(2)))
     assert len(sender.sent) == 1
+
+
+# ─── an answer to a comment on a page ────────────────────────────────
+
+
+@pytest.fixture
+def house(store, tmp_path):
+    """A mind with a page and a comment on it, and what the console does with Alice's answers there."""
+    from types import SimpleNamespace
+
+    from backend import pages as documents
+
+    docs = documents.Documents(Path(__file__).resolve().parents[1], tmp_path / "mind")
+    (tmp_path / "mind/inner/surface").mkdir(parents=True)
+    docs.pages.create("Garden plan", "The beds lie by the fence.\n\nWater them.")
+    docs.pages.comment("garden-plan", "Which fence?", key="k-123456")
+    clock = Clock()
+    n, presence = make_notifier(store, clock)
+    n.theirs = lambda user: user == "jason"
+    store.upsert("jason", sub(), "iPhone")
+    answers = documents.Answers(docs)
+    assert answers.new() == []
+
+    def look(wait: float = 0) -> list[dict]:
+        """A round of the watcher, ``wait`` seconds later → what has been sent since the last."""
+        clock.t += wait
+        for a in answers.new():
+            n.on_answer(a)
+        before = len(n.sender.sent)
+        run(n.tick())
+        return [p for _, p in n.sender.sent[before:]]
+
+    return SimpleNamespace(pages=docs.pages, docs=docs, n=n, presence=presence, look=look, clock=clock, answers=answers, store=store, mind=tmp_path / "mind")
+
+
+PLAN = "garden-plan"
+
+
+def test_a_reply_on_a_page_is_told_with_its_name_and_leads_to_it(house):
+    house.pages.reply(PLAN, "c1", "The **south** one. " + "It gets sun until six. " * 20)
+    assert house.look() == []                                            # there may be more to come
+    (p,) = house.look(31)
+    assert p["title"] == "Garden plan" and p["body"].startswith("The south one. It gets sun") and len(p["body"]) == push.PREVIEW_CHARS
+    assert p["url"] == "/#page/garden-plan/c1.1"
+    assert house.look(60) == []                                          # once
+
+
+def test_a_suggestion_to_a_comment_is_told(house):
+    house.pages.write(PLAN, [{"do": "set", "block": "b2", "md": "Water them at seven."}], base=1, comment="c1", offer=True)
+    house.pages.write(PLAN, [{"do": "delete", "block": "b1"}], base=1, offer=True)     # not to a comment
+    house.look()
+    (p,) = house.look(31)
+    assert (p["title"], p["body"], p["url"]) == ("Garden plan", "Suggestion: Water them at seven.", "/#page/garden-plan/c1")
+
+
+@pytest.mark.parametrize("first", ["reply", "suggestion"])
+def test_close_together_is_one_and_her_words_win(house, first):
+    suggest = lambda: house.pages.write(PLAN, [{"do": "delete", "block": "b2"}], base=1, comment="c1", offer=True)  # noqa: E731
+    reply = lambda: house.pages.reply(PLAN, "c1", "I'd leave it out.")  # noqa: E731
+    for step in (reply, suggest) if first == "reply" else (suggest, reply):
+        step()
+        assert house.look(10) == []
+    (p,) = house.look(31)
+    assert p["body"] == "I'd leave it out."
+
+
+def test_several_replies_make_one_and_another_thread_its_own(house):
+    for text in ("The south one.", "No, the east one.", "The east one, by the gate."):
+        house.pages.reply(PLAN, "c1", text)
+        assert house.look(5) == []
+    house.pages.comment(PLAN, "How often?", key="k-234567")
+    house.pages.reply(PLAN, "c2", "Every evening.")
+    house.look(1)
+    sent = house.look(40)
+    assert [(p["body"], p["url"]) for p in sent] == [("The east one, by the gate.", "/#page/garden-plan/c1.3"), ("Every evening.", "/#page/garden-plan/c2.1")]
+    assert len({p["tag"] for p in sent}) == 2
+    house.pages.reply(PLAN, "c1", "I have measured it.")                 # much later: a new one, in the place of the old
+    house.look()
+    (p,) = house.look(31)
+    assert p["tag"] == sent[0]["tag"] and p["url"].endswith("/c1.4")
+
+
+def test_on_it_is_not_told(house):
+    house.pages.reply(PLAN, "c1", "I'll look.", working=True)
+    assert house.look() == house.look(31) == []
+    house.pages.reply(PLAN, "c1", "The south one.")
+    house.look()
+    assert [p["body"] for p in house.look(31)] == ["The south one."]
+
+
+def test_not_while_that_page_is_in_front_of_them(house):
+    def reply():
+        house.pages.reply(PLAN, "c1", "The south one.")
+        return house.look()
+
+    house.presence.report("jason", "computer", True, PLAN)
+    assert reply() == house.look(31) == []
+    house.presence.report("jason", "computer", True, PLAN)
+    house.presence.report("jason", "computer", False, PLAN)              # open, but not visible
+    reply()
+    assert len(house.look(31)) == 1
+    house.presence.report("jason", "computer", True, "other-page")       # the app is open, this page isn't
+    reply()
+    assert len(house.look(31)) == 1
+    reply()
+    house.presence.report("jason", "computer", True, PLAN)               # opened before it was due
+    assert house.look(31) == []
+
+
+def test_an_answer_and_the_chat_dont_take_each_others_place(house):
+    run(house.n.on_alice_row(alice(1)))
+    house.pages.reply(PLAN, "c1", "The south one.")
+    house.look(1)
+    run(house.n.on_alice_row(alice(2)))
+    house.look(31)
+    assert [p["body"] for _, p in house.n.sender.sent] == ["reply 1", "reply 2", "The south one."]
+    topics = {push.topic(p["tag"]) for _, p in house.n.sender.sent}
+    assert len(topics) == 2 and all(len(t) <= 32 for t in topics) and push.topic(push.TAG) == push.TAG
+
+
+def test_only_the_owner_and_only_devices_that_have_them_on(house):
+    house.store.upsert("katie", sub(FCM), "phone")
+    house.pages.reply(PLAN, "c1", "The south one.")
+    house.look()
+    house.look(31)
+    assert [ep for ep, _ in house.n.sender.sent] == [APPLE]
+    house.store.delete_endpoint("jason", APPLE)
+    house.pages.reply(PLAN, "c1", "Or the east one.")
+    house.look()
+    assert house.look(31) == []
+
+
+def test_answers_from_before_and_pages_put_back_are_not_told(house):
+    import shutil
+
+    house.pages.reply(PLAN, "c1", "The south one.")
+    house.answers.reset()                                                # nobody had them on; or the console was away
+    assert house.look() == house.look(31) == []
+    away = house.mind / "away"
+    shutil.move(house.mind / "inner/pages" / PLAN, away)
+    house.answers.reset()
+    house.look()
+    f = away / "page.json"
+    f.write_text(f.read_text().replace('"at": "20', '"at": "19'))
+    shutil.move(away, house.mind / "inner/pages" / PLAN)
+    assert house.look() == house.look(31) == []
+
+
+def test_switched_off_pages_tell_nothing_and_a_damaged_one_is_passed_over(house):
+    (house.mind / "inner/pages/broken").mkdir()
+    (house.mind / "inner/pages/broken/page.json").write_text("{")
+    house.pages.reply(PLAN, "c1", "The south one.")
+    house.look()
+    assert len(house.look(31)) == 1
+    (house.mind / "config").mkdir()
+    (house.mind / "config/alice.config.json").write_text('{"speaking": {"pages": false}}')
+    house.pages.reply(PLAN, "c1", "Or the east one.")
+    assert house.look() == house.look(31) == []
+
+
+def test_the_watcher_tells_answers_also_while_the_chat_cant_be_read(house):
+    house.n.window = 0.02
+    house.n.clock = __import__("time").monotonic
+
+    async def no_chat():
+        raise OSError("status site down")
+
+    async def go():
+        t = asyncio.create_task(push.watch_loop(house.n, house.store, no_chat, interval=0.01, answers=house.answers))
+        await asyncio.sleep(0.1)
+        house.pages.reply(PLAN, "c1", "The south one.")
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if house.n.sender.sent:
+                break
+        t.cancel()
+
+    run(go())
+    assert [p["body"] for _, p in house.n.sender.sent] == ["The south one."]
+
+
+def test_the_app_says_which_page_is_in_front(api):
+    c, *_ = api
+    c.post("/api/push/presence", json={"client_id": "t9", "visible": True, "page": PLAN})
+    seen = main.app.state.push.presence
+    assert seen.watching("jason", PLAN) and not seen.watching("jason", "other") and seen.watching("jason")
+    c.post("/api/push/presence", json={"client_id": "t9", "visible": False})
+    assert not seen.watching("jason", PLAN)
+    assert main.app.state.push.theirs("jason") and not main.app.state.push.theirs("mallory")

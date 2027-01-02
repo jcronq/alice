@@ -75,6 +75,7 @@ def page(console, request):
         pg.fill("#password", PASSWORD)
         pg.click('.login-form button[type="submit"]')
         pg.wait_for_selector("#profileBtn")
+        pg.wait_for_function("() => document.body.dataset.tab")                  # started: a tap before that is lost
         yield pg
         browser.close()
 

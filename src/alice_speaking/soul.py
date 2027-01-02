@@ -168,6 +168,16 @@ def for_chat_surface(
         return PUBLIC
 
 
+def for_owner(ctx: Any) -> Audience:
+    """The audience of something only the owner reads, such as an answer on a page."""
+    try:
+        person = _owner(ctx)
+        return Audience("person", person.id, cue_query.may_see_chat(ctx, None)) if person is not None else PUBLIC
+    except Exception:  # noqa: BLE001
+        log.debug("soul: couldn't tell who reads the page", exc_info=True)
+        return PUBLIC
+
+
 def _may_be(person: Any, speaker: Any) -> bool:
     """False when voice ID heard someone other than ``person``. Typed text, a
     clip too short to tell and "probably them" count as the console's owner."""

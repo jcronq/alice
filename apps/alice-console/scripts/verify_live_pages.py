@@ -9,7 +9,7 @@ served by
 
 For desktop 1440x900 and iPhone 390x844, without ever reloading:
   console  — open a page and scroll down; publish a new page in pages.json →
-             it shows in the nav (top tabs / phone Pages sheet); rewrite the open
+             it shows in the list under Pages; rewrite the open
              page's markdown → #pageBody updates, scroll position kept, no
              "Loading…" flash; hide the new page → it disappears; while the tab
              is hidden no polls; on visible it refreshes at once.
@@ -37,6 +37,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 sys.path[:0] = [str(REPO / "src"), str(REPO)]
+from _nav import open_tab  # noqa: E402
 from verify_local_backends import fake_llama, fake_status_site, free_port, serve, start_console  # noqa: E402
 from verify_nav_redesign import login  # noqa: E402
 
@@ -57,7 +58,8 @@ def console_status_app(status_dir: Path):
 
     @app.get("/pages.json")
     async def pages():
-        return JSONResponse(json.loads((status_dir / "pages.json").read_text()))
+        p = status_dir / "pages.json"
+        return JSONResponse(json.loads(p.read_text())) if p.is_file() else PlainTextResponse("missing", status_code=404)
 
     @app.get("/assets/{path:path}")
     async def asset(path: str):
@@ -118,10 +120,8 @@ async def check_console(browser, base: str, sd: Path, out: Path) -> list[str]:
         reloads = await page.evaluate("performance.getEntriesByType('navigation').length")
 
         # open the long page, scroll down
-        if mobile:
-            await page.click("#pagesSheetBtn"); await page.click('#pagesSheetList [data-slug="engine"]')
-        else:
-            await page.click('#pageTabs [data-slug="engine"]')
+        await open_tab(page, "pages")
+        await page.click('#pagesRest [data-slug="engine"]')
         await page.wait_for_selector("#pageBody h1")
         await page.evaluate("""() => { window.scrollTo(0, 600);
           for (let el = document.querySelector('#pageBody'); el; el = el.parentElement) if (el.scrollHeight > el.clientHeight + 10) el.scrollTop = 600; }""")
@@ -135,21 +135,12 @@ async def check_console(browser, base: str, sd: Path, out: Path) -> list[str]:
         # 1. publish a new page → appears in nav, no reload
         write_pages(sd, [{"slug": "index", "title": "Overview"}, {"slug": "engine", "title": "Engine"},
                          {"slug": "style-bible", "title": "Style bible"}])
-        sel = '#pagesSheetList [data-slug="style-bible"]' if mobile else '#pageTabs [data-slug="style-bible"]'
+        sel = '#pagesRest [data-slug="style-bible"]'
         try:
             await page.wait_for_selector(sel, state="attached", timeout=POLL_WAIT_MS)
         except Exception:
             fails.append(f"{tag}: new page did not appear in the nav without reload")
-        if mobile:
-            await page.click("#pagesSheetBtn"); await page.wait_for_timeout(300)
-            await page.screenshot(path=str(out / f"console-{tag}-sheet-new-page.png"), full_page=True)
-            # the open sheet must survive an unchanged poll
-            await page.wait_for_timeout(6000)
-            if await page.locator("#pagesSheet").is_hidden():
-                fails.append(f"{tag}: Pages sheet closed by an unchanged poll")
-            await page.keyboard.press("Escape")
-        else:
-            await page.screenshot(path=str(out / f"console-{tag}-new-page.png"))
+        await page.screenshot(path=str(out / f"console-{tag}-new-page.png"))
 
         # 2. edit the open page's markdown → content updates, scroll kept, no flash
         await page.wait_for_timeout(200)

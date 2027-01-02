@@ -1,9 +1,9 @@
 // alice-console primary nav.
 //
-// Primary nav = Chat · Tasks · Activity · <Alice-published pages>.
+// Primary nav = Chat · Tasks · Activity · Pages.
 // Machinery (Config/Services/Inference/Models/Credentials) + Profile +
 // "What Alice knows about you" + Sign out live in the avatar menu.
-// Phone (≤720px): bottom tab bar (Chat/Tasks/Activity/Pages), avatar top-right.
+// Phone (≤720px): the same four in a bottom tab bar, avatar top-right.
 //
 // Loaded BEFORE app.js so it can stash the initial #page/<slug> hash
 // (app.js's bootstrap replaceState()s the hash synchronously).
@@ -12,7 +12,6 @@
   const initialHash = location.hash;
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (t) => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const MAX_TOP_PAGES = 4;
   const TITLES = { chat: "Chat", tasks: "Tasks", activity: "Activity", pages: "Pages", about: "About you",
                    review: "Review", config: "Config", services: "Services", inference: "Inference",
                    models: "Models", "model-notes": "Model notes", credentials: "Credentials", account: "Profile", secrets: "Secrets" };
@@ -75,7 +74,7 @@
   const link = (href, text) => anchor(href, text);
   const setCount = (id, n) => { const el = $(id); if (el) el.textContent = n; };
 
-  // ─── menus (profile + pages overflow + phone sheet) ───
+  // ─── menus ───
   const menuButtons = [];
   function wireMenu(btn, menu) {
     menuButtons.push(btn);
@@ -83,7 +82,6 @@
       e.stopPropagation();
       const open = menu.hidden;
       closeMenus();
-      if (open) foldReviews();
       menu.hidden = !open;
       btn.setAttribute("aria-expanded", String(open));
     });
@@ -91,7 +89,6 @@
   function closeMenus() {
     document.querySelectorAll(".menu").forEach(m => { m.hidden = true; });
     menuButtons.forEach(b => b.setAttribute("aria-expanded", "false"));     // others on the page say what they open themselves
-    const sheet = $("#pagesSheet"); if (sheet) sheet.hidden = true;
   }
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".menu")) closeMenus();
@@ -125,24 +122,26 @@
       : `<span class="dim">${esc([state, r.at ? day(r.at) : ""].filter(Boolean).join(" · "))}</span>`);
     return a;
   }
-  // What a menu holds: waiting reviews, the pages, settled reviews.
-  function menuEntries(list, cls) {
-    const label = (text) => Object.assign(document.createElement("div"), { className: "menu-label", textContent: text });
-    const more = (key, text, act) => {
-      const b = Object.assign(document.createElement("button"), { type: "button", className: "btn-link menu-more", textContent: text });
-      b.dataset.more = key;
-      b.addEventListener("click", (e) => { e.stopPropagation(); act(); });   // the menu stays open
-      return b;
-    };
-    const { waiting, done, done_total: total } = reviews;
-    const plain = list.map(p => pageButton(p, `${cls} page-tab`));
-    if (!waiting.length && !total) return plain;
-    const out = [], first = allWaiting ? waiting : waiting.slice(0, REVIEWS_SHOWN);
-    if (first.length) out.push(label("Waiting for your answer"), ...first.map(r => reviewEntry(r, cls)));
+  // Pages: what waits for an answer comes before the documents (pages.js); after them the pages that
+  // programs keep up, and the settled reviews.
+  const label = (text) => Object.assign(document.createElement("div"), { className: "menu-label", textContent: text });
+  const more = (key, text, act) => {
+    const b = Object.assign(document.createElement("button"), { type: "button", className: "btn-link menu-more", textContent: text });
+    b.dataset.more = key;
+    b.addEventListener("click", (e) => { e.stopPropagation(); act(); });
+    return b;
+  };
+  const CLS = "menu-item sheet-item";
+  function waitingEntries() {
+    const { waiting } = reviews, first = allWaiting ? waiting : waiting.slice(0, REVIEWS_SHOWN), out = [];
+    if (first.length) out.push(label("Waiting for your answer"), ...first.map(r => reviewEntry(r, CLS)));
     if (first.length < waiting.length) out.push(more("waiting", `Show all ${waiting.length}`, () => { allWaiting = true; renderPageNav(); }));
-    if (plain.length) out.push(label("Pages"), ...plain);
-    const old = done.slice(0, doneShown);
-    if (old.length) out.push(label("Answered or closed"), ...old.map(r => reviewEntry(r, cls)));
+    return out;
+  }
+  function restEntries() {
+    const { done, done_total: total } = reviews, kept = pages.filter(p => !p.doc), old = done.slice(0, doneShown), out = [];
+    if (kept.length) out.push(label("Kept up by programs"), ...kept.map(p => pageButton(p, `${CLS} page-tab`)));
+    if (old.length) out.push(label("Answered or closed"), ...old.map(r => reviewEntry(r, CLS)));
     if (old.length < total) out.push(more("done", `Show older (${total - old.length})`, () => { doneShown += REVIEWS_STEP; loadPages(); }));
     return out;
   }
@@ -161,24 +160,15 @@
     renderPageNav();
   }
   function renderPageNav() {
-    const top = $("#pageTabs"), more = $("#pagesMore"), moreMenu = $("#pagesMoreMenu"), sheet = $("#pagesSheetList");
-    top.replaceChildren(...pages.slice(0, MAX_TOP_PAGES).map(p => pageButton(p, "tab page-tab")));
-    const rest = pages.slice(MAX_TOP_PAGES);
-    const inMenu = menuEntries(rest, "menu-item"), inSheet = menuEntries(pages, "menu-item sheet-item");
-    more.hidden = inMenu.length === 0;
-    fillMenu(moreMenu, inMenu);
-    const none = () => [Object.assign(document.createElement("p"), { className: "dim", textContent: "No pages published." })];
-    fillMenu(sheet, inSheet.length ? inSheet : none());
-    const inView = menuEntries(pages, "menu-item sheet-item");
-    fillMenu($("#pagesView"), inView.length ? inView : none());
+    fillMenu($("#pagesWaiting"), waitingEntries());
+    fillMenu($("#pagesRest"), restEntries());
     markActivePage();
   }
   function markActivePage() {
     document.querySelectorAll(".page-tab").forEach(b => b.classList.toggle("active", b.dataset.slug === currentPage));
     document.querySelectorAll(".review-entry").forEach(a => a.classList.toggle("active", a.dataset.review === currentReview));
-    const anyMore = [...document.querySelectorAll("#pagesMoreMenu .page-tab")].some(b => b.dataset.slug === currentPage);
-    $("#pagesMoreBtn")?.classList.toggle("active", anyMore);
-    $("#pagesSheetBtn")?.classList.toggle("active", !!currentPage);
+    // A page is open: its way back is lit.
+    document.querySelectorAll('.tab[data-tab="pages"]').forEach(b => b.classList.toggle("active", ["pages", "page", "doc"].includes(document.body.dataset.tab)));
   }
   // Published-page extras on top of md(): a colour chip next to inline-code
   // hex colours (and ▇ placeholder cells in the same table row take that
@@ -228,7 +218,8 @@
   }
   window.consoleOpenLightbox = openLightbox;
   let pageMarkdown = null;  // markdown last rendered into #pageBody (live refresh diff)
-  async function openPage(slug) {
+  async function openPage(slug, comment = "") {
+    if (pages.find(p => p.slug === slug)?.doc) { window.consoleOpenDoc(slug, comment); return; }
     // The full address in one step: a refresh that caught a bare #page opened Chat.
     if (!window.consoleActivateTab("page", `/#page/${slug}`)) return;
     currentPage = slug;
@@ -242,6 +233,7 @@
     try {
       const d = await getJSON(`/api/nav/page/${encodeURIComponent(slug)}`);
       if (currentPage !== slug) return;
+      if (d.doc) { window.consoleOpenDoc(slug, comment); return; }     // newer than the list here
       pageMarkdown = d.markdown;
       renderPage(body, d.markdown);
       window.consoleRead?.mount($("#pageRead"), `page/${slug}`);
@@ -281,7 +273,7 @@
     // null: the reviews couldn't be read just now; missing: an older console.
     if (nextReviews === null) nextReviews = reviews;
     else if (!nextReviews) nextReviews = NO_REVIEWS;
-    const sig = (l, r) => JSON.stringify([l.map(p => [p.slug, p.title]), r]);
+    const sig = (l, r) => JSON.stringify([l.map(p => [p.slug, p.title, p.doc]), r]);
     if (renderedPages && sig(next, nextReviews) === sig(pages, reviews)) return;
     pages = next;
     reviews = nextReviews;
@@ -701,9 +693,10 @@
     const name = e.detail.name;
     currentReview = name === "review" ? window.consoleReviewPath() : null;
     if (name !== "page") currentPage = null;
-    markActivePage();
     if (TITLES[name]) $("#mobileTitle").textContent = TITLES[name];
     document.body.dataset.tab = name;
+    if (name === "pages") foldReviews();
+    markActivePage();
     const sys = ["config", "services", "inference", "models", "credentials", "account", "about", "model-notes", "secrets"].includes(name);
     $("#profileBtn")?.classList.toggle("active", sys);
     if (name === "tasks") loadTasks();
@@ -741,11 +734,6 @@
   document.addEventListener("DOMContentLoaded", async () => {
     wireMenu($("#profileBtn"), $("#profileMenu"));
     $("#profileBtn").addEventListener("click", () => { if (!document.body.classList.contains("role-limited")) loadUsage(); });
-    wireMenu($("#pagesMoreBtn"), $("#pagesMoreMenu"));
-    $("#pagesSheetBtn").addEventListener("click", (e) => {
-      e.stopPropagation(); const s = $("#pagesSheet"); const open = s.hidden; closeMenus(); if (open) foldReviews(); s.hidden = !open;
-    });
-    $("#pagesSheet").addEventListener("click", (e) => { if (e.target.id === "pagesSheet" || e.target.closest(".menu-item")) closeMenus(); });
     $("#pageBody").addEventListener("click", (e) => { const i = e.target.closest("img.md-thumb"); if (i) openLightbox(i); });
     $("#woyList").addEventListener("click", (e) => {
       const b = e.target.closest("button[data-act]");
@@ -789,8 +777,8 @@
     }
     loadTasks(); loadActivity(); loadUsage();   // badges on boot
     await loadPages();
-    const m = /^#page\/([a-z0-9-]+)$/.exec(initialHash);
-    if (m) openPage(m[1]);
+    const m = /^#page\/([a-z0-9-]+)(?:\/(c\d+(?:\.\d+)?))?$/.exec(initialHash);
+    if (m) openPage(m[1], m[2]);
     setInterval(() => { loadTasks(); loadActivity(); }, 30000);
     if (!document.hidden) pagesTimer = setInterval(pollPages, PAGES_POLL_MS);
     document.addEventListener("visibilitychange", syncPagesPolling);

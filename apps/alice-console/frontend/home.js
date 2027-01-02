@@ -9,7 +9,7 @@
     const gone = (n) => { if (n) { n.hidden = true; n.classList.add("part-off"); } };
     for (const part of off) document.querySelectorAll(`.tab[data-tab="${part}"], [data-panel="${part}"], ${part === "voice" ? '.config-section-btn[data-section="voice"], .config-section[data-section="voice"]' : "[data-none]"}`).forEach(gone);
     document.querySelector("#loginForm #username")?.focus();
-    if (off.has("pages")) document.querySelectorAll("#pagesMore, #pagesSheetBtn, .nav-sep, #pageTabs").forEach(gone);
+    if (off.has("pages")) document.querySelectorAll('[data-panel="page"], [data-panel="doc"]').forEach(gone);
     // An address of a part that isn't there opens the chat.
     if (off.has(location.hash.slice(1))) history.replaceState(null, "", "/#chat");
   }

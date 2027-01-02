@@ -865,7 +865,12 @@ class TurnRunner:
     def persona_prompt(self) -> Optional[str]:
         """The persona fragment, plus the core soul page when that is on.
         The same on every turn, or the prompt cache would be lost."""
-        return self.soul.system_prompt(self._system_prompt)
+        persona = self.soul.system_prompt(self._system_prompt)
+        if self._cfg.speaking.get("pages") is False:
+            return persona
+        from prompts import load as load_prompt
+
+        return "\n\n".join(part for part in (persona, load_prompt("speaking.pages").strip()) if part)
 
     def _build_spec(self, thinking: ThinkingLevel = DEFAULT_TURN_THINKING) -> KernelSpec:
         max_seconds, stall_seconds, tool_stall_seconds = self._turn_budget()

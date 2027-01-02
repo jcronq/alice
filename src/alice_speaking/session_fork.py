@@ -98,7 +98,8 @@ KEEP_STEPS = 12
 MAX_WORDS = 2500
 #: What people wrote and she hasn't answered, or a call: the main session's.
 _PEOPLES_SURFACES = frozenset(
-    {"status-chat", "cut-off-requests", "mid-turn-recovered", "mid-turn-recovered-summary", "call-not-answered"}
+    {"status-chat", "cut-off-requests", "mid-turn-recovered", "mid-turn-recovered-summary", "call-not-answered",
+     "page-comment"}
 )
 _SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _TYPE = re.compile(r"^type:\s*[\"']?([\w-]+)", re.M)
