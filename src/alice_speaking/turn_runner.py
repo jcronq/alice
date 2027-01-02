@@ -865,7 +865,12 @@ class TurnRunner:
     def persona_prompt(self) -> Optional[str]:
         """The persona fragment, plus the core soul page when that is on.
         The same on every turn, or the prompt cache would be lost."""
-        return self.soul.system_prompt(self._system_prompt)
+        persona = self.soul.system_prompt(self._system_prompt)
+        if self._cfg.speaking.get("pages") is False:
+            return persona
+        from prompts import load as load_prompt
+
+        return "\n\n".join(part for part in (persona, load_prompt("speaking.pages").strip()) if part)
 
     def _build_spec(self, thinking: ThinkingLevel = DEFAULT_TURN_THINKING) -> KernelSpec:
         max_seconds, stall_seconds, tool_stall_seconds = self._turn_budget()
@@ -1367,7 +1372,7 @@ class TurnRunner:
                 self.last_interrupted = str(result.error)
                 await self._notify_turn_aborted(turn_id, str(result.error), spec)
             elif not silent and self._backend.harness == "pi-mono":
-                await self._notify_plan_problem(turn_id, str(result.error or ""))
+                await self._notify_plan_problem(turn_id, str(result.error or ""), str(spec.model or ""))
             # MCP bridge watchdog: a bridge-down marker on the error
             # result is the post-hoc form of the same bridge death we
             # catch in the except branch above.
@@ -1451,10 +1456,11 @@ class TurnRunner:
         return KernelResult(text="", session_id=self.session_id, usage=None, duration_ms=None,
                             cost_usd=None, is_error=True, num_turns=None, error="interrupted")
 
-    async def _notify_plan_problem(self, turn_id: str, error: str) -> None:
-        """The ChatGPT sign-in or allowance ran out: say so plainly
-        instead of leaving the owner with silence. Never raises."""
-        problem = classify_plan_error(error)
+    async def _notify_plan_problem(self, turn_id: str, error: str, model: str = "") -> None:
+        """The ChatGPT sign-in or allowance ran out, or the owner's own model
+        can't be reached: say so plainly instead of leaving the owner with
+        silence. Never raises."""
+        problem = classify_plan_error(error, model)
         if problem is None or self._turn_aborted_notifier is None:
             return
         self._events.emit(

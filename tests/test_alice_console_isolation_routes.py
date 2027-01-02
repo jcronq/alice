@@ -45,6 +45,7 @@ CONSOLE = {
         GET /apple-touch-icon.png  GET /icons/icon-192.png  GET /icons/icon-512.png  GET /icons/icon-maskable-512.png
         GET /api/push/vapid-public-key
         GET /welcome  GET /welcome.js  POST /api/first-run  GET /home.js  GET /home.css  GET /voice_extra.js
+        GET /page.js  GET /pages.js  GET /page.css
     """,
     SIGN_IN: """
         GET /  GET /review/{slug}  GET /swipe/  GET /move/
@@ -72,6 +73,8 @@ CONSOLE = {
         GET /api/model-options  GET /api/models  GET /api/credentials  POST /api/credentials/{key}
         GET /api/parts  POST /api/parts/{part}
         GET /api/links  POST /api/links
+        GET /api/pages  POST /api/pages  GET /api/pages/{page}  POST /api/pages/{page}/{what}
+        GET /api/pages/{page}/versions  GET /api/pages/{page}/versions/{n}  GET /api/pages/{page}/files/{name}
         GET /api/secrets  POST /api/secrets/save  POST /api/secrets/delete
         POST /api/secrets/service/save  POST /api/secrets/service/test  POST /api/secrets/service/delete  POST /api/secrets/service/old
         POST /api/account/fresh/options  POST /api/account/fresh/verify  POST /api/account/fresh/password

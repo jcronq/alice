@@ -48,7 +48,8 @@ def _show(args: argparse.Namespace) -> int:
         if spec.base_url:
             bits.append(f"base_url={spec.base_url}")
         print(f"{name:>10}: " + "  ".join(bits))
-        if spec.backend == "pi":
+        # A model on the owner's own computer needs no ChatGPT sign-in.
+        if spec.backend == "pi" and not spec.model.startswith("litellm/"):
             has_pi = True
 
     if has_pi:

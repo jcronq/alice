@@ -50,15 +50,16 @@ class NarrativeRequest:
     max_events: int = 500
 
 
-def _ensure_auth():
+def _ensure_auth(backend: object):
     """Resolve auth from env + alice.env into os.environ for the SDK subprocess.
 
     Returns the resolved ``AuthEnv``; ``mode == "none"`` means no
-    credentials were found and the caller should surface an error.
+    credentials were found and the caller should surface an error. pi has its
+    own sign-in, or none at all with a model on the owner's own computer.
     """
     from core.config.auth import ensure_auth_env
 
-    return ensure_auth_env()
+    return ensure_auth_env(mode_hint="pi" if getattr(backend, "backend", "") == "pi" else None)
 
 
 def _default_mind() -> pathlib.Path:
@@ -346,17 +347,17 @@ async def stream_narrative(
 ) -> AsyncIterator[dict]:
     """Yield events: {"type": "chunk", "text": "..."} and finally {"type": "done"}
     or {"type": "error", "message": "..."}."""
-    auth = _ensure_auth()
+    resolved_backend = (
+        _backend_with_model(backend, model) if backend is not None
+        else _load_viewer_backend(model_override=model)
+    )
+    auth = _ensure_auth(resolved_backend)
     if auth.mode == "none":
         yield {
             "type": "error",
             "message": "no Claude credentials in env or alice.env (set CLAUDE_CODE_OAUTH_TOKEN, or ANTHROPIC_BASE_URL + ANTHROPIC_API_KEY)",
         }
         return
-    resolved_backend = (
-        _backend_with_model(backend, model) if backend is not None
-        else _load_viewer_backend(model_override=model)
-    )
     async for ev in _run_kernel_stream(
         prompt, backend=resolved_backend, max_seconds=max_seconds
     ):
@@ -530,15 +531,15 @@ async def _run_once(
     max_output_tokens_hint: int = 500,
 ) -> tuple[str, float]:
     """Non-streaming LLM call — used for per-bucket summaries."""
-    auth = _ensure_auth()
-    if auth.mode == "none":
-        raise RuntimeError(
-            "no Claude credentials (set CLAUDE_CODE_OAUTH_TOKEN, or ANTHROPIC_BASE_URL + ANTHROPIC_API_KEY)"
-        )
     resolved_backend = (
         _backend_with_model(backend, model) if backend is not None
         else _load_viewer_backend(model_override=model)
     )
+    auth = _ensure_auth(resolved_backend)
+    if auth.mode == "none":
+        raise RuntimeError(
+            "no Claude credentials (set CLAUDE_CODE_OAUTH_TOKEN, or ANTHROPIC_BASE_URL + ANTHROPIC_API_KEY)"
+        )
     chunks: list[str] = []
     cost = 0.0
     async for ev in _run_kernel_stream(

@@ -1583,9 +1583,8 @@ table.channels-table select {
   width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8;
   stroke-linecap: round; stroke-linejoin: round; flex: none;
 }
-.nav-sep { width: 1px; height: 20px; background: var(--border); margin: 0 0.5rem; }
-.page-tabs { display: contents; }
-.page-tab { font-weight: 450; }
+#pagesView > div { max-width: 46rem; margin: 0 auto; }
+#pagesRest { padding-top: 1rem; }
 .nav-badge {
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
   background: var(--warn); color: #1a1408; font-size: 0.72rem; font-weight: 700;
@@ -1598,7 +1597,6 @@ table.channels-table select {
   box-shadow: 0 0 0 0 var(--accent); animation: navpulse 2s infinite;
 }
 @keyframes navpulse { 0% { box-shadow: 0 0 0 0 rgba(120,217,196,0.6); } 70% { box-shadow: 0 0 0 7px rgba(120,217,196,0); } 100% { box-shadow: 0 0 0 0 rgba(120,217,196,0); } }
-.nav-more { position: relative; }
 .caret { font-size: 0.7em; opacity: 0.7; }
 
 /* avatar + menus */
@@ -1671,7 +1669,6 @@ table.channels-table select {
 .menu-sep { height: 1px; background: var(--border-soft); margin: 0.3rem 0; }
 .menu-signout { color: var(--text-muted); }
 /* Pages menu + phone sheet: review pages above and below the pages */
-#pagesMoreMenu { width: 360px; max-height: calc(100vh - 90px); max-height: calc(100dvh - 90px); overflow-y: auto; overscroll-behavior: contain; }
 a.menu-item { text-decoration: none; }
 .review-entry-title { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .review-entry .dim, .review-entry .status { flex: none; }
@@ -1715,6 +1712,8 @@ a.menu-item { text-decoration: none; }
 .task-main { flex: 1 1 auto; }
 .task-title, .task-ctx, .task-links { overflow-wrap: anywhere; word-break: break-word; }
 .task-title a, .task-ctx a { color: var(--accent); }
+.task-card img { max-width: min(100%, 512px); border-radius: 6px; }
+.task-card img.md-thumb { cursor: zoom-in; }
 /* Ask bodies are markdown (numbered steps, sub-bullets): no 2-line clamp. */
 .task-ctx.task-md { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .task-md p, .task-md ol, .task-md ul { margin: 0.25rem 0 0; }
@@ -1888,7 +1887,7 @@ a.menu-item { text-decoration: none; }
 .err { color: var(--err); }
 
 /* bottom bar: phones only */
-.bottom-bar, .sheet-scrim, .menu-chat-only { display: none; }
+.bottom-bar, .menu-chat-only { display: none; }
 
 @media (min-width: 721px) and (max-width: 900px) {
   /* tablet portrait: one row; page tabs scroll; overflow menu stays reachable */
@@ -1930,13 +1929,10 @@ a.menu-item { text-decoration: none; }
   html:not(.ac-fit-viewport) .bottom-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 900; }
   html:not(.ac-fit-viewport) .app-main { padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
   html:not(.ac-fit-viewport) { scroll-padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
-  .sheet-scrim:not([hidden]) { display: flex; position: fixed; inset: 0; z-index: 950 /* over the bottom bar */; background: rgba(0,0,0,0.5); align-items: flex-end; }
-  .sheet { max-height: 85vh; max-height: 85dvh; overflow-y: auto; overscroll-behavior: contain; width: 100%; background: var(--bg-elev); border-radius: 14px 14px 0 0; padding: 0.4rem 0.6rem max(1rem, env(safe-area-inset-bottom, 0px)); }
-  .sheet-grip { width: 38px; height: 4px; border-radius: 2px; background: var(--border); margin: 0.3rem auto 0.4rem; }
   .sheet-item { min-height: 48px; font-size: 1rem; }
   .menu-more { min-height: 44px; }
-  .sheet > .menu-label:has(+ #pagesSheetList > .menu-label) { display: none; }   /* the groups have their own */
   .task-card { flex-direction: column; align-items: stretch; }
+  html:not(.in-app) #docBox { --sp-bottom: calc(58px + env(safe-area-inset-bottom, 0px)); }   /* the tab bar */
   /* Belt and braces: no single element may make a phone page scroll
      sideways (that shrinks and smears the whole layout incl. the header). */
   html:not(.ac-fit-viewport) .app-main { overflow-x: clip; }
@@ -1955,9 +1951,7 @@ body.role-limited .tab[data-tab="services"],
 body.role-limited .tab[data-tab="inference"],
 body.role-limited .tab[data-tab="models"],
 body.role-limited .tab[data-tab="credentials"],
-body.role-limited #pageTabs,
-body.role-limited #pagesMore,
-body.role-limited #pagesSheetBtn,
+body.role-limited .tab[data-tab="pages"],
 body.role-limited #usageRow,
 body.role-limited #notifySection { display: none !important; }
 
@@ -2074,7 +2068,7 @@ html.in-app {
   color-scheme: dark; -webkit-text-size-adjust: 100%;
 }
 html.in-app #aliceChat::part(shell) { border: 0; border-radius: 0; }
-html.in-app .app-header, html.in-app .bottom-bar, html.in-app .sheet-scrim, html.in-app .panel-head h2,
+html.in-app .app-header, html.in-app .bottom-bar, html.in-app .panel-head h2,
 html.in-app .review-back, html.in-app #aliceChat::part(header) { display: none !important; }
 html.in-app-starting .app-main { visibility: hidden; }   /* not the chat for a moment before a page */
 html.in-app .app-main { padding: 0.5rem 0.9rem calc(1.5rem + env(safe-area-inset-bottom, 0px)); }

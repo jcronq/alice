@@ -570,6 +570,11 @@ class SpeakingDaemon:
         # Set in ``handle_surface`` when ``_is_chat_surface(body)`` is
         # True, reset in ``finally``.
         self._current_turn_is_status_chat: bool = False
+        # The console chat the running turn came from ("" the main one, else somebody's
+        # own thread) and when the message was sent. None: it came from elsewhere.
+        self._current_chat: Optional[tuple[str, str]] = None
+        # The last one whose sender has been told that no answer comes for now.
+        self._chat_told: Optional[tuple[str, str]] = None
         # Reply channel for the current turn — set by handlers at entry,
         # cleared in finally. _send_message uses this when Alice picks
         # recipient='self' to dispatch back over the originating
@@ -2254,6 +2259,11 @@ class SpeakingDaemon:
         ``owner_only``: about the owner's account, so not for a group."""
         if owner_only and getattr(self, "_current_group_acl", None) is not None:
             return
+        chat = getattr(self, "_current_chat", None)
+        if chat is not None and self._current_reply_channel is None:
+            if chat == getattr(self, "_chat_told", None):
+                return          # the same message, tried once more
+            self._chat_told = chat
         await self._send_message(SELF_RECIPIENT, text)
 
     def _ack_mid_turn_queued(self, event: Any) -> None:
@@ -3534,7 +3544,7 @@ class SpeakingDaemon:
                 result_text = (result.text or "").strip()
                 is_error = bool(result.is_error or result.error)
                 on_pi = getattr(self.turn_runner._backend, "harness", "") == "pi-mono"
-                problem = classify_plan_error(result.error) if is_error and on_pi else None
+                problem = classify_plan_error(result.error, str(sub_spec.model or "")) if is_error and on_pi else None
                 if problem is not None:
                     result_text = f"{result_text}\n\n{problem.message()}".strip()
             except asyncio.CancelledError:
@@ -3963,6 +3973,10 @@ class SpeakingDaemon:
             return ""
         if recipient == SELF_RECIPIENT:
             channel = self._current_reply_channel
+            chat = getattr(self, "_current_chat", None)
+            if channel is None and chat is not None:
+                self._reply_in_console(chat[0], text, attachments)
+                return ""
             if channel is None:
                 raise RuntimeError(
                     "send_message(recipient='self') has no inbound channel "
@@ -4020,6 +4034,24 @@ class SpeakingDaemon:
         post_in_thread(self.turn_runner.chat_status_dir, "", text, reply=False)
         self._turn_last_outbound, self._turn_did_send = text, True
         return True
+
+    def _reply_in_console(self, thread: str, text: str, attachments: Optional[list[str]]) -> None:
+        """``send_message(recipient='self')`` in a turn that a message in the console or the
+        app began. She is told to run ``status-chat`` there, but a small model takes the tool
+        it knows, and the person saw no answer at all."""
+        from status_site.cli import post_reply
+
+        forks = getattr(self, "forks", None)
+        line = _about_to_say(self, forks.in_console(thread or None), text) if forks is not None else None
+        try:
+            post_reply(self.turn_runner.chat_status_dir, thread, text, attachments)
+        except BaseException:
+            if line is not None:
+                forks.said.drop(line)
+            raise
+        if line is not None and getattr(self, "_fork", None) is None:
+            forks.main_told(line.to, line.text)
+        self._turn_did_send = self._current_turn_replied = True
 
     async def _deliver(
         self,

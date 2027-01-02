@@ -227,16 +227,9 @@ async def shoot(base: str, out: Path, live: bool, actions: list[dict]) -> list[s
 
             pages = (await page.evaluate("fetch('/api/nav/pages').then(r => r.json())"))["pages"]
             if pages:
-                if mobile:
-                    await page.click("#pagesSheetBtn"); await page.wait_for_timeout(300)
-                    await snap("6-pages-sheet")
-                    await page.click(f'#pagesSheetList [data-slug="{pages[0]["slug"]}"]')
-                else:
-                    if await page.locator("#pagesMoreBtn").is_visible():
-                        await page.click("#pagesMoreBtn"); await page.wait_for_timeout(300)
-                        await snap("6-pages-more")
-                        await page.keyboard.press("Escape")
-                    await page.click(f'#pageTabs [data-slug="{pages[0]["slug"]}"]')
+                await page.click(nav("pages")); await page.wait_for_timeout(500)
+                await snap("6-pages")
+                await page.click(f'#pagesView [data-slug="{pages[0]["slug"]}"]')
                 await page.wait_for_timeout(900)
                 await snap(f"7-page-{pages[0]['slug']}")
                 if not (await page.locator("#pageBody").inner_text()).strip():

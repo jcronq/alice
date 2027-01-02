@@ -24,6 +24,10 @@ iOS 16.4+ supports for home-screen apps. Pieces:
   rows feed the notifier. Runs in the console process, so it works with no
   tab open.
 
+* **Pages** — Alice's answer to a comment (:class:`backend.pages.Answers`) goes the same way, to the
+  same person. It is held back only while that very page is in view. It waits ``COALESCE_S``, and
+  what comes to the same thread meanwhile makes one notification with it; each thread has its own.
+
 ``pywebpush`` is imported lazily (like py_webauthn): the module and its
 tests load without it; only real delivery needs it.
 """
@@ -32,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -65,6 +70,7 @@ PUSH_TTL_S = 6 * 3600  # push service may hold an undelivered message this long
 # rejects tokens without a valid mailto:/https: subject.
 VAPID_SUBJECT = _parts.address() or "https://console.jcronq.com"
 TAG = "alice-chat"
+PAGE_TAG = "alice-page:"  # + page and thread: a newer one of a thread replaces the older
 
 # Push services a subscription may point at. The server POSTs to the
 # endpoint, so an arbitrary URL would be an SSRF primitive for anyone with
@@ -281,25 +287,26 @@ class Presence:
     def __init__(self, ttl: float = PRESENCE_TTL_S, clock: Callable[[], float] = time.monotonic) -> None:
         self.ttl = ttl
         self.clock = clock
-        self._seen: dict[str, dict[str, float]] = {}
+        self._seen: dict[str, dict[str, tuple[float, str]]] = {}     # when, and which document is open there
 
-    def report(self, user: str, client_id: str, visible: bool) -> None:
+    def report(self, user: str, client_id: str, visible: bool, page: str = "") -> None:
         clients = self._seen.setdefault(user, {})
         if visible:
-            clients[client_id] = self.clock()
+            clients[client_id] = (self.clock(), page)
             if len(clients) > MAX_PRESENCE_CLIENTS:
                 oldest = min(clients, key=clients.__getitem__)
                 clients.pop(oldest, None)
         else:
             clients.pop(client_id, None)
 
-    def watching(self, user: str) -> bool:
+    def watching(self, user: str, page: str = "") -> bool:
+        """Any page of the console; with ``page``: this document of the two."""
         now = self.clock()
         clients = self._seen.get(user) or {}
-        for cid, at in list(clients.items()):
+        for cid, (at, _page) in list(clients.items()):
             if now - at > self.ttl:
                 clients.pop(cid, None)
-        return bool(clients)
+        return any(not page or page == there for _at, there in clients.values())
 
 
 # ─── payload ─────────────────────────────────────────────────────────
@@ -356,6 +363,19 @@ def payload_for(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def payload_for_answer(a: dict[str, Any]) -> dict[str, Any]:
+    """``a``: an answer to a comment (:meth:`core.pages.Pages.answers`). A suggestion stands beside the text, so its
+    notification leads to the comment it is for."""
+    said = preview({"text": a["text"]}) if a["text"].strip() else "a part could go"
+    return {
+        "title": a["title"],
+        "body": f"Suggestion: {said}" if a["suggestion"] else said,
+        "tag": f"{PAGE_TAG}{a['page']}/{a['thread']}",
+        "msg_id": "",
+        "url": f"/#page/{a['page']}/{a['thread'] if a['suggestion'] else a['id']}",
+    }
+
+
 def is_alice_reply(row: Any) -> bool:
     """A finished Alice message (reply or status post) — not a live trace
     card, draft or deleted row."""
@@ -381,6 +401,12 @@ def row_key(row: dict[str, Any]) -> str:
 Sender = Callable[[dict[str, Any], str, dict[str, str]], Awaitable[int]]
 
 
+def topic(tag: str) -> str:
+    """What the push service still holds is replaced by a newer message of the same topic: one for the chat, one for
+    each thread of a page. At most 32 characters of the base64url alphabet (RFC 8030)."""
+    return _b64u(hashlib.sha256(tag.encode()).digest())[:32] if tag.startswith(PAGE_TAG) else TAG
+
+
 async def webpush_sender(sub: dict[str, Any], data: str, vapid: dict[str, str]) -> int:
     def _send() -> int:
         from py_vapid import Vapid  # noqa: PLC0415
@@ -394,7 +420,7 @@ async def webpush_sender(sub: dict[str, Any], data: str, vapid: dict[str, str]) 
                 vapid_private_key=v,
                 vapid_claims={"sub": VAPID_SUBJECT},
                 ttl=PUSH_TTL_S,
-                headers={"Urgency": "high", "Topic": TAG},
+                headers={"Urgency": "high", "Topic": topic(str(json.loads(data).get("tag") or ""))},
                 timeout=15,
             )
             return int(getattr(r, "status_code", 201) or 201)
@@ -416,6 +442,8 @@ class _Device:
     pending: dict[str, Any] | None = None
     due: float = 0.0
     user: str = ""
+    page: str = ""       # an answer on this page waits; "": the chat
+    words: bool = False  # …and it is a reply, not only a suggestion
 
 
 @dataclass
@@ -431,7 +459,11 @@ class Notifier:
     #: Whose chat the rows are from. Asked each time: somebody who has been removed, or isn't the
     #: owner any more, still has a subscription in the file.
     theirs: Callable[[str], bool] = lambda _user: True
-    _dev: dict[str, _Device] = field(default_factory=dict)
+    #: By device, and for an answer on a page also by its thread.
+    _dev: dict[tuple[str, str], _Device] = field(default_factory=dict)
+
+    def _may(self, user: str, page: str = "") -> bool:
+        return self.theirs(user) and not self.presence.watching(user, page)
 
     async def on_alice_row(self, row: dict[str, Any]) -> None:
         if self.heard(row):
@@ -440,10 +472,9 @@ class Notifier:
         now = self.clock()
         for sub in self.store.all():
             user = str(sub.get("user") or "")
-            if self.presence.watching(user) or not self.theirs(user):
+            if not self._may(user):
                 continue
-            ep = sub["endpoint"]
-            d = self._dev.setdefault(ep, _Device(user=user))
+            d = self._dev.setdefault((sub["endpoint"], TAG), _Device(user=user))
             if d.pending is None and now - d.last_sent >= self.window:
                 await self._deliver(sub, payload)
                 d.last_sent = now
@@ -452,18 +483,33 @@ class Notifier:
                 d.pending = payload
                 d.due = d.last_sent + self.window
 
+    def on_answer(self, a: dict[str, Any]) -> None:
+        """Nothing goes out at once: a suggestion and the words to it, or two replies, come one after the other."""
+        payload, page = payload_for_answer(a), a["page"]
+        for sub in self.store.all():
+            user, key = str(sub.get("user") or ""), (sub["endpoint"], payload["tag"])
+            if not self._may(user, page):
+                self._dev.pop(key, None)       # with this one he has the earlier ones in front of him, too
+                continue
+            d = self._dev.setdefault(key, _Device(user=user, page=page, due=self.clock() + self.window))
+            # Newest wins, but her words say more than that there is a suggestion.
+            if not (a["suggestion"] and d.words):
+                d.pending, d.words = payload, not a["suggestion"]
+
     async def tick(self) -> None:
         """Send pendings whose window closed — unless he's looking now."""
         now = self.clock()
-        due = [(ep, d) for ep, d in self._dev.items() if d.pending is not None and d.due <= now]
+        due = [(key, d) for key, d in self._dev.items() if d.pending is not None and d.due <= now]
         if not due:
             return
         subs = {s["endpoint"]: s for s in self.store.all()}
-        for ep, d in due:
+        for key, d in due:
             payload, d.pending = d.pending, None
-            sub = subs.get(ep)
+            if d.page:
+                self._dev.pop(key, None)
+            sub = subs.get(key[0])
             user = str((sub or {}).get("user") or "")
-            if sub is None or self.presence.watching(user) or not self.theirs(user):
+            if sub is None or not self._may(user, d.page):
                 continue
             await self._deliver(sub, payload)
             d.last_sent = now
@@ -477,7 +523,8 @@ class Notifier:
             return None
         if status in (404, 410):
             self.store.prune(ep)
-            self._dev.pop(ep, None)
+            for key in [k for k in self._dev if k[0] == ep]:
+                del self._dev[key]
         elif 200 <= status < 300:
             self.store.mark_ok(ep)
         else:
@@ -525,9 +572,20 @@ async def watch_loop(
     store: SubscriptionStore,
     fetch_rows: Callable[[], Awaitable[list[dict[str, Any]]]],
     interval: float = POLL_S,
+    *,
+    answers: Any = None,  # backend.pages.Answers
 ) -> None:
     w = Watcher()
     while True:
+        try:  # by itself: the chat comes from the status site, which may be down
+            if answers is not None:
+                if store.any():
+                    for a in await asyncio.to_thread(answers.new):
+                        notifier.on_answer(a)
+                else:
+                    answers.reset()
+        except Exception as e:  # noqa: BLE001
+            log.warning("push: answers on pages: %s", type(e).__name__, exc_info=True)
         try:
             await notifier.tick()
             if not store.any():
@@ -584,8 +642,8 @@ def device_label(ua: str) -> str:
     return f"{dev} · {br}" if br else dev
 
 
-def register(app: FastAPI, m: ModuleType, frontend_dir: Path, sender: Sender | None = None) -> Notifier:
-    """Routes + startup watcher. ``m`` is ``backend.main``."""
+def register(app: FastAPI, m: ModuleType, frontend_dir: Path, sender: Sender | None = None, answers: Any = None) -> Notifier:
+    """Routes + startup watcher. ``m`` is ``backend.main``; ``answers``: what Alice answers on pages."""
     require_session = m.require_session
 
     def vapid() -> dict[str, str]:
@@ -595,7 +653,7 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path, sender: Sender | N
     presence = Presence()
 
     def primary(user: str) -> bool:
-        """``push_recent_rows`` reads the primary owner's chat: nobody else gets alerts from it."""
+        """``push_recent_rows`` reads the primary owner's chat, and the pages are the owner's: nobody else gets alerts from them."""
         p = m._principal_for_username(user)
         return p is not None and p.primary
 
@@ -672,12 +730,12 @@ def register(app: FastAPI, m: ModuleType, frontend_dir: Path, sender: Sender | N
         cid = str((body or {}).get("client_id") or "")[:64]
         if not cid:
             raise HTTPException(status_code=400, detail="client_id required")
-        presence.report(_user(s), cid, bool(body.get("visible")))
+        presence.report(_user(s), cid, bool(body.get("visible")), str(body.get("page") or "")[:80])
         return Response(status_code=204)
 
     async def _start() -> None:
         if getattr(app.state, "push_task", None) is None or app.state.push_task.done():
-            app.state.push_task = asyncio.create_task(watch_loop(notifier, store, m.push_recent_rows))
+            app.state.push_task = asyncio.create_task(watch_loop(notifier, store, m.push_recent_rows, answers=answers))
 
     async def _stop() -> None:
         t = getattr(app.state, "push_task", None)

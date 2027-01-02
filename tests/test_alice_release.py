@@ -49,7 +49,7 @@ class Repo:
         stub(self.root / ".venv/bin/python", f"echo suite >> {tmp}/ran; exit $(cat {tmp}/tests-exit)")
         (tmp / "tests-exit").write_text("0")
         stub(tmp / "stubs/uv", "exit 0")
-        stub(tmp / "stubs/gh", f'echo "$@" >> {tmp}/gh; [ "$2" != view ]')
+        stub(tmp / "stubs/gh", f'echo "$@" >> {tmp}/gh; [ "$2" != view ] || exit 1; cp "${{@: -1}}" {tmp}/page')
         self.env = {**os.environ, "PATH": f"{tmp}/stubs:{os.environ['PATH']}", "HOME": str(tmp),
                     "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.com",
                     "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.com"}
@@ -97,6 +97,21 @@ def test_publishes_when_everything_passes(repo: Repo) -> None:
     before = repo.published()
     assert repo.release().returncode == 0
     assert repo.published() == before
+
+
+def test_the_release_page_says_she_is_experimental_and_how_to_go_back(repo: Repo) -> None:
+    assert repo.release().returncode == 0
+    first, rest = (repo.tmp / "page").read_text().split("\n", 1)
+    assert "experimental" in first and "always taking the newest" in first and "`alice-update --rollback`" in first
+    assert "- A thing." in rest and "Older thing" not in rest
+
+
+def test_days_of_running_are_no_condition(repo: Repo) -> None:
+    """They will define "stable" one day. The trial of an update and of the way back stays."""
+    asked = [line for line in repo.release(typed="no\n").stdout.splitlines() if line.startswith("- ")]
+    assert not [line for line in asked if "3 days" in line or "Someone else's" in line]
+    assert [line for line in asked if "updated with `alice-update`" in line]
+    assert [line for line in asked if "`alice-update --rollback`" in line]
 
 
 def test_failing_tests_block_the_release(repo: Repo) -> None:

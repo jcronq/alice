@@ -45,6 +45,7 @@ _COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern), what)
     for pattern, what in (
         (_AT + r"status-(?:chat|reply)\b", "a message in the chat"),
+        (_AT + r"page\s+reply\b", "an answer on a page"),
         (_AT + r"notify[\"']?\s", "a Signal message"),
         (r"\bsignal-cli\b[^\n|;&]*\s(?:send\w*|startCall)\b", "a Signal message"),
         (r"/api/v1/rpc\b[\s\S]*\bmethod\b\W{1,12}(?:send\w*|startCall)\b"
@@ -59,8 +60,17 @@ _COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
 _IN_WORDS = re.compile(r"\b(?:status-(?:chat|reply)|notify)\s", re.I)
 _CHAT_FILES = re.compile(r"/\.chat[\w-]*\.jsonl$|/status/threads/[^/]+\.jsonl$")
 
-#: The end of a record: ``TELL robin [soon]: The boats are counted.``
-_TELL = re.compile(r"^[ \t>*_-]*TELL[ \t]+(?P<to>[^\n\[\]]{1,80}?)[ \t]*\[(?P<when>now|soon|later)\][ \t*_]*:[ \t*_]*", re.M | re.I)
+#: The end of a record: ``TELL robin [soon]: The boats are counted.`` In capitals the brackets may be
+#: missing, or how urgent it is: ``TELL Robin now: …``, ``TELL Robin: …``. A line that isn't recognised
+#: stays in the record as mere words, and whoever should have heard of it doesn't.
+_LEAD, _END = r"^[ \t>*_-]*", r"[ \t*_]*:[ \t*_]*"
+_TELL = re.compile(
+    _LEAD + r"(?:(?i:TELL)[ \t]+(?P<to>[^\n\[\]]{1,80}?)[ \t]*\[(?P<when>(?i:now|soon|later))\]"
+    r"|TELL[ \t]+(?P<bare_to>[^\n\[\]:]{1,80}?)(?:[ \t]+\(?(?P<bare_when>(?i:now|soon|later))\)?)?)" + _END, re.M)
+
+
+_TELLING = re.compile(r"\b(?:tell|message|text|notify|inform)[ \t]+(?!nobody\b|no[ \t]one\b|you\b|me\b|of\b|is\b|was\b|in\b)[\w*`]+"
+                      r"|\blet[ \t]+[\w*`]+[ \t]+know\b|\bshould[ \t]+(?:hear|know)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -118,9 +128,15 @@ def read(words: str) -> tuple[str, list[Tell]]:
     if not found:
         return words, []
     ends = [m.start() for m in found[1:]] + [len(words)]
-    tells = [Tell(m["to"].strip(" `*_"), text, m["when"].lower())
+    tells = [Tell((m["to"] or m["bare_to"]).strip(" `*_"), text, (m["when"] or m["bare_when"] or SOON).lower())
              for m, end in zip(found, ends) if (text := words[m.end():end].strip())]
     return words[: found[0].start()].rstrip(), tells
 
 
-__all__ = ["FORK_ENV", "LATER", "NOW", "SOON", "OnlyInforms", "Tell", "exit_of", "read", "refusal"]
+def speaks_of_telling(words: str) -> bool:
+    """Might a record hold something for somebody that :func:`read` didn't recognise? Better asked once
+    too often than lost without a sound. "Told him already" and "nobody needs to hear" aren't meant."""
+    return bool(_TELLING.search(words))
+
+
+__all__ = ["FORK_ENV", "LATER", "NOW", "SOON", "OnlyInforms", "Tell", "exit_of", "read", "refusal", "speaks_of_telling"]

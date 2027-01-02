@@ -42,7 +42,7 @@
     const url = page ? consolePage(page) : "";
     return url ? { url, inApp: true, homeOnly: false } : { ...keep, homeOnly: true };
   }
-  const routeOf = (url) => /^\/(?:review\/([A-Za-z0-9_-]+)$|#(?:(page)\/([a-z0-9-]+)|(chat|tasks|activity))$)/.exec(url);
+  const routeOf = (url) => /^\/(?:review\/([A-Za-z0-9_-]+)$|#(?:(page)\/([a-z0-9-]+)(?:\/(c\d+(?:\.\d+)?))?|(chat|tasks|activity|pages))$)/.exec(url);
   // Rewrite a rendered link in place.
   function fixAnchor(a, opts) {
     const l = consoleLink(a.getAttribute("href"), opts);
@@ -61,8 +61,8 @@
     const m = routeOf(url);
     if (!m) return false;
     if (m[1]) open(m[1], true);
-    else if (m[2]) window.consoleOpenPage?.(m[3]);
-    else window.consoleActivateTab(m[4]);
+    else if (m[2]) window.consoleOpenPage?.(m[3], m[4]);
+    else window.consoleActivateTab(m[5]);
     return true;
   }
   // composedPath: links inside <alice-chat>'s shadow tree count too.

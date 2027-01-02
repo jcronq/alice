@@ -28,6 +28,7 @@ model_list: []
   #       output_cost_per_token: 0.000001
   #
   # Or keep the list in a file outside this folder: ALICE_LITELLM_CONFIG=/path/to/it in alice.env.
+  # install.sh does that for a model of your own (docs/user/local-model.md).
 
 litellm_settings:
   # Silently strip params the backend doesn't accept (e.g. response_format

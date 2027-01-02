@@ -11,7 +11,7 @@ After changing `alice.env`, restart her: `alice-down --rm && alice-up`.
 | **Discord** | A bot of your own. Set `DISCORD_BOT_TOKEN`; the steps are in the comments of `alice.env` |
 | **GitHub issues to draft pull requests** | Log in with `gh auth login` on the host or set `GH_TOKEN`; set `ALICE_FORGE_REPOS` and `ALICE_TRUSTED_AUTHORS`. Read [alice_forge](../components/alice_forge.md) first: she will write code in those repositories |
 | **ChatGPT subscription instead of Claude** | Sign in first, on the computer she runs on: install OpenAI's [Codex](https://github.com/openai/codex), then `codex login --device-auth`. Then choose option 3 in `install.sh`; without that sign-in it stops before the build and says so |
-| **Models on your own hardware** | List them in `sandbox/litellm/config.yaml`; there is a commented example in it. Then point `config/model.yml` at them |
+| **Models on your own hardware** | `install.sh` asks for one and sets it up: [A model of your own](local-model.md), also for an install you already have |
 | **Your own app talking to her** | Set a long random `ALICE_WS_GATEWAY_TOKEN`; she then listens on port 8765 |
 | **Messages with a friend's Alice** | A switch in the app, and a forwarded port in one of the two homes: [Connect with another Alice](another-alice.md) |
 | **Another agent of your own talking to her** | `ALICE_A2A_ENABLED=true` and `config/a2a-peers.yaml` |
@@ -103,6 +103,16 @@ it yet. And it needs a program that you build on
 your own computer, because its licence (AGPL) doesn't let us simply include it.
 The steps, what she does and doesn't do on the phone, and how to switch it off
 again are in [Signal voice calls](../components/signal_calls.md).
+
+## Pages
+
+Under **Pages** in the app are texts you and Alice write together: a plan, a list, a draft. Ask her to write something down
+with you, or begin one with "New page". Tap a paragraph to change it or to say something about it; on a computer you can also
+select a few words. What she changes is marked until you have seen it, your own words she only suggests to change, and the
+history has every version.
+
+It is on in every install. To do without it, put `"pages": false` under `speaking` in `config/alice.config.json`. The pages are
+files in `~/alice/data/alice-mind/inner/pages/`. Like everything she reads, their text goes to the AI model she uses.
 
 ## Soul pages
 

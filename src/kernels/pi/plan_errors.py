@@ -3,6 +3,9 @@
 pi reports these as provider text, in several wordings. Two of them have a
 plain fix the owner can carry out, so Alice says so instead of going quiet:
 the sign-in stopped working, or the plan's allowance is used up.
+
+With a model on the owner's own computer (``litellm/…``) there is no plan. Then
+what goes wrong is that computer, its model server, or LiteLLM in between.
 """
 
 from __future__ import annotations
@@ -13,7 +16,10 @@ from dataclasses import dataclass
 from typing import Literal, Optional
 
 
-__all__ = ["LOGIN_COMMAND", "PlanProblem", "classify"]
+__all__ = ["LOGIN_COMMAND", "OWN_MODEL", "PlanProblem", "classify"]
+
+#: The provider whose models are the owner's own (pi-models.json).
+OWN_MODEL = "litellm/"
 
 LOGIN_COMMAND = "codex login --device-auth"
 # The sign-in is handed to pi when the container starts.
@@ -33,17 +39,37 @@ _LOGIN = re.compile(
     r"reconnect chatgpt|openai.*\b401\b|\b401\b.*(unauthorized|openai)",
     re.I | re.S,
 )
+_TOO_LONG = re.compile(
+    r"context[ _-]?(length|size|window)|too many tokens|maximum context|prompt is too long|exceeds? the (available|maximum)",
+    re.I,
+)
+_AWAY = re.compile(
+    r"connection ?error|cannot connect|connection refused|econnrefused|fetch failed|timed? ?out|"
+    r"no deployments available|notfounderror|not found|\b(401|403|404|500|502|503|504)\b|loading model",
+    re.I,
+)
 _RESET = re.compile(r"try again in ~?(\d+) min", re.I)
 
 
 @dataclass(frozen=True)
 class PlanProblem:
-    kind: Literal["login", "limit"]
+    kind: Literal["login", "limit", "own_away", "own_too_long"]
     #: Minutes until the allowance is back, when the provider said.
     reset_minutes: Optional[int] = None
     workspace: bool = False
 
     def message(self, now: Optional[dt.datetime] = None) -> str:
+        if self.kind == "own_away":
+            return (
+                "I can't reach the AI model on your own computer, so I can't answer for now. "
+                "Is that computer on, and its model server running? On the computer I run on, "
+                "./install.sh in my folder checks it and says what is wrong."
+            )
+        if self.kind == "own_too_long":
+            return (
+                "This was more than your own AI model can hold at once, so I couldn't answer. "
+                "Its server needs a larger context window; docs/user/local-model.md says how."
+            )
         if self.kind == "login":
             return (
                 "I can't reach ChatGPT because my sign-in has stopped working, so I "
@@ -71,9 +97,14 @@ class PlanProblem:
         return text + f"It comes back {when}."
 
 
-def classify(error: Optional[str]) -> Optional[PlanProblem]:
-    """The plan problem behind a pi error, or None for any other failure."""
+def classify(error: Optional[str], model: str = "") -> Optional[PlanProblem]:
+    """The plan problem behind a pi error, or None for any other failure.
+    ``model``: what it was sent to, as in model.yml."""
     text = str(error or "")
+    if model.startswith(OWN_MODEL):
+        if _TOO_LONG.search(text):
+            return PlanProblem("own_too_long")
+        return PlanProblem("own_away") if _AWAY.search(text) else None
     if _LIMIT.search(text):
         reset = _RESET.search(text)
         return PlanProblem(

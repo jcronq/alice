@@ -19,6 +19,7 @@
 <script src="/in_app.js"></script>
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/inference_cache.css">
+<link rel="stylesheet" href="/page.css">
 </head>
 <body class="app-page">
 <header class="app-header">
@@ -43,12 +44,7 @@
     <button class="tab active" data-tab="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg><span>Chat</span></button>
     <button class="tab" data-tab="tasks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l2 2 4-4M4 16l2 2 4-4M13 7h7M13 16h7"/></svg><span>Tasks</span><span class="nav-badge" id="tasksBadge" hidden></span></button>
     <button class="tab" data-tab="activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>Activity</span><span class="nav-live" id="activityLive" hidden><i></i><b id="activityCount"></b></span></button>
-    <span class="nav-sep" aria-hidden="true"></span>
-    <span class="page-tabs" id="pageTabs"></span>
-    <div class="nav-more" id="pagesMore" hidden>
-      <button class="tab" id="pagesMoreBtn" aria-haspopup="menu" aria-expanded="false">More <span class="caret">▾</span></button>
-      <div class="menu menu-left" id="pagesMoreMenu" role="menu" hidden></div>
-    </div>
+    <button class="tab" data-tab="pages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7"/></svg><span>Pages</span><span class="nav-badge" data-pages-badge hidden></span></button>
   </nav>
   <div class="header-right">
     <button class="avatar-btn" id="profileBtn" aria-haspopup="menu" aria-expanded="false" aria-label="Profile and system menu"><span id="avatarInitial">J</span><img class="avatar-img" id="avatarImg" alt="" hidden></button>
@@ -586,13 +582,16 @@
     </div>
   </section>
 
-  <!-- PAGES: the list by itself. In a browser it is the More menu / the phone's sheet;
-       the iPhone app (in_app.js) opens it as a view. -->
+  <!-- PAGES: everything there is to read and to write together. What waits for an answer, the documents
+       (page.js, put here by pages.js), then what programs keep up and settled reviews (nav.js). -->
   <section class="tab-panel" data-panel="pages">
-    <div class="nav-panel" id="pagesView"><p class="dim">Loading…</p></div>
+    <div class="nav-panel" id="pagesView"><div id="pagesWaiting"></div><div id="pagesDocs"></div><div id="pagesRest"></div></div>
   </section>
 
-  <!-- PAGE — one Alice-published status-site page (markdown) -->
+  <!-- DOC: one document the owner and Alice write together -->
+  <section class="tab-panel" data-panel="doc"><div class="nav-panel"><div id="docRead"></div><div id="docBox"></div></div></section>
+
+  <!-- PAGE: one that a program keeps up, on the status site (markdown, read-only) -->
   <section class="tab-panel" data-panel="page">
     <div class="nav-panel"><div id="pageRead"></div><article class="md-page" id="pageBody"></article></div>
   </section>
@@ -672,15 +671,8 @@
   <button class="tab bb-item active" data-tab="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg><span>Chat</span></button>
   <button class="tab bb-item" data-tab="tasks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l2 2 4-4M4 16l2 2 4-4M13 7h7M13 16h7"/></svg><span>Tasks</span><span class="nav-badge" id="tasksBadgeMobile" hidden></span></button>
   <button class="tab bb-item" data-tab="activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>Activity</span><span class="nav-live-dot" id="activityLiveMobile" hidden></span></button>
-  <button class="bb-item" id="pagesSheetBtn" data-pages-sheet><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7"/></svg><span>Pages</span></button>
+  <button class="tab bb-item" data-tab="pages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7"/></svg><span>Pages</span><span class="nav-badge" data-pages-badge hidden></span></button>
 </nav>
-<div class="sheet-scrim" id="pagesSheet" hidden>
-  <div class="sheet" role="menu" aria-label="Pages">
-    <div class="sheet-grip"></div>
-    <div class="menu-label">Pages from Alice</div>
-    <div id="pagesSheetList"></div>
-  </div>
-</div>
 
 <!-- modals -->
 <div class="modal avatar-crop-modal" id="avatarCropModal" role="dialog" aria-modal="true" aria-labelledby="avatarCropTitle" hidden>
@@ -732,6 +724,8 @@
 <script src="/connection.js"></script>
 <script src="/read_aloud.js"></script>
 <script src="/review.js"></script>
+<script src="/page.js"></script>
+<script src="/pages.js"></script>
 <script src="/nav.js"></script>
 <script src="/model_notes.js"></script>
 <script src="/pi_models_form.js"></script>

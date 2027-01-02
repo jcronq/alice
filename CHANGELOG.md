@@ -7,12 +7,72 @@ you don't have yet before it changes anything.
 Version numbers: the last number goes up for fixes, the middle one for new
 features, and the first one when an update needs real work from you.
 
-## 0.45.0 - not released yet
+## 0.46.0 - not released yet
 
 - **Connect with a friend's Alice.** The two can send each other messages, for example to ask whether Saturday suits; no files, no sign-in, no
   way into your home network. You switch it on in the app under Config, Another Alice; it is off until then. One of you makes an
   invitation, the other enters the code, and you compare a number on the phone. Either side can pause or end it at any time. One of the two
   homes needs a forwarded port. `docs/user/another-alice.md` has the steps.
+
+## 0.45.0 - 2027-01-02
+
+### What's new
+
+- **Pages: texts you and Alice write together.** A plan, a list, a draft: she writes in it and so do you, on the phone or the
+  computer. Tap a paragraph to change it or to comment on it; she answers under your comment, and you can go back and forth there.
+  What she changed is marked word by word until you have seen it. Words you wrote yourself she doesn't change, she suggests.
+  If notifications are on, you get one when she answers, and a tap opens the page at the answer.
+  Every version is kept and can be brought back. What you write without a connection is kept on the device and sent later.
+  It is on; `"pages": false` under `speaking` in `config/alice.config.json` switches it off. See `docs/user/optional-features.md`.
+
+### What changes for you
+
+- **Pages** is a place of its own in the app, beside Chat, Tasks and Activity. Pages Alice wrote for you before are in it.
+
+### What you have to do
+
+Nothing. If you have set `ALICE_APP_PARTS` yourself, add `pages` to it.
+
+## 0.44.1 - 2027-01-01
+
+### What's new
+
+- **Alice can run on an AI model of your own, without an account.** If you have Ollama, llama.cpp, LM Studio or vLLM on a
+  computer at home, a new install asks for it before anything about accounts: "Do you have a model running that she should
+  use?" Say yes, type its address and choose the model. The installer sends it a short message, shows the answer and says
+  what is wrong if there is none. What you write to Alice then isn't sent to Anthropic or OpenAI. The model has to be one
+  that can use tools, with a context window of 49,152 tokens or more, better 65,536, and in practice it needs a graphics
+  card. Expect less than with an account: it makes more mistakes and takes longer. The steps are in
+  `docs/user/local-model.md`.
+- **Or both.** Add an account as well, and Alice talks with that, while your own model does the small jobs, and her thinking if
+  you switch it on.
+- **She takes as much care as a task needs.** Something small and easy to undo she does at once, with one look whether it
+  worked. What people will use she tries the way they will. What is large or hard to undo she also has checked by a second
+  instance of herself. She says "done" when she has seen it work, and otherwise what she hasn't checked. For longer work
+  you can name the level: Spike, Prototype, Solid or Autonomous. If you don't, she picks one and says which.
+
+### Fixed
+
+- **On ChatGPT or a model of your own, an answer no longer gets lost in the app or comes twice.** Alice sometimes used a tool
+  that didn't reach the app, and you saw no answer, or she sent the same message again because she was told it hadn't gone out.
+- **The app says when the model can't be reached** or your ChatGPT allowance is used up. Before, the question just stayed
+  unanswered there.
+- **Text you select in the chat stays selected** while Alice goes on writing, and when her finished answer takes the place of the
+  one being written.
+- **A tap on a picture in a task opens the picture.** It used to take you to the chat. Pictures that didn't show in tasks
+  do now, and none is wider than its card.
+- **For people who use a screen reader:** closing a menu no longer makes other things on the page count as closed.
+
+### What changes for you
+
+- Nothing of yours is switched on, off or moved. An install you already have goes on with the account it uses, and isn't
+  asked about a model of your own.
+- `alice-litellm`, the container that passes requests on to other models, is made anew once. What it has kept stays.
+
+### What you have to do
+
+Nothing. If you want a model of your own on an install you already have, `docs/user/local-model.md` says what to
+write where, under "Another model later".
 
 ## 0.44.0 - 2026-12-30
 

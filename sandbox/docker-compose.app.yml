@@ -41,7 +41,7 @@ services:
       ALICE_MIND: /home/alice/alice-mind
       ALICE_CONSOLE_INSTANCE: "Alice"
       # What it shows. Everything else in the console belongs to the author's house.
-      ALICE_CONSOLE_PARTS: "${ALICE_APP_PARTS:-chat,tasks,activity,about,config,services,credentials}"
+      ALICE_CONSOLE_PARTS: "${ALICE_APP_PARTS:-chat,tasks,activity,pages,about,config,services,credentials}"
       ALICE_CONSOLE_ADDRESS: "${ALICE_APP_ADDRESS:-}"
       ALICE_UPDATE_NOTICE: "${ALICE_UPDATE_NOTICE:-on}"
       ALICE_CONSOLE_AUTH: /data/auth.json
@@ -52,6 +52,7 @@ services:
       ALICE_CONSOLE_CHAT_MODE: statussite
       ALICE_CONSOLE_STATUS_SITE_URL: http://alice-status:8095
       ALICE_CONSOLE_LITELLM_URL: http://alice-litellm:4000
+      ALICE_CONSOLE_LITELLM_MASTER_KEY: "${LITELLM_MASTER_KEY:-sk-alice-local}"
       ALICE_CONSOLE_VOICE: "off"
       # An https front on this computer (Tailscale) uses the second port, which is
       # published on this computer only; the first believes nobody about https.

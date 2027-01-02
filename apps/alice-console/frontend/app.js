@@ -2044,5 +2044,5 @@
   const initial = (location.hash || "#chat").slice(1);
   const reviewSlug = window.consoleReviewPath();
   if (reviewSlug) window.consoleOpenReview(reviewSlug, false);
-  else activateTab(!["review", "page"].includes(initial) && panels.some(p => p.dataset.panel === initial) ? initial : "chat");   // those two need an address of their own
+  else activateTab(!["review", "page", "doc"].includes(initial) && panels.some(p => p.dataset.panel === initial) ? initial : "chat");   // those need an address of their own
 })();

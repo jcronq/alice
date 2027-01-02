@@ -56,7 +56,7 @@ self.addEventListener("notificationclick", (event) => {
         try {
           await c.focus();
         } catch {}
-        c.postMessage({ type: "alice-push-open", msg_id: data.msg_id || "", url: target.pathname });
+        c.postMessage({ type: "alice-push-open", msg_id: data.msg_id || "", url: target.pathname + target.hash });
         return;
       }
       await self.clients.openWindow(target.href);

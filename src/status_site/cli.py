@@ -251,7 +251,7 @@ def store_chat_attachments(paths: list[str], root: Path) -> list[dict]:
 WRITTEN = {"kind": "status", "written": True}
 
 
-def _chat_post_kind(d: Path) -> dict:
+def _chat_post_kind(d: Path, speaking: bool | None = None) -> dict:
     """``kind: "reply"`` (+ ``in_reply_to`` = the Jason message's ``at``) when
     Speaking's own turn posts while a chat turn is open, else ``kind:
     "status"`` (worker milestones, surface posts, anything unprompted).
@@ -261,8 +261,9 @@ def _chat_post_kind(d: Path) -> dict:
     "Speaking's own" = ``$ALICE_SPEAKING_TURN`` is set: the turn runner puts
     it in Speaking's kernel env only. Background workers run in their own
     kernels (separate agent processes) without it, so a worker's milestone
-    during an open chat turn is a status post, not the reply."""
-    if os.environ.get(SPEAKING_TURN_ENV) != "1":
+    during an open chat turn is a status post, not the reply.
+    ``speaking``: the caller knows (it is her own process)."""
+    if not (os.environ.get(SPEAKING_TURN_ENV) == "1" if speaking is None else speaking):
         return {"kind": "status"}
     try:
         from status_site import chat_status as cs
@@ -326,6 +327,24 @@ def post_in_thread(d: Path, thread: str, text: str, *, reply: bool, record: dict
             record |= WRITTEN
     d.mkdir(parents=True, exist_ok=True)
     with open(d / (f".chat-{thread}.jsonl" if thread else ".chat.jsonl"), "a") as f:
+        f.write(json.dumps(record) + "\n")
+
+
+def post_reply(d: Path, thread: str, text: str, attachments: list[str] | None = None) -> None:
+    """Alice's answer in the chat a running turn of hers came from, out of her own process:
+    what ``status-chat "text" [--attach PATH]`` writes there. ``thread`` empty: the main chat.
+    Raises ``ValueError`` / ``OSError``, and nothing is posted then."""
+    record: dict = {"id": uuid.uuid4().hex, "from": "alice", "at": now_iso(), "text": text}
+    if attachments:
+        root = Path(os.environ.get("STATUS_UPLOAD_DIR") or d.parent / "status-uploads")
+        files = store_chat_attachments(attachments, root)
+        record |= {"files": [f["name"] for f in files], "attachments": files}
+    if thread:
+        post_in_thread(d, thread, text, reply=True, record=record)
+        return
+    record |= _chat_post_kind(d, speaking=True)
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / ".chat.jsonl", "a") as f:
         f.write(json.dumps(record) + "\n")
 
 

@@ -1,0 +1,10 @@
+[{{ user.name }} commented on a page: {{ surface_id }}]
+
+{{ body }}
+
+They read your answer on the page, not in the chat or on Signal. Don't use `send_message` or `status-chat` for it.
+
+1. If they ask for a change, make it: `page change {{ page }} --base N --comment {{ comment }} --note "why, in a few words" --block ID`, with the block's new text on stdin. N is the version the page is at, as it stands above; `page read {{ page }}` shows the whole page if you need more than that part. Change the passage they mean and leave the rest alone. If it isn't there any more, look for it by its meaning.
+2. Then answer, always: `page reply {{ page }} {{ comment }} "…"`. Say what you changed or the answer to their question, in a sentence or two. It goes under the message you answer. Explanations belong in this reply, never in the page: the page reads as if it had always been right.
+
+If the command says a change was only suggested, it touched their own words. Say so in your reply; they decide. If it takes long, reply with `--working` first, and once more when it is there, before this turn ends: after it the thread shows as not answered until you reply. The reply settles this message; you don't need `resolve_surface`.

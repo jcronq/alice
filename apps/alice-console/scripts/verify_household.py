@@ -123,8 +123,8 @@ async def run(base: str, out: Path, threads: dict, sends: list, tokens: list[str
             bad = sorted(set(visible) - {"chat", "account"})
             if bad:
                 fails.append(f"{label}: owner-only tabs visible: {bad}")
-            if await page.locator("#pageTabs").is_visible():
-                fails.append(f"{label}: page tabs visible")
+            if await page.locator('.tab[data-tab="pages"] >> visible=true').count():
+                fails.append(f"{label}: the way to Pages is visible")
             ta = page.locator("alice-chat").locator("textarea")
             await ta.wait_for(timeout=10000)
             msg = f"hello from katie {label}"

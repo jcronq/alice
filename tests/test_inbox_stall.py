@@ -60,7 +60,7 @@ def test_empty_inbox_no_alert(tmp_path):
 def test_stale_note_alerts_once_with_drain_status(tmp_path):
     mind = _mind(tmp_path)
     _note(mind, "2026-12-14-old.md", 7 * HOUR)
-    _note(mind, "worker-bg-abc.json", 1 * HOUR)
+    _note(mind, "worker-bg-abc-done.json", 1 * HOUR)
     state = tmp_path / "state"
 
     path = inbox_stall.check(mind, state, now=NOW)
@@ -139,6 +139,19 @@ def test_job_records_wait_for_thinking_only_if_it_is_on(tmp_path):
     _switch(mind, thinking=False, memory=True)
     assert inbox_stall.check(mind, state, now=NOW) is None
     _switch(mind, thinking=True, memory=True)
+    assert inbox_stall.check(mind, state, now=NOW) is not None
+
+
+def test_a_running_jobs_marker_is_no_backlog(tmp_path):
+    mind, state = _mind(tmp_path), tmp_path / "state"
+    _note(mind, "worker-bg-1.json", 30 * HOUR)
+    assert inbox_stall.scan_inbox(mind, now=NOW) == (0, None, None)
+    assert inbox_stall.check(mind, state, now=NOW) is None
+    _note(mind, "new.md", 1 * HOUR)
+    count, oldest, _ = inbox_stall.scan_inbox(mind, now=NOW)
+    assert (count, oldest.name) == (1, "new.md")          # and it doesn't hide how old the real notes are
+    _note(mind, "worker-bg-1-done.json", 9 * HOUR)        # ended: now both wait to be filed
+    assert inbox_stall.scan_inbox(mind, now=NOW)[0] == 3
     assert inbox_stall.check(mind, state, now=NOW) is not None
 
 

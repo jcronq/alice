@@ -13,6 +13,7 @@ inner/
 │   └── .handled/         # archived surfaces with verdicts
 ├── emergency/            # external monitors → speaking (bypasses quiet hours)
 │   └── .handled/
+├── pages/                # documents the owner and Alice write together (the command `page`)
 └── state/                # operational state (turn log, last-wake timestamp)
 ```
 

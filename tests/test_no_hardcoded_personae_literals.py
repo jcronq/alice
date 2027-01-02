@@ -40,6 +40,10 @@ ALLOWLIST_FILES: frozenset[str] = frozenset(
     {
         # The placeholder personae is the source of the runtime default.
         "core/config/personae.py",
+        # "owner" is a role here: who wrote a block or a comment, as stored in
+        # the page's file ("owner" / "alice"), and nobody's name.
+        "core/pages.py",
+        "core/pages_cli.py",
         # Speaking-quality eval harness hardcodes a fallback persona
         # for when the mind-scaffold personae.yml isn't on disk
         # (offline / test environments). The runtime path loads the
